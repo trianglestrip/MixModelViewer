@@ -1,0 +1,104 @@
+cmake_minimum_required(VERSION 3.20)
+project(fbxViewer LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if (MSVC)
+    add_compile_options(/W3 /EHsc /utf-8)
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+
+# OSG is provided by vcpkg x64-windows (MSVC ABI).
+set(OSG_ROOT "D:/vcpkg/installed/x64-windows" CACHE PATH "vcpkg x64-windows root")
+set(OSG_INCLUDE_DIR "${OSG_ROOT}/include")
+set(OSG_LIB_DIR "${OSG_ROOT}/lib")
+set(OSG_BIN_DIR "${OSG_ROOT}/bin")
+
+set(OSG_CORE_LIBS
+    osg osgDB osgUtil osgViewer osgGA osgText osgShadow osgSim osgTerrain osgFX osgAnimation
+    OpenThreads
+)
+set(OSG_LIBS "")
+foreach (lib IN LISTS OSG_CORE_LIBS)
+    if (EXISTS "${OSG_LIB_DIR}/${lib}.lib")
+        list(APPEND OSG_LIBS "${OSG_LIB_DIR}/${lib}.lib")
+    endif()
+endforeach()
+
+# Windows OpenGL system library. The SDK path is explicit because the vcpkg
+# OSG build does not expose it through CMake package configs.
+find_library(OPENGL32_LIBRARY opengl32
+    HINTS "C:/Program Files (x86)/Windows Kits/10/Lib/10.0.26100.0/um/x64"
+    REQUIRED)
+
+add_library(osg_bundle INTERFACE)
+target_include_directories(osg_bundle INTERFACE "${OSG_INCLUDE_DIR}")
+target_link_libraries(osg_bundle INTERFACE ${OSG_LIBS} ${OPENGL32_LIBRARY})
+
+# -----------------------------------------------------------------------------
+# gl_probe: verify OSG + OpenGL 4.6 core context availability.
+# -----------------------------------------------------------------------------
+add_executable(gl_probe src/gl_probe/main.cpp)
+target_link_libraries(gl_probe PRIVATE osg_bundle)
+
+# -----------------------------------------------------------------------------
+# fvm_core: shared custom format definitions.
+# -----------------------------------------------------------------------------
+add_library(fvm_core STATIC src/core/fvm_format.cpp)
+target_include_directories(fvm_core PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/core")
+
+# -----------------------------------------------------------------------------
+# fbx2fvm: FBX -> .fvm converter.
+# -----------------------------------------------------------------------------
+add_executable(fbx2fvm
+    src/converter/main.cpp
+    third_party/ufbx/ufbx.c
+)
+target_include_directories(fbx2fvm PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufbx"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
+target_link_libraries(fbx2fvm PRIVATE fvm_core)
+
+# -----------------------------------------------------------------------------
+# gpu_core: GPU-driven pipeline (cull / indirect draw / picking / progressive).
+# -----------------------------------------------------------------------------
+add_library(gpu_core STATIC
+    src/gpu/gl_core.cpp
+    src/gpu/gpu_resources.cpp
+    src/gpu/pipeline.cpp
+)
+target_include_directories(gpu_core PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/taskflow"
+)
+target_link_libraries(gpu_core PUBLIC osg_bundle fvm_core)
+
+# -----------------------------------------------------------------------------
+# fvm_viewer: OSG viewer for .fvm with benchmark HUD.
+# -----------------------------------------------------------------------------
+add_executable(fvm_viewer src/viewer/main.cpp)
+target_link_libraries(fvm_viewer PRIVATE gpu_core)
+
+# Copy shaders and OSG runtime DLLs next to executables.
+file(GLOB SHADER_FILES "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.glsl")
+foreach (exe gl_probe fbx2fvm fvm_viewer)
+    add_custom_command(TARGET ${exe} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${exe}>/shaders"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SHADER_FILES} "$<TARGET_FILE_DIR:${exe}>/shaders"
+        COMMENT "Copying shaders for ${exe}"
+    )
+endforeach()
+
+file(GLOB OSG_DLLS "${OSG_BIN_DIR}/osg*.dll" "${OSG_BIN_DIR}/OpenThreads.dll")
+foreach (exe gl_probe fbx2fvm fvm_viewer)
+    add_custom_command(TARGET ${exe} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${OSG_DLLS} "$<TARGET_FILE_DIR:${exe}>"
+        COMMENT "Copying OSG runtime DLLs for ${exe}"
+    )
+endforeach()
