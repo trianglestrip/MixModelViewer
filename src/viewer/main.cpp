@@ -5,6 +5,7 @@
 //
 // Usage:
 //   fvm_viewer <model.fvm> [--benchmark <seconds>] [--all-tiles] [--no-frustum]
+//             [--pick-test] [--pick-xy <x> <y>] [--validate]
 //
 // Controls:
 //   LMB drag   orbit        wheel      zoom
@@ -31,6 +32,7 @@
 #include <cstring>
 #include <numeric>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -109,15 +111,22 @@ void buildFrustum(const float m[16], float out[24])
 
 void printProperties(const gpu::PropertyQuery& properties, uint32_t id)
 {
-    const fvm::PropertyRecord* record = properties.get(id);
-    if (!record)
+    if (!properties.has(id))
     {
         std::printf("[pick] no property record for instance %u\n", id);
         return;
     }
-    std::printf("[pick] instance %u: %s\n", id, record->name.c_str());
-    for (const auto& kv : record->values)
-        std::printf("       %s = %s\n", kv.first.c_str(), kv.second.c_str());
+    const std::string_view name = properties.name(id);
+    std::printf("[pick] instance %u: %.*s\n", id,
+                static_cast<int>(name.size()), name.data());
+    const size_t count = properties.valueCount(id);
+    for (size_t i = 0; i < count; ++i)
+    {
+        const fvm::PropertyStore::Value v = properties.value(id, i);
+        std::printf("       %.*s = %.*s\n",
+                    static_cast<int>(v.key.size()), v.key.data(),
+                    static_cast<int>(v.value.size()), v.value.data());
+    }
 }
 
 } // namespace
@@ -128,7 +137,7 @@ int main(int argc, char** argv)
     {
         std::fprintf(stderr,
             "Usage: fvm_viewer <model.fvm> [--benchmark <seconds>] "
-            "[--all-tiles] [--no-frustum]\n");
+            "[--all-tiles] [--no-frustum] [--pick-test] [--validate]\n");
         return 1;
     }
 
@@ -138,6 +147,7 @@ int main(int argc, char** argv)
     bool allTiles = false;
     bool noFrustum = false;
     bool pickTest = false;
+    bool validate = false;
     int pickX = width / 2, pickY = height / 2;
     for (int i = 2; i < argc; ++i)
     {
@@ -146,6 +156,7 @@ int main(int argc, char** argv)
         else if (arg == "--all-tiles") allTiles = true;
         else if (arg == "--no-frustum") noFrustum = true;
         else if (arg == "--pick-test") pickTest = true;
+        else if (arg == "--validate") validate = true;
         else if (arg == "--pick-xy" && i + 2 < argc)
         {
             pickX = std::atoi(argv[++i]);
@@ -153,19 +164,22 @@ int main(int argc, char** argv)
         }
     }
 
+    // Memory-mapped load: the model stays in the page cache and the GPU
+    // buffers are filled straight from the mapped bytes.
     const auto tLoad0 = std::chrono::high_resolution_clock::now();
     fvm::Model model;
     std::string errorText;
-    if (!fvm::readModel(modelPath, &model, &errorText))
+    if (!model.open(modelPath, &errorText))
     {
         std::fprintf(stderr, "[fvm_viewer] load failed: %s\n", errorText.c_str());
         return 2;
     }
     const double loadMs = std::chrono::duration<double, std::milli>(
         std::chrono::high_resolution_clock::now() - tLoad0).count();
-    std::printf("[fvm_viewer] loaded: geometries=%u instances=%u properties=%u in %.1f ms\n",
-                model.header.geometryCount, model.header.instanceCount,
-                model.header.propertyCount, loadMs);
+    std::printf("[fvm_viewer] mmap loaded: geometries=%zu instances=%zu properties=%zu "
+                "file=%.1f MB in %.1f ms\n",
+                model.geometryCount(), model.instanceCount(), model.propertyCount(),
+                model.fileSize() / (1024.0 * 1024.0), loadMs);
 
     osg::ref_ptr<osg::GraphicsContext::Traits> traits = new osg::GraphicsContext::Traits;
     traits->x = 60;
@@ -221,18 +235,18 @@ int main(int argc, char** argv)
     }
 
     pipeline.setFrustumCulling(!noFrustum);
-    gpu::ProgressiveScheduler scheduler(model, allTiles ? model.instances.size() + 1 : 4096);
+    gpu::ProgressiveScheduler scheduler(model, allTiles ? model.instanceCount() + 1 : 4096);
     gpu::PropertyQuery properties(model);
 
     const Vec3 center = {
-        (model.header.min[0] + model.header.max[0]) * 0.5f,
-        (model.header.min[1] + model.header.max[1]) * 0.5f,
-        (model.header.min[2] + model.header.max[2]) * 0.5f
+        (model.header().min[0] + model.header().max[0]) * 0.5f,
+        (model.header().min[1] + model.header().max[1]) * 0.5f,
+        (model.header().min[2] + model.header().max[2]) * 0.5f
     };
     const float radius = 0.5f * std::sqrt(
-        (model.header.max[0] - model.header.min[0]) * (model.header.max[0] - model.header.min[0]) +
-        (model.header.max[1] - model.header.min[1]) * (model.header.max[1] - model.header.min[1]) +
-        (model.header.max[2] - model.header.min[2]) * (model.header.max[2] - model.header.min[2]));
+        (model.header().max[0] - model.header().min[0]) * (model.header().max[0] - model.header().min[0]) +
+        (model.header().max[1] - model.header().min[1]) * (model.header().max[1] - model.header().min[1]) +
+        (model.header().max[2] - model.header().min[2]) * (model.header().max[2] - model.header().min[2]));
 
     float orbitYaw = 0.0f;
     float orbitPitch = 0.35f;
@@ -291,8 +305,8 @@ int main(int argc, char** argv)
                     multiply(pickProj, pickView, pickVP);
                     buildFrustum(pickVP, pickFrustum);
                     pipeline.renderPick(g, pickVP, pickFrustum, &eye.x,
-                                        scheduler.update(0), &pickTarget);
-                    const uint32_t encoded = pickTarget.read(g, px, py);
+                                        scheduler.update(0), &pickTarget, px, py);
+                    const uint32_t encoded = pickTarget.read(g);
                     if (encoded != 0)
                     {
                         selectedId = encoded - 1u;
@@ -324,9 +338,9 @@ int main(int argc, char** argv)
                     }
                     break;
                 case 'r': case 'R':
-                    for (uint32_t i = 0; i < model.header.instanceCount; ++i)
+                    for (uint32_t i = 0; i < model.instanceCount(); ++i)
                         pipeline.setVisible(i, true, g);
-                    std::printf("[input] restored %u instances\n", model.header.instanceCount);
+                    std::printf("[input] restored %zu instances\n", model.instanceCount());
                     break;
                 case 'p': case 'P':
                     if (selectedId != 0xffffffffu) printProperties(properties, selectedId);
@@ -349,6 +363,10 @@ int main(int argc, char** argv)
     size_t frameIndex = 0;
     uint32_t lastFrameVisible = 0;
     double hudAccum = 0.0;
+    // Hoisted out of the frame loop so the validation pass can replay the
+    // last camera setup.
+    float view[16], proj[16], viewProj[16], frustum[24];
+    Vec3 eye = center;
 
     while (!done)
     {
@@ -356,12 +374,11 @@ int main(int argc, char** argv)
         processEvents();
         gc->makeCurrent();
 
-        const Vec3 eye = {
+        eye = {
             focus.x + orbitDistance * std::cos(orbitPitch) * std::sin(orbitYaw),
             focus.y + orbitDistance * std::cos(orbitPitch) * std::cos(orbitYaw),
             focus.z + orbitDistance * std::sin(orbitPitch)
         };
-        float view[16], proj[16], viewProj[16], frustum[24];
         lookAt(eye, focus, {0, 0, 1}, view);
         perspective(0.9f, static_cast<float>(width) / height, 0.1f,
                     std::max(radius * 20.0f, 100.0f), proj);
@@ -385,12 +402,15 @@ int main(int argc, char** argv)
 
         if (hudAccum > 1000.0)
         {
-            // Readback is deliberately outside the measured render call.
-            lastFrameVisible = static_cast<uint32_t>(pipeline.readVisibleCount(g));
+            // Non-blocking readback: the fence tells us which ring slot has
+            // already finished on the GPU, so the HUD never stalls the loop.
+            uint64_t visible = 0;
+            if (pipeline.pollVisibleCount(g, &visible))
+                lastFrameVisible = static_cast<uint32_t>(visible);
             std::printf("[hud] fps=%.1f cull=%.3fms draw=%.3fms active=%zu/%zu visible=%u selected=%s\n",
                         1000.0 / (hudAccum / static_cast<double>(frameIndex)),
                         pipeline.stats().cullMs, pipeline.stats().drawMs,
-                        scheduler.activeInstanceCount(), model.instances.size(),
+                        scheduler.activeInstanceCount(), model.instanceCount(),
                         lastFrameVisible,
                         selectedId == 0xffffffffu ? "-" : std::to_string(selectedId).c_str());
             hudAccum = 0.0;
@@ -422,29 +442,69 @@ int main(int argc, char** argv)
                     pipeline.stats().cullMs, pipeline.stats().drawMs,
                     pipeline.stats().drawCalls);
         std::printf("[fvm_viewer] active instances=%zu/%zu tiles=%zu visible(last)=%u\n",
-                    scheduler.activeInstanceCount(), model.instances.size(),
+                    scheduler.activeInstanceCount(), model.instanceCount(),
                     scheduler.update(0).size(),
                     static_cast<uint32_t>(pipeline.readVisibleCount(g)));
     }
 
     if (pickTest)
     {
-        const Vec3 eye = {
-            focus.x + orbitDistance * std::cos(orbitPitch) * std::sin(orbitYaw),
-            focus.y + orbitDistance * std::cos(orbitPitch) * std::cos(orbitYaw),
-            focus.z + orbitDistance * std::sin(orbitPitch)
-        };
+        // The camera is the one the last frame used, so the same matrices
+        // apply and only the cursor pixel has to be resolved.
         float pickView[16], pickProj[16], pickVP[16], pickFrustum[24];
         lookAt(eye, focus, {0, 0, 1}, pickView);
         perspective(0.9f, static_cast<float>(width) / height, 0.1f,
                     std::max(radius * 20.0f, 100.0f), pickProj);
         multiply(pickProj, pickView, pickVP);
         buildFrustum(pickVP, pickFrustum);
-        pipeline.renderPick(g, pickVP, pickFrustum, &eye.x, scheduler.update(0), &pickTarget);
-        const uint32_t encoded = pickTarget.read(g, pickX, pickY);
+        pipeline.renderPick(g, pickVP, pickFrustum, &eye.x, scheduler.update(0),
+                            &pickTarget, pickX, pickY);
+        const uint32_t encoded = pickTarget.read(g);
         std::printf("[pick-test] x=%d y=%d encoded=%u instance=%u\n",
                     pickX, pickY, encoded, encoded ? encoded - 1u : 0xffffffffu);
         if (encoded) printProperties(properties, encoded - 1u);
+    }
+
+    if (validate)
+    {
+        // Consistency gate for the cull outputs. The per-frame reset must
+        // clear the previous instance count of every geometry, otherwise the
+        // indirect draw reads past the end of the compact list.
+        uint64_t visibleTotal = 0;
+        uint64_t submittedTotal = 0;
+        std::string validationError;
+        const bool ok = pipeline.validateVisibleCounts(g, &validationError,
+                                                       &visibleTotal, &submittedTotal);
+        std::printf("[validate] cull-outputs %s visible=%llu submitted=%llu geometries=%zu\n",
+                    ok ? "PASS" : "FAIL",
+                    static_cast<unsigned long long>(visibleTotal),
+                    static_cast<unsigned long long>(submittedTotal),
+                    model.geometryCount());
+        if (!ok) std::printf("[validate] %s\n", validationError.c_str());
+
+        // Hide one instance and check that the visible count drops by one.
+        // A stale instance count would keep the old value and the draw would
+        // still submit the hidden instance.
+        if (ok && model.instanceCount() > 0)
+        {
+            const uint32_t victim = static_cast<uint32_t>(model.instanceCount() / 2);
+            pipeline.setVisible(victim, false, g);
+            pipeline.render(g, viewProj, frustum, &eye.x, scheduler.update(0), selectedId);
+            uint64_t afterHide = 0;
+            uint64_t afterHideSubmitted = 0;
+            const bool hideOk = pipeline.validateVisibleCounts(g, &validationError,
+                                                               &afterHide, &afterHideSubmitted);
+            const bool dropped = hideOk && afterHide + 1 == visibleTotal;
+            std::printf("[validate] hide-instance %s visible=%llu submitted=%llu (expected %llu)\n",
+                        dropped ? "PASS" : "FAIL",
+                        static_cast<unsigned long long>(afterHide),
+                        static_cast<unsigned long long>(afterHideSubmitted),
+                        static_cast<unsigned long long>(visibleTotal - 1));
+            if (!dropped)
+                std::printf("[validate] hiding instance %u did not change the visible count: %s\n",
+                            victim, validationError.c_str());
+            pipeline.setVisible(victim, true, g);
+        }
     }
 
     pickTarget.destroy(g);

@@ -47,18 +47,37 @@ use the Visual Studio generator.
 
 ## 4. Architecture decisions
 
-- Format: `.fvm` custom binary. Geometry is quantized (int16 positions) and
-  oct-encoded (int8 normals). Instances reference a shared geometry and store
-  a compact transform; property data is held in a CPU-side side table.
+- Format: `.fvm` custom binary (v3). Geometry is quantized (int16 positions)
+  and oct-encoded (int8 normals). Instances reference a shared geometry and
+  store a compact transform; property data is held in a flat blob inside the
+  file. The section directory is serialised **field by field in little endian**
+  - never by struct copy - so the wire format does not depend on compiler
+  padding.
+- Load: the file is memory mapped (`CreateFileMapping` + `MapViewOfFile`) and
+  the mapped pointers are handed straight to `glBufferData`. No intermediate
+  copy of the bulk arrays. 40.9 MB loads in 0.2-0.7 ms.
 - Rendering: GPU-driven. A compute shader performs frustum + visibility
   culling, builds compact draw lists and indirect draw commands; the draw pass
   uses `glMultiDrawElementsIndirect`. No per-instance CPU draw calls.
+- Geometry id travels in the indirect command's `baseInstance` and reaches the
+  vertex shader through `gl_BaseInstance`, so one draw call covers thousands
+  of geometries.
+- Per-frame reset: a reset compute shader zeroes only the field the cull
+  shader mutates (`commands[g].instanceCount`). Doing it on the CPU stalls the
+  pipeline on the in-flight draw.
+- Cull outputs live in an 8-slot ring; the HUD reads a slot whose
+  `glFenceSync` has already signalled, so the readback never stalls the loop.
+- Picking: a **1x1** R32UI target with a projection skewed onto the cursor
+  pixel, instead of a full-size id buffer.
 - Progressive rendering: instances are bucketed into spatial tiles and
-  uploaded/activated in priority order across frames, with a per-frame budget.
-- Picking: a separate ID render target (R32UI); read back one pixel on click,
-  map instance ID to metadata via the CPU-side property table.
-- Concurrency: TaskFlow 3.11 for FBX parsing, tile building and property table
-  construction. OSG draw thread issues GL calls only.
+  activated in priority order across frames, with a per-frame budget.
+- Concurrency: Taskflow 3.11 for the converter's geometry / quantisation /
+  instance stages. `UfbxThreadPool` bridges ufbx's own thread pool to
+  `std::thread`.
+- Correctness gate: `fvm_viewer --validate` asserts that the per-geometry
+  visible counts agree with the indirect draw commands and that no geometry
+  overflows its compact list. Run it after any change to the cull or reset
+  path.
 - Code/comment language: English. User-facing replies: Simplified Chinese.
 
 ## 5. User preferences
@@ -70,28 +89,44 @@ use the Visual Studio generator.
 - No git push without explicit approval.
 - Record durable decisions in this file and in `.workbuddy/memory/`.
 
-## 6. Current status (2026-12-02, verified end-to-end)
+## 6. Current status (2026-12-03, verified end-to-end)
 
-- FVM v2 format, FBX->FVM converter (ufbx + TaskFlow), GPU cull/draw/pick
+- FVM v3 format, FBX->FVM converter (ufbx + Taskflow), GPU cull/draw/pick
   pipeline, progressive scheduler and property query are all implemented and
   wired into the viewer.
-- 310k-instance synthetic FBX (59.9 MB) converts to 34 MB FVM in ~1.9 s;
-  100% of nodes map to instances.
-- Viewer runs its own explicit clear -> cull -> draw -> swap loop using OSG only
-  for context creation and events. A custom orbit camera and HUD are included.
-- Picking verified: 5/5 sampled coordinates returned valid instance IDs and
-  property records. H hides, R restores, P prints properties.
-- Benchmark (10 s, full 310k visible, Intel Iris Xe): **88.4 fps**, 11.3 ms
-  average frame, 1 draw call, ~289 MB RSS. See `docs/BENCHMARK.md`.
+- 310k-instance synthetic FBX (59.9 MB) converts to a 40.9 MB FVM in ~1.76 s;
+  100% of nodes map to instances. The ufbx parse is ~87% of that time.
+- The viewer loads the FVM through mmap in 0.2-0.7 ms and runs its own
+  `clear -> reset -> cull -> draw -> swap` loop using OSG only for context
+  creation and events. A custom orbit camera and HUD are included.
+- Benchmark on the local Intel Iris Xe, full 310k visible: **101.4 fps**,
+  9.87 ms average frame, p99 12.29 ms, 1 draw call, **120.9 MB peak RSS**.
+  A 64-geometry / 64k-instance scene reaches 377 fps. See `docs/BENCHMARK.md`.
+- `--validate` is the correctness gate for the cull/reset path; both test
+  scenes report `cull-outputs PASS` and `hide-instance PASS`.
+- Picking verified with a 1x1 target: Scene A returns instance 254,102
+  (`source_mesh=SharedCube`), Scene B returns instance 51,072
+  (`source_mesh=Cube_000`). Both match the pre-optimisation results.
 - Earlier ~1,900 fps figure was invalid (indirect draw was not bound) and has
   been superseded. Do not reuse it.
 - Known limitations:
   - GL context runs on Intel iGPU; target-GPU numbers must be measured on
     RTX 2060 / Quadro RTX 6000.
-  - GPU util / VRAM from `nvidia-smi` describe MX550, not the active renderer.
-  - Vertex data is dequantized to float at upload; raw int16/oct decode in the
-    vertex shader is the top optimization item.
-  - Property table uses `unordered_map<string,string>` (large RSS); flat string
-    blob + offsets is planned.
+  - GPU util / VRAM from `nvidia-smi` describe the MX550, not the active
+    renderer, so they are reported as unavailable.
+  - No material support yet (bindless material table is on the backlog).
+  - Culling is per instance; tile-level hierarchical culling is the top
+    remaining asymptotic item.
   - No true downloaded large FBX: the S3 sample source is rate-limited to
-    ~1.6 KB/s. `stress_310k.fbx` is generated locally (59.9 MB).
+    ~1.6 KB/s. `stress_310k.fbx` and `stress_multigeom.fbx` are generated
+    locally by `tools/gen_test_fbx.py`.
+
+## 7. Git workflow
+
+- Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
+- HTTPS push can fail with `send-pack: unexpected disconnect`; fall back to
+  SSH: `git push git@github.com:trianglestrip/MixModelViewer.git <branch>`
+  (`~/.ssh/id_ed25519` is configured for the `trianglestrip` account).
+- Always verify the remote actually contains the commit after pushing
+  (`git ls-remote` or the GitHub API), not just that the push command exited 0.
+- Do not push without explicit approval from the user.

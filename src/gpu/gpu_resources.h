@@ -1,4 +1,14 @@
 // GPU buffer layout and resource upload for the GPU-driven pipeline.
+//
+// Zero-copy contract: the model is memory mapped, so the instance array and
+// the geometry arrays already live in the page cache. We hand those pointers
+// straight to glBufferData instead of copying them into intermediate
+// std::vectors.
+//
+// Vertex data stays compressed on the GPU: int16 positions + int8 normals
+// (8 B/vertex) instead of float32 positions + normals (24 B/vertex). The
+// vertex shader dequantizes, using the per-geometry AABB from the geometry
+// record buffer.
 #pragma once
 
 #include "fvm_format.h"
@@ -9,18 +19,11 @@
 
 namespace gpu {
 
-// std430, 48 bytes. Mirrors fvm::Instance.
-struct alignas(16) InstanceRecord
-{
-    float q[4];
-    float t[3];
-    float scale;
-    uint32_t geometryId;
-    uint32_t visible;
-    uint32_t propertyId;
-    uint32_t tileId;
-};
+// std430, 48 bytes. Byte-identical to fvm::Instance so the mapped instance
+// array can be uploaded without conversion.
+using InstanceRecord = fvm::Instance;
 static_assert(sizeof(InstanceRecord) == 48);
+static_assert(offsetof(InstanceRecord, geometryId) == 32);
 
 // std430, 20 bytes. DrawElementsIndirectCommand.
 struct alignas(4) DrawElementsIndirectCommand
@@ -33,39 +36,63 @@ struct alignas(4) DrawElementsIndirectCommand
 };
 static_assert(sizeof(DrawElementsIndirectCommand) == 20);
 
-struct GeometryRecord
+// std430, 48 bytes: uint x4 then vec3 min (16-aligned) then vec3 extent.
+// The vec3 members must be padded to 16 bytes to match the shader layout.
+struct alignas(16) GeometryRecord
 {
     uint32_t firstIndex;
     uint32_t count;
     uint32_t baseVertex;
     uint32_t padding;
-    float min[3];
-    float extent[3];
+    float min[4];
+    float extent[4];
 };
+static_assert(sizeof(GeometryRecord) == 48);
 
 struct UploadedBuffers
 {
     unsigned int vao = 0;
-    unsigned int vbo = 0;
+    unsigned int positionVbo = 0;
+    unsigned int normalVbo = 0;
     unsigned int ebo = 0;
     unsigned int instanceSsbo = 0;
     unsigned int compactSsbo = 0;
-    unsigned int countSsbo = 0;
-    unsigned int commandSsbo = 0;
+
+    // Per-frame cull outputs, in a ring of independent buffers.
+    //
+    // The cull shader writes the visible counts and the indirect draw
+    // commands; the draw pass consumes the commands immediately. Keeping
+    // several generations alive lets the CPU read back the counts of an
+    // older frame while the GPU is still busy with a newer one, so the HUD
+    // never has to wait for the pipeline to drain.
+    static constexpr int kFrameRingSlots = 8;
+    unsigned int countSsbo[kFrameRingSlots] = {};
+    unsigned int commandSsbo[kFrameRingSlots] = {};
+    size_t countSlotBytes = 0;
+
+    // Separate targets for the pick pass, so a click never disturbs the
+    // command buffer that the main draw is about to consume.
+    unsigned int pickCountSsbo = 0;
+    unsigned int pickCommandSsbo = 0;
+
     unsigned int geometrySsbo = 0;
     unsigned int geomOffsetSsbo = 0;
     size_t geometryCount = 0;
     size_t instanceCount = 0;
-    // Pristine command buffer used to reset instanceCount every frame.
+    // Per-geometry instance capacity. The cull shader may never report more
+    // visible instances for a geometry than it has slots in the compact list,
+    // so this is the reference for the count validation pass.
+    std::vector<uint32_t> geometryCapacity;
+    // Staging copy of the indirect commands. Only `instanceCount` is mutated
+    // at runtime (by the cull shader); the other fields stay immutable.
     std::vector<DrawElementsIndirectCommand> initialCommands;
 
     void destroy(osg::GLExtensions* g);
 };
 
+// Uploads the mapped model. glBufferData copies the data immediately, so the
+// caller may unmap right after this call returns.
 bool upload(osg::GLExtensions* g, const fvm::Model& model,
             UploadedBuffers* out, std::string* error);
-
-// Reset per-geometry counts AND indirect commands before each cull dispatch.
-void clearCounts(osg::GLExtensions* g, const UploadedBuffers& buffers);
 
 } // namespace gpu

@@ -1,44 +1,60 @@
-// FVM v2 - compact mesh format for GPU-driven rendering.
-// Separates unique geometry from instances so that 310k instances stay cheap.
+// FVM v3 - GPU-driven mesh format with a section directory.
+//
+// Layout:
+//   [header][section directory][geometry table][positions][normals][indices]
+//   [instances][property names][property ranges][property values][strings]
+//
+// Every bulk array lives in its own section with a fixed stride, so the file
+// can be memory mapped and consumed as zero-copy views: no per-element
+// parsing, no heap duplication of the instance array. The instance array has
+// the exact byte layout of the GPU instance record, so it can be handed to
+// glBufferData without any conversion.
 #pragma once
+
+#include "mapped_file.h"
 
 #include <cstdint>
 #include <string>
-#include <unordered_map>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace fvm {
 
-constexpr uint32_t kMagic = 0x324D5646; // 'FVM2'
-constexpr uint16_t kVersion = 2;
+constexpr uint32_t kMagic = 0x334D5646; // 'FVM3'
+constexpr uint16_t kVersion = 3;
+
+enum SectionKind : uint32_t
+{
+    kSectionGeometryTable = 1,
+    kSectionPositions = 2,
+    kSectionNormals = 3,
+    kSectionIndices = 4,
+    kSectionInstances = 5,
+    kSectionPropertyNames = 6,
+    kSectionPropertyRanges = 7,
+    kSectionPropertyValues = 8,
+    kSectionStrings = 9,
+};
 
 struct Header
 {
     uint32_t magic = kMagic;
     uint16_t version = kVersion;
-    uint16_t reserved = 0;
+    uint16_t flags = 0;
+    uint32_t sectionCount = 0;
     uint32_t geometryCount = 0;
     uint32_t instanceCount = 0;
     uint32_t propertyCount = 0;
     float min[3] = {0, 0, 0};
     float max[3] = {0, 0, 0};
+    uint64_t sectionDirOffset = 0;
+    uint64_t reserved = 0;
 };
 
-struct Geometry
-{
-    std::string name;
-    // Quantized positions: 3 * int16 per vertex.
-    std::vector<int16_t> positions;
-    // Oct-encoded normals: 2 * int8 per vertex.
-    std::vector<int8_t> normals;
-    std::vector<uint32_t> indices;
-    // Dequantization params: min + extent per axis.
-    float min[3] = {0, 0, 0};
-    float extent[3] = {1, 1, 1};
-};
-
-// Matches gpu::InstanceRecord (std430, 64 bytes).
-struct Instance
+// Canonical instance layout. Mirrors the GPU instance record byte for byte
+// (std430: vec4 q, vec3 t, float scale, 4 x uint).
+struct alignas(16) Instance
 {
     float q[4] = {0, 0, 0, 1};
     float t[3] = {0, 0, 0};
@@ -48,22 +64,122 @@ struct Instance
     uint32_t propertyId = 0;
     uint32_t tileId = 0;
 };
+static_assert(sizeof(Instance) == 48, "instance record must stay 48 bytes");
 
-struct PropertyRecord
+// Read-only view of one geometry, pointing straight into the mapped file.
+struct GeometryView
+{
+    std::string_view name;
+    const int16_t* positions = nullptr; // 3 components per vertex
+    size_t positionCount = 0;
+    const int8_t* normals = nullptr;    // 2 oct-encoded components per vertex
+    size_t normalCount = 0;
+    const uint32_t* indices = nullptr;
+    size_t indexCount = 0;
+    float min[3] = {0, 0, 0};
+    float extent[3] = {1, 1, 1};
+};
+
+// Flat property store: names, key/value pairs and the string pool are all
+// views into the mapped file. No per-property hash map is materialised.
+class PropertyStore
+{
+public:
+    struct Value
+    {
+        std::string_view key;
+        std::string_view value;
+    };
+
+    std::string_view name(uint32_t propertyId) const;
+    size_t valueCount(uint32_t propertyId) const;
+    Value value(uint32_t propertyId, size_t index) const;
+    bool find(uint32_t propertyId, std::string_view key, std::string_view* out) const;
+
+    // Internal, filled in by Model::open.
+    const char* _strings = nullptr;
+    size_t _stringSize = 0;
+    const uint32_t* _nameTable = nullptr;  // 2 u32 per property: offset, length
+    const uint32_t* _rangeTable = nullptr; // 2 u32 per property: valueCount, valueOffset
+    const uint32_t* _valueTable = nullptr; // 4 u32 per value: keyOff, keyLen, valOff, valLen
+    size_t _propertyCount = 0;
+};
+
+// Memory-mapped read-only model.
+class Model
+{
+public:
+    bool open(const std::string& path, std::string* error = nullptr);
+    void close();
+    bool valid() const { return _file.valid(); }
+
+    const Header& header() const { return _header; }
+    size_t geometryCount() const { return _header.geometryCount; }
+    size_t instanceCount() const { return _header.instanceCount; }
+    size_t propertyCount() const { return _header.propertyCount; }
+
+    GeometryView geometry(size_t index) const;
+    const Instance* instanceData() const { return _instances; }
+    const PropertyStore& properties() const { return _properties; }
+    size_t fileSize() const { return _file.size(); }
+
+    // Zero-copy views of the bulk arrays. The pointers point straight into
+    // the mapped file; the byte counts describe the whole section.
+    const int16_t* positionsBase() const { return _positions; }
+    const int8_t* normalsBase() const { return _normals; }
+    const uint32_t* indicesBase() const { return _indices; }
+    size_t positionBytes() const { return _positionBytes; }
+    size_t normalBytes() const { return _normalBytes; }
+    size_t indexBytes() const { return _indexBytes; }
+    size_t instanceBytes() const { return _instanceBytes; }
+
+private:
+    MappedFile _file;
+    Header _header;
+    const Instance* _instances = nullptr;
+    // Geometry table entries are an implementation detail of the format; the
+    // reader casts this back to the on-disk record type.
+    const uint8_t* _geometryTable = nullptr;
+    const int16_t* _positions = nullptr;
+    const int8_t* _normals = nullptr;
+    const uint32_t* _indices = nullptr;
+    size_t _positionBytes = 0;
+    size_t _normalBytes = 0;
+    size_t _indexBytes = 0;
+    size_t _instanceBytes = 0;
+    PropertyStore _properties;
+};
+
+// ---------------------------------------------------------------------------
+// Builder side
+// ---------------------------------------------------------------------------
+
+struct GeometryBuild
 {
     std::string name;
-    std::unordered_map<std::string, std::string> values;
+    std::vector<int16_t> positions; // 3 per vertex, quantized
+    std::vector<int8_t> normals;   // 2 per vertex, oct-encoded
+    std::vector<uint32_t> indices;
+    float min[3] = {0, 0, 0};
+    float extent[3] = {1, 1, 1};
 };
 
-struct Model
+struct PropertyBuild
+{
+    std::string name;
+    std::vector<std::pair<std::string, std::string>> values;
+};
+
+struct ModelBuild
 {
     Header header;
-    std::vector<Geometry> geometries;
+    std::vector<GeometryBuild> geometries;
     std::vector<Instance> instances;
-    std::vector<PropertyRecord> properties;
+    std::vector<PropertyBuild> properties;
 };
 
-bool writeModel(const std::string& path, const Model& model, std::string* error = nullptr);
-bool readModel(const std::string& path, Model* model, std::string* error = nullptr);
+// Streams the model to disk section by section (never builds a full copy of
+// the file in memory).
+bool writeModel(const std::string& path, const ModelBuild& build, std::string* error = nullptr);
 
 } // namespace fvm

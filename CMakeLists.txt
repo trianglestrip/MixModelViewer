@@ -46,7 +46,10 @@ target_link_libraries(gl_probe PRIVATE osg_bundle)
 # -----------------------------------------------------------------------------
 # fvm_core: shared custom format definitions.
 # -----------------------------------------------------------------------------
-add_library(fvm_core STATIC src/core/fvm_format.cpp)
+add_library(fvm_core STATIC
+    src/core/fvm_format.cpp
+    src/core/mapped_file.cpp
+)
 target_include_directories(fvm_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/core")
@@ -56,11 +59,13 @@ target_include_directories(fvm_core PUBLIC
 # -----------------------------------------------------------------------------
 add_executable(fbx2fvm
     src/converter/main.cpp
+    src/converter/ufbx_thread_pool.cpp
     third_party/ufbx/ufbx.c
 )
 target_include_directories(fbx2fvm PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufbx"
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/converter")
 target_link_libraries(fbx2fvm PRIVATE fvm_core)
 
 # -----------------------------------------------------------------------------
@@ -77,6 +82,11 @@ target_include_directories(gpu_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/taskflow"
 )
+# The shaders are loaded at runtime. Bake in the build directory so the
+# viewer does not depend on the current working directory.
+target_compile_definitions(gpu_core PUBLIC
+    FVM_EXE_DIR="$<TARGET_FILE_DIR:gpu_core>"
+    FVM_SHADER_DIR="$<TARGET_FILE_DIR:gpu_core>/shaders")
 target_link_libraries(gpu_core PUBLIC osg_bundle fvm_core)
 
 # -----------------------------------------------------------------------------
@@ -86,7 +96,9 @@ add_executable(fvm_viewer src/viewer/main.cpp)
 target_link_libraries(fvm_viewer PRIVATE gpu_core)
 
 # Copy shaders and OSG runtime DLLs next to executables.
-file(GLOB SHADER_FILES "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.glsl")
+# CONFIGURE_DEPENDS re-globs at build time, so a newly added shader is
+# picked up without a manual CMake re-run.
+file(GLOB SHADER_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.glsl")
 foreach (exe gl_probe fbx2fvm fvm_viewer)
     add_custom_command(TARGET ${exe} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${exe}>/shaders"

@@ -1,5 +1,7 @@
 # GPU Driven Renderer - Implementation Design
 
+Last updated: 2026-12-03, after the mmap / Taskflow / GL-side optimisation round.
+
 ## 1. Scope and constraints
 
 Target: 310k native FBX instances, static-dominant scene, per-instance hide /
@@ -11,58 +13,96 @@ FVM separates `Geometry` (unique mesh) from `Instance` (transform + material
 all culling / compaction / draw-command generation. The CPU never iterates
 instances in the render loop.
 
-## 2. Class design
+## 2. Class design (as implemented)
 
 ```
-fvm::Model                     CPU-side loaded asset
-  + vector<Geometry>           unique geometry, quantized
-  + vector<Instance>           transform/flags/property id
-  + PropertyTable              id -> name / custom key-value
+fvm::Model                     CPU-side loaded asset, memory mapped
+  + open(path)                 CreateFileMapping + MapViewOfFile
+  + geometryView(i)            view into the mapped geometry section
+  + instanceData()             view into the mapped instance section
+  + properties()               flat property store (name blob + offsets)
 
-converter::FbxToFvmConverter    ufbx -> fvm::Model (TaskFlow parallel)
-  + parseMeshes()
-  + collectInstances()
-  + buildPropertyTable()
-  + quantize()
+converter::FbxToFvmConverter    ufbx -> fvm::Model
+  + parseMeshes()              ufbx scene graph -> geometry
+  + collectInstances()         Taskflow parallel, chunked
+  + buildPropertyTable()       flat blob + offset table
+  + quantize()                 int16 positions, oct int8 normals
 
-gpu::GpuResourceManager         one per OpenGL context
-  + uploadGeometry()            VBO/EBO per geometry, merged buffer
-  + uploadInstances()           SSBO: InstanceRecord[]
-  + uploadCommands()            SSBO: DrawElementsIndirectCommand[]
+converter::UfbxThreadPool      bridges ufbx's thread pool to std::thread
+  + initFn/runFn/waitFn/freeFn ufbx_thread_pool interface
 
-gpu::CullingPipeline
-  + program: cull.comp.glsl
-  + uniforms: viewProj, frustum planes, lod distances
-  + dispatch(instances / 128)
+core::MappedFile               RAII wrapper around the Windows file mapping
 
-gpu::DrawPipeline
-  + program: instance.vert / instance.frag
-  + glMultiDrawElementsIndirect(...)
+gpu::UploadedBuffers           one set of GL buffers per context
+  + vao, positionVbo, normalVbo, ebo
+  + instanceSsbo, compactSsbo
+  + countSsbo[8], commandSsbo[8]      frame ring
+  + pickCountSsbo, pickCommandSsbo    separate pick targets
+  + geometrySsbo, geomOffsetSsbo
 
-gpu::PickingPipeline
-  + R32UI FBO + depth
-  + program: pick.frag outputs uint instanceId
-  + readPixels(x,y) -> InstanceId
+gpu::Pipeline                  cull / draw / pick / readback
+  + resetSlot()                reset compute shader on one ring slot
+  + cull()                     cull compute shader
+  + render()                   reset -> cull -> fence -> indirect draw
+  + renderPick()               pick variant with a 1x1 target
+  + pollVisibleCount()         non-blocking fence readback
+  + validateVisibleCounts()    consistency gate
+  + setVisible()               single-uint SSBO update
 
-render::GpuDrivenDrawable : osg::Drawable
-  + drawImplementation(osg::RenderInfo&)
-      cull -> upload dirty instance flags -> multi-draw
-
-render::ProgressiveScheduler
-  + tiles sorted by camera distance
-  + per-frame budget (e.g. 8k instances)
-  + activate tiles incrementally
-
-render::PropertyQuery
-  + map<InstanceId, PropertyRecord>
+gpu::PickTarget                1x1 R32UI + depth FBO
+gpu::PropertyQuery             instance id -> property view
+gpu::ProgressiveScheduler      tile activation with a per-frame budget
 ```
 
-## 3. Buffer layout (std430)
+## 3. FVM v3 format
 
-### 3.1 InstanceRecord - 64 bytes, tightly packed
+### 3.1 Section directory
+
+The file starts with a 64-byte header followed by a section directory of
+32-byte entries. Every integer is serialised **field by field in little
+endian**; nothing relies on the C struct layout.
 
 ```cpp
-struct alignas(16) InstanceRecord {
+constexpr size_t kHeaderBytes      = 64;
+constexpr size_t kSectionEntryBytes = 32;
+```
+
+This is deliberate. The first implementation wrote the header with
+`appendPod(&header)` and read it back with the same struct, which silently
+depended on `sizeof(Header) == 64` while the on-disk contract claimed 80
+bytes. The reader then looked for the directory 16 bytes past where the writer
+had put it and reported `section out of bounds`. Explicit serialisation makes
+the wire format independent of compiler padding rules.
+
+### 3.2 Sections
+
+| Section | Content |
+|---|---|
+| geometries | per-geometry AABB, index range, vertex range |
+| instances | `InstanceRecord[]`, 48 B each, one per FBX Model node |
+| positions | int16 x3, quantised against the geometry AABB |
+| normals | oct-encoded int8 x2 |
+| indices | uint32 triangle indices |
+| properties | flat name blob, key blob, value blob + offset table |
+
+The property table replaced 310k `unordered_map<string,string>` with a flat
+blob plus an offset table. A lookup is two pointer dereferences, and the
+whole table stays in the mapped file instead of the heap. This is what took
+RSS from 289 MB down to 121 MB.
+
+### 3.3 Zero-copy contract
+
+`Model::open` maps the file read-only. `upload()` hands the mapped pointers
+straight to `glBufferData` for the position, normal, index and instance
+arrays. `glBufferData` copies immediately, so the mapping can be released
+right after the upload returns. Loading 40.9 MB takes 0.2-0.7 ms.
+
+## 4. Buffer layout (std430)
+
+### 4.1 InstanceRecord - 48 bytes
+
+```cpp
+struct InstanceRecord {
     vec4  q;          // quaternion x,y,z,w  (16B)
     vec3  t;          // translation        (12B)
     float scale;      // uniform scale       (4B)
@@ -70,212 +110,215 @@ struct alignas(16) InstanceRecord {
     uint  visible;    // 0 hidden, 1 visible (4B)
     uint  propertyId; // index into property table (4B)
     uint  tileId;     // progressive tile   (4B)
-}; // 64B total
+}; // 48B total
 ```
 
-310k instances = 19.8 MB SSBO. Fits easily in VRAM on both target GPUs.
+The struct is byte-identical to the on-disk instance record, so the mapped
+bytes upload without a conversion pass. 310k instances = 14.9 MB SSBO.
 
-### 3.2 DrawElementsIndirectCommand - 20 bytes
+### 4.2 DrawElementsIndirectCommand - 20 bytes
 
 ```cpp
-struct DrawElementsIndirectCommand {
+struct alignas(4) DrawElementsIndirectCommand {
     uint count;         // index count for geometry
-    uint instanceCount; // written by compute shader
-    uint firstIndex;    // offset into merged EBO
-    uint baseVertex;    // offset into merged VBO
-    uint baseInstance;  // 0
+    uint instanceCount; // written by the cull shader, reset every frame
+    uint firstIndex;    // offset into the merged EBO
+    uint baseVertex;    // offset into the merged VBO
+    uint baseInstance;  // geometry id
 }; // 20B
 ```
 
-One command per unique geometry. `glMultiDrawElementsIndirect` consumes the
-whole array in one call.
+One command per unique geometry; `glMultiDrawElementsIndirect` consumes the
+whole array in one call. `baseInstance` carries the geometry id, which the
+vertex shader reads through `gl_BaseInstance`. That is what allows a single
+draw call for thousands of geometries without a uniform change between them.
 
-### 3.3 Geometry storage
+### 4.3 Geometry storage
 
-All geometries merged into:
+All geometries are merged into:
 
-- one VBO: `vec3 pos; vec3 normal` (24B/vertex, dequantized in vertex shader)
-- one EBO: `uint32` indices
-- one `GeometryRecord[]` SSBO: `{uint firstIndex; uint count; uint baseVertex;}`
+- one VBO: `int16 pos x3` (6 B stride) + `int8 oct normal x2` (2 B stride),
+- one EBO: `uint32` indices,
+- one `GeometryRecord[]` SSBO: `{firstIndex, count, baseVertex, padding, min,
+  extent}`, 48 B with the `vec3` members padded to 16 B for std430.
 
-Quantized data is dequantized in the vertex shader using per-geometry
-min/extent uniforms stored in a UBO, avoiding CPU-side expansion.
+Dequantisation happens in the vertex shader:
 
-### 3.4 Output of culling
+```glsl
+vec3 position = geom.min + (aPositionQ + 16384.0) / 32767.0 * geom.extent;
+```
+
+8 B per vertex instead of 24 B.
+
+### 4.4 Cull outputs
 
 ```cpp
-struct CompactInstance {
-    uint instanceIndex; // into InstanceRecord[]
-    uint geometryId;    // for grouping
-};
-
-// SSBO written by compute shader
-CompactInstance visibleInstances[MAX_INSTANCES]; // 8B * 310k = 2.5MB
-uint commandCounts[NUM_GEOMETRIES];               // atomic counters
+// SSBO written by the cull shader
+uint visibleIndex[totalInstances];   // per-geometry compact list
+uint counts[geometryCount];          // visible count per geometry
 ```
 
-The draw pass reads `visibleInstances` via a per-geometry offset buffer and
-uses `gl_InstanceID` in the vertex shader to index into it.
+`visibleIndex` is a flat `uint` array, not a struct array. The per-geometry
+offset lives in `geomOffsetSsbo`, so the vertex shader computes
+`visibleIndex[geomOffset[geometryId] + gl_InstanceID]`.
 
-## 4. Shaders (GLSL 4.60)
+## 5. Shaders (GLSL 4.60)
 
-### 4.1 cull.comp.glsl
+### 5.1 reset.comp.glsl (new in this round)
 
 ```glsl
-#version 460 core
-layout(local_size_x=128) in;
+struct DrawCommand { uint count, instanceCount, firstIndex, baseVertex, baseInstance; };
+layout(std430, binding = 0) writeonly buffer Counts   { uint counts[]; };
+layout(std430, binding = 1)          buffer Commands { DrawCommand commands[]; };
 
-struct InstanceRecord {
-    vec4 q; vec3 t; float scale;
-    uint geometryId, visible, propertyId, tileId;
-};
-layout(std430, binding=0) readonly buffer Instances { InstanceRecord instances[]; };
-layout(std430, binding=1) writeonly buffer Compact { uint visibleIdx[]; };
-layout(std430, binding=2) buffer Counts { uint counts[]; };
-layout(std430, binding=3) readonly buffer GeometryOffsets { uint geomOffset[]; };
-
-uniform mat4 uViewProj;
-uniform vec4 uFrustum[6];   // Ax+By+Cz+D >= 0 -> inside
-uniform uint uActiveTileCount;
-uniform uint uTileActivation[]; // 0/1
-
-void main() {
-    uint i = gl_GlobalInvocationID.x;
-    if (i >= uint(instances.length())) return;
-    InstanceRecord inst = instances[i];
-
-    if (inst.visible == 0u) return;
-    if (inst.tileId >= uActiveTileCount) return;
-    if (uTileActivation[inst.tileId] == 0u) return;
-
-    vec4 p = uViewProj * vec4(inst.t, 1.0);
-    bool inside = true;
-    // Sphere test with conservative radius
-    for (int f=0; f<6; ++f) {
-        if (dot(uFrustum[f], vec4(inst.t,1.0)) < -inst.scale*2.0) { inside=false; break; }
-    }
-    if (!inside) return;
-
-    uint g = inst.geometryId;
-    uint slot = atomicAdd(counts[g], 1u);
-    visibleIdx[geomOffset[g] + slot] = i;
-}
+// One thread per geometry: the count array and the command array have the
+// same element count, so a single index covers both.
+if (i < counts.length())   counts[i] = 0u;
+if (i < commands.length()) commands[i].instanceCount = 0u;
 ```
 
-### 4.2 instance.vert
+The reset has to happen every frame, and doing it from the CPU with
+`glBufferSubData` makes the driver wait for any in-flight draw that still
+reads the buffer - a periodic frame-time spike. Doing it on the GPU keeps the
+reset inside the command stream where ordering is guaranteed.
+
+**Only `instanceCount` is reset.** The other four command fields are immutable
+for the lifetime of the buffer, so the reset cannot corrupt them and no
+pristine copy of the command buffer is needed. An earlier version copied the
+whole command array as raw `uint`s and sized the dispatch by the geometry
+count; that covered only 1/5 of the buffer and left stale instance counts from
+13 geometries upward. The regression is documented in `docs/BENCHMARK.md` 6.4.
+
+### 5.2 cull.comp.glsl
+
+One thread per instance. Rejects hidden instances, inactive tiles and
+instances outside the frustum, then appends the instance index to its
+geometry's compact list and bumps the draw command:
 
 ```glsl
-#version 460 core
-layout(location=0) in vec3 aPosQ;     // int16 quantized -> float via UBO
-layout(location=1) in vec3 aNormalQ;
-layout(location=0) uniform mat4 uViewProj;
-
-struct InstanceRecord {
-    vec4 q; vec3 t; float scale;
-    uint geometryId, visible, propertyId, tileId;
-};
-layout(std430, binding=0) readonly buffer Instances { InstanceRecord instances[]; };
-layout(std430, binding=1) readonly buffer Compact { uint visibleIdx[]; };
-layout(std430, binding=4) readonly buffer GeomOffsets { uint geomOffset[]; };
-
-uniform uint uGeometryId;
-
-out vec3 vNormal;
-out vec3 vWorldPos;
-flat out uint vInstanceId;
-
-mat3 quatToMat3(vec4 q) { /* standard */ }
-
-void main() {
-    uint instanceIndex = visibleIdx[geomOffset[uGeometryId] + gl_InstanceID];
-    InstanceRecord inst = instances[instanceIndex];
-
-    // dequantize using per-geometry params from UBO
-    vec3 p = aPosQ * uGeomScale + uGeomMin;
-    mat3 R = quatToMat3(inst.q);
-    vec3 world = R * (p * inst.scale) + inst.t;
-    gl_Position = uViewProj * vec4(world, 1.0);
-    vNormal = R * aNormalQ;
-    vWorldPos = world;
-    vInstanceId = instanceIndex;
-}
+uint g = inst.geometryId;
+uint slot = atomicAdd(counts[g], 1u);
+visibleIndex[geomOffset[g] + slot] = i;
+// atomicMax avoids the write-after-write race that a plain assignment would
+// have when several workgroups finish at different times.
+atomicMax(commands[g].instanceCount, slot + 1u);
 ```
 
-### 4.3 instance.frag
+### 5.3 instance.vert.glsl
 
-Simple Navisworks-like shading: hemispheric ambient + one directional light +
-edge-enhancing normal term. No textures in first iteration.
-
-### 4.4 pick.frag
+Dequantises the compressed vertex attributes, reads the instance from the
+compact list and transforms it:
 
 ```glsl
-#version 460 core
-layout(location=0) out uint oInstanceId;
+uint geometryId = uint(gl_BaseInstance);
+uint instanceIndex = visibleIndex[geomOffset[geometryId] + uint(gl_InstanceID)];
+```
+
+### 5.4 pick.frag.glsl
+
+```glsl
+layout(location = 0) out uint oInstanceId;
 flat in uint vInstanceId;
 void main() { oInstanceId = vInstanceId + 1u; } // 0 = background
 ```
 
-## 5. Render stages per frame
+## 6. Render stages per frame
 
 ```
-1. OSG update traversal
-     ProgressiveScheduler::update(camera) -> activate tiles within budget
-     Dirty instance flags uploaded via glBufferSubData (dirty range only)
+1. Event processing
+     orbit camera, pick on click, hide/show on key
 
-2. Cull pass (compute)
-     bind instance SSBO, compact SSBO, counts SSBO
-     zero counts with glBufferSubData / glClearBufferSubData
-     uniform: viewProj, frustum, active tiles
-     glDispatchCompute(ceil(N/128),1,1)
-     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT)
+2. ProgressiveScheduler::update()
+     activate tiles within the per-frame instance budget
 
-3. Draw pass
-     for each geometry: set uGeometryId and geomOffset
+3. Reset (compute)                        -> ring slot N
+     resetSlot(countSsbo[N], commandSsbo[N])
+     glDispatchCompute(ceil(G/64), 1, 1)
+
+4. Cull (compute)                          -> ring slot N
+     glDispatchCompute(ceil(I/128), 1, 1)
+     glMemoryBarrier(SHADER_STORAGE | COMMAND)
+
+5. Fence
+     glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+
+6. Draw
+     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, commandSsbo[N])
      glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, 0, G, 20)
-     (single call; uGeometryId can be replaced by gl_DrawID via ARB_shader_draw_parameters,
-      which is core in 4.6)
 
-4. Pick pass (on click only)
-     bind R32UI FBO, render same scene with pick shader
-     glReadPixels(x,y,1,1,GL_RED_INTEGER,GL_UNSIGNED_INT,&id)
-     map id -> PropertyQuery
+7. HUD (once per second, non-blocking)
+     pollVisibleCount(): find the newest ring slot whose fence has signalled
+     and read its counts. The read cannot stall because the GPU is done with
+     that buffer.
 
-5. Overlay
-     OSG HUD with frame stats, visible instance count, VRAM estimate
+8. Swap
 ```
 
-## 6. Progressive rendering
+### 6.1 Frame ring
 
-- At load time, compute a uniform grid over model bounds; assign each instance
-  a `tileId`. Sort tiles by distance to initial camera.
-- Maintain `activeTileCount`. Each frame, activate up to `BUDGET` instances
-  worth of tiles (default 4096). Hidden until activated.
-- When the camera moves significantly, re-sort tiles by distance and lower the
-  activation priority of far tiles (without deactivating already-loaded ones,
-  to avoid flicker).
-- First frame shows only coarse tiles; full scene converges in N frames.
+The cull outputs live in a ring of 8 independent `(count, command)` buffer
+pairs. The draw consumes the slot that was just written, and the HUD reads a
+slot whose fence has already signalled, i.e. a frame the GPU has finished.
+Nothing on the CPU path ever waits for the GPU.
 
-## 7. Memory budget estimate (310k instances)
+The ring exists because the previous implementation used a single buffer pair:
+the reset had to wait for the in-flight draw, and the HUD readback had to wait
+for the cull. Together those two stalls produced a 31 ms p99.
+
+### 6.2 Pick pass
+
+The pick target is a **1x1** R32UI FBO instead of a full-size 1280x720 one.
+The projection matrix is skewed so the pixel under the cursor covers the whole
+viewport:
+
+```cpp
+// out = zoom * viewProj, with
+//   x' = W * (x - cx),  y' = H * (y - cy)
+// where (cx, cy) is the NDC centre of the cursor pixel.
+const float zoom[16] = {
+    w, 0, 0, 0,   0, h, 0, 0,   0, 0, 1, 0,   -w*cx, -h*cy, 0, 1
+};
+```
+
+The z/w components are untouched, so the depth values are identical to the
+main pass. The pick pass uses its own count and command buffers, so a click
+never disturbs the ring slot the main draw is about to consume.
+
+### 6.3 Consistency gate
+
+`Pipeline::validateVisibleCounts` reads back the counts and the commands and
+asserts that they agree and that no geometry exceeds its compact-list
+capacity. It is the regression net for the reset defect described in 5.1 and
+is exposed through the viewer's `--validate` flag.
+
+## 7. Memory budget (310k instances)
 
 | Buffer | Size |
 |---|---|
-| Instance SSBO | 19.8 MB |
-| Compact index SSBO | 2.5 MB |
-| Geometry VBO/EBO | depends on unique meshes; typically < 50 MB |
-| Draw commands | 20 B * #geometries (< 1 MB) |
-| Property table (CPU) | ~30-80 MB depending on property count |
-| Total GPU | typically < 80 MB |
+| Instance SSBO | 14.9 MB |
+| Compact index SSBO | 1.2 MB |
+| Geometry VBO/EBO | < 1 MB for the test scene; scales with unique meshes |
+| Draw commands (8-slot ring + pick) | 20 B * G * 10 |
+| Property table | inside the mapped file, ~12 MB |
+| **Measured process RSS peak** | **120.9 MB** |
+| **Measured GPU-side footprint** | ~60 MB (instance + compact + vertex data) |
 
-## 8. Implementation phases
+## 8. Conversion pipeline
 
-1. FVM format extended with instance records + property table (in progress).
-2. GpuResourceManager + shader compilation + culling pipeline.
-3. GpuDrivenDrawable integration with OSG.
-4. ProgressiveScheduler + picking + property query.
-5. FBX -> FVM converter producing 310k instances from a large source FBX.
-6. Benchmark: frame time p50/p95, visible instance count, VRAM/RAM, GPU util.
+The converter is parallelised with Taskflow in three independent stages that
+run concurrently:
 
-## 9. Implemented deviations from the original design (2026-12-02)
+- geometry extraction (per mesh),
+- quantisation (per geometry),
+- instance / property generation (chunked over the node list).
+
+`instances` goes from 73.9 ms with one thread to 32.4 ms with twelve.
+
+The ufbx thread pool adapter (`UfbxThreadPool`) lets ufbx use the same worker
+pool for its own ASCII array parsing. It is verified to produce byte-identical
+output with the pool enabled and disabled.
+
+## 9. Implemented deviations from the original design
 
 - **Frame loop**: instead of `render::GpuDrivenDrawable : osg::Drawable`, the
   viewer owns an explicit `clear -> cull -> draw -> swap` loop. OSG provides the
@@ -283,9 +326,7 @@ void main() { oInstanceId = vInstanceId + 1u; } // 0 = background
   is intentionally bypassed. This avoids OSG state interference and makes the
   benchmark deterministic.
 - **Indirect draw binding**: `glMultiDrawElementsIndirect` reads commands from
-  `GL_DRAW_INDIRECT_BUFFER`. The command SSBO must be bound to both
-  `GL_SHADER_STORAGE_BUFFER` (for compute writes) and `GL_DRAW_INDIRECT_BUFFER`
-  (for draw reads).
+  `GL_DRAW_INDIRECT_BUFFER`, not from a generic SSBO binding.
 - **VAO required**: GL 4.6 core profile requires a bound VAO; vertex attribute
   state is baked into `UploadedBuffers::vao` at upload time.
 - **Matrix convention**: matrices are column-major; view-projection is
@@ -294,14 +335,19 @@ void main() { oInstanceId = vInstanceId + 1u; } // 0 = background
 - **Command write race**: cull shader uses `atomicMax(commands[g].instanceCount,
   slot+1)`; a plain assignment after `atomicAdd(counts[g])` races when
   workgroups finish out of order.
-- **Picking**: `PickTarget` owns an R32UI + depth FBO. On click the viewer
-  reruns cull, renders instance IDs into the FBO and reads one pixel. Instance
-  `id+1` is stored so 0 means background.
+- **Geometry id in baseInstance**: `gl_BaseInstance` carries the geometry id
+  instead of a per-draw uniform.
+- **Picking**: 1x1 target with a skewed projection instead of a full-size id
+  buffer.
 - **Progressive scheduling**: `update()` is O(tiles) (per-tile counts are
   precomputed once), not O(instances). Tiles are sorted once by camera hint.
+- **File format**: the section directory is serialised field by field rather
+  than by struct copy.
+- **Shader location**: shaders are resolved relative to the executable, so the
+  viewer runs from any working directory.
 
-## 10. Optimization backlog
+## 10. Optimisation backlog
 
-See `docs/BENCHMARK.md` section "Optimization opportunities" for the ranked
-list. Top three: compressed vertex upload with shader-side dequantization,
-tile-level hierarchical culling, and async fence/PBO readback.
+See `docs/BENCHMARK.md` section 8 for the ranked list. Top items: tile-level
+hierarchical culling, a bindless material table, and re-measuring everything on
+the target GPUs.
