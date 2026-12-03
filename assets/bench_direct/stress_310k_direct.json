@@ -1,0 +1,26 @@
+{
+  "model": "../../assets/models/stress_310k.fbx",
+  "duration_s": 8.0,
+  "samples": 176,
+  "avg_gpu_util_pct": 0.0,
+  "avg_vram_mb": 89.3,
+  "peak_gpu_util_pct": 0.0,
+  "peak_vram_mb": 98.0,
+  "avg_rss_mb": 523.6,
+  "peak_rss_mb": 981.3,
+  "viewer_output": [
+    "[fbx_direct] GL: 4.6.0 - Build 32.0.101.7088",
+    "[fbx_direct] baked: instances=310000 drawCommands=310000 vertices=11160000 vbo=255.4 MB commands=4.7 MB gl-buffer=260.2 MB",
+    "[fbx_direct] load: parse=1815.1 ms bake=397.4 ms upload=200.6 ms total=2413.1 ms",
+    "[fbx_direct] vram: GL_ATI_meminfo free before=3814.2 MB after=3814.2 MB (drop=0.0 MB; no used/total on this backend)",
+    "[hud] fps=4.6 draw=217.172ms drawCalls=310000",
+    "[hud] fps=2.6 draw=384.171ms drawCalls=310000",
+    "[hud] fps=2.6 draw=380.683ms drawCalls=310000",
+    "[hud] fps=3.0 draw=333.976ms drawCalls=310000",
+    "[hud] fps=3.0 draw=334.271ms drawCalls=310000",
+    "[hud] fps=2.8 draw=358.219ms drawCalls=310000",
+    "[hud] fps=2.6 draw=379.869ms drawCalls=310000",
+    "[fbx_direct] frames=25 average=336.636 ms (3.0 fps) p50=354.537 p95=418.753 p99=422.990 stddev=81.273",
+    "[fbx_direct] draw=326.648 ms drawCalls=310000"
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "model": "../../assets/models/external/f50.fbx",
+  "duration_s": 8.0,
+  "samples": 78,
+  "avg_gpu_util_pct": 0.0,
+  "avg_vram_mb": 0.0,
+  "peak_gpu_util_pct": 0.0,
+  "peak_vram_mb": 0.0,
+  "avg_rss_mb": 93.8,
+  "peak_rss_mb": 101.0,
+  "viewer_output": [
+    "[fbx_direct] GL: 4.6.0 - Build 32.0.101.7088",
+    "[fbx_direct] baked: instances=23 drawCommands=23 vertices=259548 vbo=5.9 MB commands=0.0 MB gl-buffer=5.9 MB",
+    "[fbx_direct] load: parse=32.2 ms bake=6.4 ms upload=4.9 ms total=43.5 ms",
+    "[fbx_direct] vram: GL_ATI_meminfo free before=3814.2 MB after=3814.2 MB (drop=0.0 MB; no used/total on this backend)",
+    "[hud] fps=839.6 draw=0.907ms drawCalls=23",
+    "[hud] fps=773.2 draw=0.956ms drawCalls=23",
+    "[hud] fps=436.8 draw=1.857ms drawCalls=23",
+    "[hud] fps=650.6 draw=1.187ms drawCalls=23",
+    "[hud] fps=698.8 draw=1.101ms drawCalls=23",
+    "[hud] fps=680.7 draw=1.115ms drawCalls=23",
+    "[hud] fps=610.5 draw=1.226ms drawCalls=23",
+    "[fbx_direct] frames=5205 average=1.537 ms (650.7 fps) p50=1.097 p95=3.623 p99=6.676 stddev=1.341",
+    "[fbx_direct] draw=1.174 ms drawCalls=23"
+  ]
+}

@@ -189,6 +189,19 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
                                           nullptr, GL_DYNAMIC_DRAW);
     }
 
+    // Exact accounting of every byte we asked the driver to allocate. This
+    // is the authoritative device-memory metric on iGPUs (no NVX/ATI
+    // reporting) and a cross-check against the VRAM probe elsewhere.
+    out->glBufferBytes =
+        model.positionBytes() + model.normalBytes() + model.indexBytes() +
+        model.instanceBytes() +
+        static_cast<uint64_t>(running) * sizeof(uint32_t) +
+        (1ull + UploadedBuffers::kFrameRingSlots) *
+            (out->countSlotBytes + commands.size() * sizeof(DrawElementsIndirectCommand)) +
+        geomRecords.size() * sizeof(GeometryRecord) +
+        geomOffsets.size() * sizeof(uint32_t) +
+        std::max<size_t>(1, out->tileCount) * (sizeof(fvm::TileRecord) + sizeof(uint32_t));
+
     if (error) error->clear();
     return true;
 }

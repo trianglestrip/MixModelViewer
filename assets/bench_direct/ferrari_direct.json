@@ -1,0 +1,26 @@
+{
+  "model": "../../assets/models/external/ferrari.fbx",
+  "duration_s": 8.0,
+  "samples": 88,
+  "avg_gpu_util_pct": 0.0,
+  "avg_vram_mb": 69.0,
+  "peak_gpu_util_pct": 0.0,
+  "peak_vram_mb": 98.0,
+  "avg_rss_mb": 110.6,
+  "peak_rss_mb": 138.4,
+  "viewer_output": [
+    "[fbx_direct] GL: 4.6.0 - Build 32.0.101.7088",
+    "[fbx_direct] baked: instances=51 drawCommands=51 vertices=1076364 vbo=24.6 MB commands=0.0 MB gl-buffer=24.6 MB",
+    "[fbx_direct] load: parse=101.7 ms bake=25.2 ms upload=12.4 ms total=139.2 ms",
+    "[fbx_direct] vram: GL_ATI_meminfo free before=3814.2 MB after=3814.2 MB (drop=0.0 MB; no used/total on this backend)",
+    "[hud] fps=378.8 draw=2.347ms drawCalls=51",
+    "[hud] fps=335.2 draw=2.597ms drawCalls=51",
+    "[hud] fps=335.1 draw=2.606ms drawCalls=51",
+    "[hud] fps=348.3 draw=2.511ms drawCalls=51",
+    "[hud] fps=351.3 draw=2.473ms drawCalls=51",
+    "[hud] fps=303.9 draw=2.848ms drawCalls=51",
+    "[hud] fps=331.7 draw=2.512ms drawCalls=51",
+    "[fbx_direct] frames=2741 average=2.920 ms (342.5 fps) p50=2.800 p95=3.966 p99=4.443 stddev=0.534",
+    "[fbx_direct] draw=2.535 ms drawCalls=51"
+  ]
+}

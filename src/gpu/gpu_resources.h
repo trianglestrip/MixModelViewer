@@ -99,6 +99,13 @@ struct UploadedBuffers
     // at runtime (by the cull shader); the other fields stay immutable.
     std::vector<DrawElementsIndirectCommand> initialCommands;
 
+    // Exact byte count of every GL buffer this pipeline owns: the VBO/EBO
+    // attribute backing, all SSBOs (instances, compact lists, cull-output
+    // rings, pick targets, geometry records, tile tables) and the indirect
+    // command buffers. On GPUs without dedicated-VRAM reporting (iGPU) this
+    // is the authoritative "device memory footprint" metric.
+    uint64_t glBufferBytes = 0;
+
     void destroy(osg::GLExtensions* g);
 };
 

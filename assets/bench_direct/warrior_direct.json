@@ -1,0 +1,26 @@
+{
+  "model": "../../assets/models/external/warrior.fbx",
+  "duration_s": 8.0,
+  "samples": 82,
+  "avg_gpu_util_pct": 0.0,
+  "avg_vram_mb": 0.0,
+  "peak_gpu_util_pct": 0.0,
+  "peak_vram_mb": 0.0,
+  "avg_rss_mb": 90.6,
+  "peak_rss_mb": 91.8,
+  "viewer_output": [
+    "[fbx_direct] GL: 4.6.0 - Build 32.0.101.7088",
+    "[fbx_direct] baked: instances=1 drawCommands=1 vertices=8469 vbo=0.2 MB commands=0.0 MB gl-buffer=0.2 MB",
+    "[fbx_direct] load: parse=8.8 ms bake=0.4 ms upload=4.2 ms total=13.4 ms",
+    "[fbx_direct] vram: GL_ATI_meminfo free before=3814.2 MB after=3814.2 MB (drop=0.0 MB; no used/total on this backend)",
+    "[hud] fps=1394.4 draw=0.526ms drawCalls=1",
+    "[hud] fps=1431.3 draw=0.511ms drawCalls=1",
+    "[hud] fps=1384.8 draw=0.526ms drawCalls=1",
+    "[hud] fps=1113.9 draw=0.652ms drawCalls=1",
+    "[hud] fps=1528.0 draw=0.476ms drawCalls=1",
+    "[hud] fps=1495.2 draw=0.485ms drawCalls=1",
+    "[hud] fps=1374.8 draw=0.522ms drawCalls=1",
+    "[fbx_direct] frames=10992 average=0.728 ms (1374.2 fps) p50=0.491 p95=2.012 p99=2.938 stddev=0.575",
+    "[fbx_direct] draw=0.530 ms drawCalls=1"
+  ]
+}

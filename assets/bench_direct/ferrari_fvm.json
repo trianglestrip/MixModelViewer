@@ -1,0 +1,28 @@
+{
+  "model": "../../assets/output/ext_ferrari.fvm",
+  "duration_s": 8.0,
+  "samples": 84,
+  "avg_gpu_util_pct": 0.0,
+  "avg_vram_mb": 0.0,
+  "peak_gpu_util_pct": 0.0,
+  "peak_vram_mb": 0.0,
+  "avg_rss_mb": 117.6,
+  "peak_rss_mb": 123.6,
+  "viewer_output": [
+    "[fvm_viewer] mmap loaded: geometries=51 instances=51 properties=51 file=12.3 MB in 0.5 ms",
+    "[fvm_viewer] GL: 4.6.0 - Build 32.0.101.7088",
+    "[hud] fps=451.7 cull=0.007ms draw=0.318ms active=51/51 visible=51 selected=-",
+    "[hud] fps=408.7 cull=0.008ms draw=0.435ms active=51/51 visible=51 selected=-",
+    "[hud] fps=405.2 cull=0.008ms draw=0.328ms active=51/51 visible=51 selected=-",
+    "[hud] fps=405.3 cull=0.005ms draw=0.186ms active=51/51 visible=51 selected=-",
+    "[hud] fps=408.7 cull=0.007ms draw=0.449ms active=51/51 visible=51 selected=-",
+    "[hud] fps=416.9 cull=0.007ms draw=0.666ms active=51/51 visible=51 selected=-",
+    "[hud] fps=382.5 cull=0.008ms draw=0.684ms active=51/51 visible=51 selected=-",
+    "[fvm_viewer] frames=3243 average=2.467 ms (405.3 fps) p50=2.297 p95=3.645 p99=4.410 stddev=0.645",
+    "[fvm_viewer] cull=0.008 ms draw=0.416 ms drawCalls=1 gpu-cull=0.033 ms gpu-cull-p2=0.019 ms (n=3243/3243)",
+    "[fvm_viewer] active instances=51/51 tiles=1 visible(last)=51",
+    "[fvm_viewer] gl-buffer=12.3 MB (VBO/EBO compressed + SSBOs + commands)",
+    "[fvm_viewer] vram: GL_ATI_meminfo free=3814.2 MB (no used/total on this backend)",
+    "[fvm_viewer] tiles visible (last frustum)=1/1"
+  ]
+}

@@ -86,8 +86,12 @@ void main()
 
     GeometryRecord geom = geometryRecords[geometryId];
 
-    // Dequantize: position = min + (q + 16384) / 32767 * extent
-    vec3 position = geom.min + (aPositionQ + 16384.0) / 32767.0 * geom.extent;
+    // Dequantize. The encoder stores n = (v - min) / extent as
+    // q = round(n * 16383) - 16384 (q in [-16384, -1]), so the exact inverse
+    // is v = min + (q + 16384) / 16383 * extent. The old /32767 divisor read
+    // only the lower half of the AABB - one of the bugs behind the
+    // scrambled faces.
+    vec3 position = geom.min + (aPositionQ + 16384.0) / 16383.0 * geom.extent;
     vec3 normal = octDecode(aNormalQ / 127.0);
 
     mat3 R = quatToMat3(inst.q);

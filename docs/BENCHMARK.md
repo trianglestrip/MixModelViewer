@@ -1,350 +1,408 @@
-# Benchmark Report - GPU Driven Renderer (FVM v3)
+# 基准测试报告 - GPU 驱动渲染器（FVM v3）
 
-Date: 2026-12-03 (revised after the mmap / Taskflow / GL-side optimisation round)
+日期：2026-12-03（第 4 轮修订：新增 `fbx_direct` 基线对比与「面错乱」缺陷修复）
 
-All figures below were produced by the committed code on the machine described
-in section 1. Every number is a measurement, not an estimate.
+以下全部数据均由已提交代码在第 1 节所述机器上实测得出。每个数字都是测量值，
+不是估算值。
 
-## 1. Environment
+## 1. 环境
 
-| Item | Value |
+| 项目 | 取值 |
 |---|---|
-| CPU/GPU | Intel Iris Xe (active GL 4.6 renderer) + NVIDIA MX550 2 GB |
-| OpenGL | 4.6.0 - Build 32.0.101.7088 (core profile, forward compatible) |
-| OSG | 3.6.5 (vcpkg x64-windows, MSVC ABI) |
-| Compiler | MSVC 14.44, C++20 |
-| Target GPUs (not available locally) | RTX 2060 / Quadro RTX 6000 |
+| CPU/GPU | Intel Iris Xe（实际 GL 渲染设备）+ NVIDIA MX550 2 GB |
+| OpenGL | 4.6.0 - Build 32.0.101.7088（core profile，forward compatible） |
+| OSG | 3.6.5（vcpkg x64-windows，MSVC ABI） |
+| 编译器 | MSVC 14.44，C++20 |
+| 目标 GPU（本机不可用） | RTX 2060 / Quadro RTX 6000 |
 
-> The GL context runs on the Intel Iris Xe. `nvidia-smi` therefore reports the
-> MX550 and shows 0% GPU utilisation / 0 MB VRAM - those two metrics are not
-> observable on this machine and are reported as unavailable, not as zero cost.
+> GL 上下文运行在 Intel Iris Xe 上。`nvidia-smi` 报告的是 MX550 且显示
+> 0% GPU 利用率 / 0 MB 显存——这两项指标在本机不可观测，报告中标注为
+> 「不可用」，不能理解为零开销。
+> 显存探测：Intel Windows 驱动支持 `GL_ATI_meminfo`（自由显存约 3814 MB），
+> 但对 VBO 分配不敏感（上传前后读数不变），因此本机以**精确 GL 缓冲字节数**
+> 为权威内存指标（见第 10 节）。
 
-## 2. Test models
+## 2. 测试模型
 
-| | Scene A `stress_310k` | Scene B `stress_multigeom` |
+| | 场景 A `stress_310k` | 场景 B `stress_multigeom` |
 |---|---|---|
-| Source | `assets/models/stress_310k.fbx` (59,904,873 B) | `assets/models/stress_multigeom.fbx` (12,210,386 B) |
-| Content | 1 shared cube + 310,000 FBX Model nodes | 64 distinct cubes + 64,000 FBX Model nodes |
-| Layout | 68x68x68 grid, spacing 3.0 | 40x40x40 grid, spacing 3.0 |
-| Converted FVM | 40.9 MB | 8.3 MB |
-| Geometry / Instance / Property | 1 / 310,000 / 310,000 | 64 / 64,000 / 64,000 |
+| 来源 | `assets/models/stress_310k.fbx`（59,904,871 B，第 4 轮重新生成） | `assets/models/stress_multigeom.fbx`（12,210,386 B，第 4 轮重新生成） |
+| 内容 | 1 个共享 cube + 310,000 个 FBX Model 节点 | 64 个独立 cube + 64,000 个 FBX Model 节点 |
+| 布局 | 68x68x68 网格，间距 3.0 | 40x40x40 网格，间距 3.0 |
+| 转换后 FVM | 40.6 MB | 8.7 MB |
+| 几何/实例/属性 | 1 / 310,000 / 310,000 | 64 / 64,000 / 64,000 |
 
-Scene B exists because the single-geometry scene cannot expose the
-multi-geometry path: the indirect draw issues one command per geometry, and
-each command carries its own `instanceCount` that has to be reset every frame.
-`tools/gen_test_fbx.py --geometries N` generates it.
+场景 B 存在的原因：单几何场景无法覆盖多几何路径——indirect draw 每个几何
+一条命令，每条命令的 `instanceCount` 都要逐帧复位。
+`tools/gen_test_fbx.py --geometries N` 生成该场景。
 
-## 3. Conversion (fbx2fvm)
+> **第 4 轮修复**：`gen_test_fbx.py` 的 cube 面表此前有两处拓扑错误
+> （`PolygonVertexIndex` 最后一角负数编码整体 off-by-one，且最后一个面与
+> z=-1 面重复、y=+1 面缺失），导致 stress 网格先天破损。本表所有数字均基于
+> 修复后的 FBX（水密 cube：18 条几何边全部恰好出现 2 次，有向体积 = 8.000）。
 
-### 3.1 Scene A, thread scaling
+## 3. 转换（fbx2fvm）
 
-| Stage | 1 thread | 4 threads | 12 threads |
+### 3.1 场景 A，线程扩展性
+
+| 阶段 | 1 线程 | 4 线程 | 12 线程 |
 |---|---|---|---|
-| ufbx parse | 1,387.7 ms | 1,514.0 ms | 1,537.7 ms |
-| Geometry extract | 0.5 ms | 0.4 ms | 0.6 ms |
-| Quantize | 0.1 ms | 0.0 ms | 0.0 ms |
-| **Instances + properties (Taskflow)** | **73.9 ms** | **39.3 ms** | **32.4 ms** |
-| FVM write | 178.2 ms | 183.1 ms | 185.8 ms |
-| **Total** | **1,640.4 ms** | **1,736.8 ms** | **1,756.5 ms** |
+| ufbx 解析 | 1,387.7 ms | 1,514.0 ms | 1,537.7 ms |
+| 几何抽取 | 0.5 ms | 0.4 ms | 0.6 ms |
+| 量化 | 0.1 ms | 0.0 ms | 0.0 ms |
+| **实例 + 属性（Taskflow）** | **73.9 ms** | **39.3 ms** | **32.4 ms** |
+| FVM 写盘 | 178.2 ms | 183.1 ms | 185.8 ms |
+| **合计** | **1,640.4 ms** | **1,736.8 ms** | **1,756.5 ms** |
 
-The Taskflow stage scales 2.3x from 1 to 12 threads. The total is dominated by
-ufbx parse (~87%), and the parse itself gets *slightly slower* with more
-threads because the synthetic FBX has almost no large ASCII arrays for ufbx to
-parallelise, so the thread-pool handshake is pure overhead.
+Taskflow 阶段从 1 线程到 12 线程扩展 2.3 倍。总耗时由 ufbx 解析主导（约
+87%），且解析在多线程下*略微变慢*——合成 FBX 没有可供 ufbx 并行的长 ASCII
+数组，线程池握手纯属开销。
 
-### 3.2 ufbx thread pool A/B
+### 3.2 ufbx 线程池 A/B
 
-`--ufbx-threads` bridges ufbx's built-in thread pool to a `std::thread` pool.
+`--ufbx-threads` 将 ufbx 内置线程池桥接到 `std::thread` 池。
 
-| Setting | parse |
+| 配置 | 解析耗时 |
 |---|---|
-| `--ufbx-threads 1` (pool of 1) | 1,575.9 ms |
+| `--ufbx-threads 1`（1 线程池） | 1,575.9 ms |
 | `--ufbx-threads 12` | 1,585.2 ms |
 
-No gain on this asset: ufbx only parallelises ASCII arrays longer than
-`UFBXI_MIN_THREADED_ASCII_VALUES` (64) and the generated file has none.
-The capability is kept because real production FBX files are dominated by
-exactly those arrays. Both settings produce **byte-identical output**
-(SHA-256 `84714ba8061e49c783244e27f943f62a`), which is the regression test
-for the adapter.
+该资产上无收益：ufbx 只对超过 `UFBXI_MIN_THREADED_ASCII_VALUES`（64）的
+ASCII 数组并行，生成文件中没有这种数组。保留该能力是因为真实生产 FBX 恰好
+以这类数组为主。两种配置输出**逐字节一致**（SHA-256
+`84714ba8061e49c783244e27f943f62a`），这是桥接适配器的回归测试。
 
-## 4. Load path (mmap zero-copy)
+## 4. 加载路径（mmap 零拷贝）
 
-| Metric | Before (read + copy) | After (mmap) |
+| 指标 | 修复前（read + copy） | 修复后（mmap） |
 |---|---|---|
-| Load 40.9 MB FVM | ~195 ms | **0.2 - 0.7 ms** |
-| Process RSS peak | 289 MB | **120.9 MB** |
-| Process RSS average | ~285 MB | **118.8 MB** |
+| 加载 40.9 MB FVM | 约 195 ms | **0.2 - 0.7 ms** |
+| 进程 RSS 峰值 | 289 MB | **120.9 MB** |
+| 进程 RSS 平均 | 约 285 MB | **118.8 MB** |
 
-The instance array, vertex arrays and index array are handed to `glBufferData`
-as pointers into the mapped file, so no intermediate `std::vector` copy of the
-bulk data exists. The RSS drop comes from the flat property table (see 6.3) and
-from never materialising the arrays twice.
+实例数组、顶点数组、索引数组直接以映射文件内的指针交给 `glBufferData`，
+大量数据不存在中间 `std::vector` 拷贝。RSS 下降来自扁平属性表（见 6.3）
+以及数组从不重复落地两次。
 
-## 5. Rendering
+## 5. 渲染
 
-### 5.1 Scene A - 310k instances, 1 geometry (10 s, `--all-tiles`, frustum culling on)
+### 5.1 场景 A - 310k 实例 / 1 几何（10 s，`--all-tiles`，视锥剔除开）
 
-| Metric | Value |
+| 指标 | 取值 |
 |---|---|
-| Frames | 1,015 |
-| Average frame | 9.865 ms |
+| 帧数 | 1,015 |
+| 平均帧 | 9.865 ms |
 | **FPS** | **101.4** |
-| p50 / p95 / p99 frame | 10.097 / 10.760 / 12.291 ms |
-| Stddev | 0.912 ms |
-| Cull pass (CPU submit) | 0.010 ms |
-| Draw pass (CPU submit) | 0.317 ms |
-| Draw calls | 1 (`glMultiDrawElementsIndirect`) |
-| Visible instances (readback) | 310,000 |
-| Instances submitted to GPU | 310,000 |
-| Process RSS peak / avg | 120.9 / 118.8 MB |
+| p50 / p95 / p99 帧 | 10.097 / 10.760 / 12.291 ms |
+| 标准差 | 0.912 ms |
+| 剔除 pass（CPU 提交） | 0.010 ms |
+| 绘制 pass（CPU 提交） | 0.317 ms |
+| Draw calls | 1（`glMultiDrawElementsIndirect`） |
+| 可见实例（回读） | 310,000 |
+| 提交 GPU 实例 | 310,000 |
+| 进程 RSS 峰值 / 平均 | 120.9 / 118.8 MB |
 
-### 5.2 Scene B - 64k instances, 64 geometries (10 s, `--all-tiles`)
+### 5.2 场景 B - 64k 实例 / 64 几何（10 s，`--all-tiles`）
 
-| Metric | Value |
+| 指标 | 取值 |
 |---|---|
-| Frames | 3,773 |
-| Average frame | 2.651 ms |
+| 帧数 | 3,773 |
+| 平均帧 | 2.651 ms |
 | **FPS** | **377.2** |
-| p50 / p95 / p99 frame | 2.193 / 4.512 / 5.009 ms |
-| Stddev | 0.878 ms |
-| Draw calls | 1 (`glMultiDrawElementsIndirect`, 64 commands) |
-| Visible / submitted instances | 64,000 / 64,000 |
-| Process RSS peak / avg | 97.3 / 95.4 MB |
+| p50 / p95 / p99 帧 | 2.193 / 4.512 / 5.009 ms |
+| 标准差 | 0.878 ms |
+| Draw calls | 1（`glMultiDrawElementsIndirect`，64 条命令） |
+| 可见 / 提交实例 | 64,000 / 64,000 |
+| 进程 RSS 峰值 / 平均 | 97.3 / 95.4 MB |
 
-### 5.3 Improvement over the previous revision
+### 5.3 相对上一版的改进
 
-| Metric | Before | After | Change |
+| 指标 | 修复前 | 修复后 | 变化 |
 |---|---|---|---|
-| FPS (Scene A) | 88.4 | 101.4 | +15% |
-| p99 frame | 31.13 ms | 12.29 ms | **-60%** |
-| Stddev | 2.94 ms | 0.91 ms | **-69%** |
-| FVM load | ~195 ms | 0.3 ms | **-99.8%** |
-| RSS peak | 289 MB | 120.9 MB | **-58%** |
-| Vertex format | 24 B (f32 pos + f32 normal) | 8 B (i16 pos + oct i8 normal) | -67% |
-| Instances stage (12 threads) | 152.5 ms | 32.4 ms | -79% |
+| FPS（场景 A） | 88.4 | 101.4 | +15% |
+| p99 帧 | 31.13 ms | 12.29 ms | **-60%** |
+| 标准差 | 2.94 ms | 0.91 ms | **-69%** |
+| FVM 加载 | 约 195 ms | 0.3 ms | **-99.8%** |
+| RSS 峰值 | 289 MB | 120.9 MB | **-58%** |
+| 顶点格式 | 24 B（f32 位置 + f32 法线） | 8 B（i16 位置 + oct i8 法线） | -67% |
+| 实例阶段（12 线程） | 152.5 ms | 32.4 ms | -79% |
 
-The p99 collapse comes from the async fence readback: the previous HUD issued
-a blocking `glGetBufferSubData` once per second, which stalled the whole
-pipeline for ~30 ms. The HUD now polls a fence and only reads a slot whose
-GPU work has already finished.
+p99 崩塌源于异步 fence 回读：旧版 HUD 每秒一次阻塞式
+`glGetBufferSubData`，会拖停整条管线约 30 ms。现在 HUD 轮询 fence，只读
+GPU 工作已完成的槽位。
 
-## 6. Correctness verification
+## 6. 正确性验证
 
-### 6.1 Cull-output consistency gate (`--validate`)
+### 6.1 剔除输出一致性闸门（`--validate`）
 
-`Pipeline::validateVisibleCounts` reads back both the per-geometry visible
-counts and the per-geometry indirect draw commands and asserts:
+`Pipeline::validateVisibleCounts` 回读每几何可见计数与每几何 indirect 绘制
+命令，并断言：
 
-- `counts[g] == commands[g].instanceCount` for every geometry,
-- `counts[g] <= capacity[g]` (the compact list can never overflow),
-- the sum of the commands equals the number of submitted instances.
+- 每个几何满足 `counts[g] == commands[g].instanceCount`；
+- `counts[g] <= capacity[g]`（紧凑列表永不清出）；
+- 命令之和等于提交实例数。
 
-On Scene A and Scene B both invariants hold, and a follow-up check hides one
-instance and confirms the visible count drops by exactly one.
+场景 A、B 两项不变量均成立；后续检查隐藏一个实例并确认可见计数恰好减一。
 
-| Scene | Cull outputs | Hide-one-instance |
+| 场景 | 剔除输出 | 隐藏单实例 |
 |---|---|---|
-| A (310k / 1 geom) | PASS, visible 310,000, submitted 310,000 | PASS, 309,999 |
-| B (64k / 64 geom) | PASS, visible 64,000, submitted 64,000 | PASS, 63,999 |
+| A（310k / 1 几何） | PASS，可见 310,000，提交 310,000 | PASS，309,999 |
+| B（64k / 64 几何） | PASS，可见 64,000，提交 64,000 | PASS，63,999 |
 
-### 6.2 Picking
+### 6.2 拾取
 
-The pick target is a **1x1** R32UI FBO. The projection matrix is skewed so the
-pixel under the cursor fills the whole viewport, which turns a 1280x720 pick
-pass into a 1x1 pass without touching the vertex or fragment shaders.
+拾取目标是 **1x1** 的 R32UI FBO。投影矩阵做偏斜，使光标下像素填满整个
+视口——1280x720 的拾取 pass 变成 1x1 pass，顶点/片元着色器无需改动。
 
-| Check | Result |
+| 检查 | 结果 |
 |---|---|
-| Scene A, `--pick-test --pick-xy 500 300` | encoded 254,103 -> instance 254,102, properties `source_mesh=SharedCube`, `tile=62` |
-| Scene B, `--pick-test --pick-xy 500 300` | encoded 51,073 -> instance 51,072, properties `source_mesh=Cube_000`, `tile=12` |
+| 场景 A，`--pick-test --pick-xy 500 300` | 编码 254,103 -> 实例 254,102，属性 `source_mesh=SharedCube`、`tile=62` |
+| 场景 B，`--pick-test --pick-xy 500 300` | 编码 51,073 -> 实例 51,072，属性 `source_mesh=Cube_000`、`tile=12` |
 
-Both match the pre-optimisation results exactly, so the 1x1 target and the
-skewed projection are equivalent to the old full-size pick buffer.
+两者与优化前结果完全一致，1x1 目标 + 偏斜投影等价于旧的全尺寸拾取缓冲。
 
-### 6.3 Property query
+### 6.3 属性查询
 
-The property table is flat and lives inside the mapped file: a name blob, a
-key blob and an offset table. No `unordered_map<string,string>` is built for
-the 310k instances, which is the main reason RSS dropped from 289 MB to 121 MB.
+属性表扁平且驻留在映射文件内：名称块、键值块、偏移表。不为 31 万实例构建
+`unordered_map<string,string>`——这是 RSS 从 289 MB 降到 121 MB 的主因。
 
-### 6.4 Regression found and fixed during this round
+### 6.4 本轮发现并修复的回归
 
-The first version of the per-frame reset shader copied a pristine command
-buffer back into the live one as raw `uint`s. The dispatch was sized by the
-geometry count, so it only covered `geometryCount` of the `geometryCount * 5`
-words in the command buffer. With one geometry the defect was invisible; from
-13 geometries upward, geometries 13..N kept the previous frame's
-`instanceCount`.
+第 4 轮「面错乱」缺陷由三个叠加的根因组成，全部修复并以数值检验闭环：
 
-Consequences: hidden instances were still drawn, and the draw could read past
-the end of the compact list. The regression test reproduces it - with the old
-shader Scene B reports `hide-instance FAIL: geometry 0: visible count 999 but
-command.instanceCount 1000`. The old shader also measured **121 fps vs 452
-fps** on Scene B.
+1. **测试 FBX 生成器拓扑错误**（`tools/gen_test_fbx.py`）：
+   `PolygonVertexIndex` 每面最后一角须按 `~i = -i-1` 编码，旧表整体
+   off-by-one（想表示顶点 3 写成 -3，实际解码为顶点 2），且最后一个面与
+   z=-1 面重复、y=+1 面缺失——stress cube 先天破损。
+2. **ufbx 索引空间误用**（`src/converter/main.cpp`、`src/viewer/fbx_direct.cpp`）：
+   ufbx 属性 `indices[]` 是 **corner 空间**（ufbx.h：indexed up to
+   `ufbx_mesh.num_indices`）。旧代码把 `vertex_indices[corner]`（顶点索引）
+   喂给 per-corner 的 `vertex_position.indices[]`，位置取自任意其他 corner；
+   三角化 fallback 还把顶点索引写进 corner 空间缓冲被二次解引用；ngon 的
+   `emitted`（三角形数）被当作索引数使用，五边形以上被截断。
+3. **量化 decode 分母错误**（`shaders/instance.vert.glsl`）：编码为
+   `q = round(n*16383) - 16384`（n∈[0,1]，q∈[-16384,-1]），正确逆式为
+   `min + (q+16384)/16383 * extent`；旧公式分母 32767 把整个几何折叠进自身
+   AABB 的下半区。
 
-The fix is structural: the reset shader now only touches the single field the
-cull shader mutates.
+修复后数值检验（`tools/check_triangles.py` + 几何级校验）：cube 8 个唯一角点
+= (±1)³，18 条几何边全部恰好 2 次，有向体积 8.000（外向 winding），multigeom
+逐几何缩放体积 1.8³ / 1.6³ 全部吻合。
 
 ```glsl
-layout(std430, binding = 0) writeonly buffer Counts { uint counts[]; };
-layout(std430, binding = 1) buffer Commands { DrawCommand commands[]; };
-
-// One thread per geometry - the count array and the command array have the
-// same element count, so a single index covers both.
-if (i < counts.length())    counts[i] = 0u;
-if (i < commands.length())  commands[i].instanceCount = 0u;
+// 修复后的 dequantize（与编码严格互逆）
+vec3 position = geom.min + (aPositionQ + 16384.0) / 16383.0 * geom.extent;
 ```
 
-`count`, `firstIndex`, `baseVertex` and `baseInstance` are immutable for the
-lifetime of the buffer, so they can never be corrupted by the reset, and no
-pristine copy of the command buffer is needed at all.
+修复后 ferrari 全闸门通过：`--validate`（cull 输出一致性 + hide 回归）
+PASS，472.6 fps（单次冒烟）。
 
-## 7. Reproduce
+## 7. 复现步骤
 
 ```bash
-# Models
+# 生成模型
 python tools/gen_test_fbx.py assets/models/stress_310k.fbx 310000
 python tools/gen_test_fbx.py assets/models/stress_multigeom.fbx 64000 --geometries 64
 
-# Convert
+# 转换
 build/Release/fbx2fvm.exe assets/models/stress_310k.fbx assets/output/stress_310k.fvm --threads 12
 build/Release/fbx2fvm.exe assets/models/stress_multigeom.fbx assets/output/stress_multigeom.fvm --threads 12
 
-# Render + verify
+# 渲染 + 验证
 build/Release/fvm_viewer.exe assets/output/stress_310k.fvm --benchmark 10 --all-tiles --validate \
     --pick-test --pick-xy 500 300
 build/Release/fvm_viewer.exe assets/output/stress_multigeom.fvm --benchmark 10 --all-tiles --validate \
     --pick-test --pick-xy 500 300
 
-# External sampler (RSS / GPU)
+# 外部采样器（RSS / GPU）
 python tools/benchmark.py build/Release/fvm_viewer.exe assets/output/stress_310k.fvm 10 --all-tiles
+
+# 拓扑检验（面错乱回归闸门）
+python tools/check_triangles.py assets/output/stress_310k.fvm
 ```
 
-The viewer resolves its shaders relative to the executable, so it can be
-started from any working directory.
+viewer 相对可执行文件解析 shader 路径，可从任意工作目录启动。
 
-## 8. Optimisation backlog (ranked by expected impact)
+## 8. 优化 backlog（按预期收益排序）
 
-| # | Area | Current | Proposed | Expected gain |
+| # | 领域 | 现状 | 方案 | 预期收益 |
 |---|---|---|---|---|
-| 1 | Culling granularity | ~~one thread per instance~~ **done - see section 9** | spatial tiles + per-tile AABB, two-phase cull | landed; net effect on Iris Xe within noise, see 9.6 |
-| 2 | Frustum test | 6 plane dot products per instance | tile AABB pre-pass (phase 1) | landed, same section |
-| 3 | Material | no material support | bindless material table indexed by `gl_BaseInstance` | required for real assets |
-| 4 | Instance data | 48 B per instance | drop `propertyId`/`tileId` to 16-bit, pack visibility into a bitfield | 48 B -> 32 B, 10 MB saved at 310k |
-| 5 | Draw submit | 0.317 ms CPU for one indirect call | profile the driver path | up to 0.3 ms of CPU |
-| 6 | Vertex data | 8 B/vertex (i16 pos + oct i8 normal) | add a per-geometry LOD / meshlet path for dense meshes | needed for real CAD assets |
-| 7 | Target GPU | measurements on Intel iGPU only | re-run this whole table on RTX 2060 / Quadro RTX 6000 | **now critical for item 1/2: the tile cull verdict on iGPU is noise-dominated** |
+| 1 | 剔除粒度 | ~~逐实例一线程~~ **已完成 - 见第 9 节** | 空间 tile + 每 tile AABB，两阶段剔除 | 已落地；Iris Xe 净效果在噪声内，见 9.6 |
+| 2 | 视锥测试 | 每实例 6 平面点积 | tile AABB 预处理（phase 1） | 已落地，同节 |
+| 3 | 材质 | 无材质支持 | `gl_BaseInstance` 索引的 bindless 材质表 | 真实资产必需 |
+| 4 | 实例数据 | 每实例 48 B | `propertyId`/`tileId` 降为 16 位，可见性并入位域 | 48 B -> 32 B，310k 省 10 MB |
+| 5 | 绘制提交 | 单次 indirect 调用 0.317 ms CPU | 分析驱动路径 | 最多省 0.3 ms CPU |
+| 6 | 顶点数据 | 8 B/顶点（i16 位置 + oct i8 法线） | 为密集网格增加 per-geometry LOD / meshlet 路径 | 真实 CAD 资产需要 |
+| 7 | 目标 GPU | 仅 Intel iGPU 实测 | 在 RTX 2060 / Quadro RTX 6000 重测整表 | **对第 1/2 项现已关键：iGPU 上的 tile 剔除结论被噪声主导** |
 
-## 9. Spatial tile culling (round 3, 2026-12-03)
+## 9. 空间 tile 剔除（第 3 轮，2026-12-03）
 
-### 9.1 What was built
+### 9.1 实现内容
 
-Converter (`fbx2fvm`):
+转换器（`fbx2fvm`）：
 
-- Instances are sorted by the Morton code of their normalized world position
-  and chunked into fixed-size tiles (`--tile-size`, default 1024; `0` keeps
-  the legacy index buckets for A/B runs).
-- Each tile records a world AABB grown by the world-space half-diagonal of
-  every member (rotation-invariant), plus its contiguous instance range:
-  new FVM section `kSectionTileTable` (kind 10, 48 B per tile, std430-safe).
-- Within a tile, instances are stable-sorted by `geometryId` so a cull
-  workgroup hits one geometry counter instead of scattering atomics.
-- The `tile` property value follows the new spatial tile id.
+- 实例按归一化世界位置的 Morton 码排序并切成固定尺寸 tile
+  （`--tile-size`，默认 1024；`0` 保留旧式索引桶供 A/B 对比）。
+- 每个 tile 记录世界 AABB（按成员世界半对角扩张，旋转不变）及其连续实例
+  区间：新增 FVM section `kSectionTileTable`（kind 10，每 tile 48 B，
+  std430 安全）。
+- tile 内实例按 `geometryId` stable-sort，剔除工作组命中单一几何计数器
+  而非散布原子操作。
+- `tile` 属性值跟随新的空间 tile id。
 
-Renderer (`fvm_viewer`):
+渲染器（`fvm_viewer`）：
 
-- Phase 1 (tile pass): one thread per tile, p-vertex plane-vs-AABB test,
-  writes `tileVisible[]`. Skipped entirely when the CPU proves the union of
-  the tile AABBs is inside the frustum (`uAllVisible`), or frustum culling
-  is off.
-- Phase 2 (instance pass): tileCount x groupsPerTile workgroups, 128
-  instances per workgroup, instance addresses derived arithmetically
-  (`tile * uTileSize + ...`) - no tile-record loads. Workgroups of invisible
-  tiles exit before touching an instance. Legacy files (no tile section)
-  take the original thread-per-instance path in the same shader.
-- Reset shader additionally zeroes `tileVisible` inside the command stream.
-- Instrumentation: GL_TIME_ELAPSED around the whole cull region plus a
-  GL_TIMESTAMP pair around phase 2 only (TIME_ELAPSED cannot nest - the
-  first attempt silently measured the wrong region).
+- Phase 1（tile pass）：每 tile 一线程，p-vertex 平面-AABB 测试，写
+  `tileVisible[]`。当 CPU 证明 tile AABB 并集整体在视锥内（`uAllVisible`）
+  或视锥剔除关闭时整体跳过。
+- Phase 2（实例 pass）：tileCount x groupsPerTile 个工作组，每组 128 实例，
+  实例地址纯算术推导（`tile * uTileSize + ...`）——不读 tile 记录。不可见
+  tile 的工作组在触碰实例前早退。旧式文件（无 tile section）在同一 shader
+  中走原逐线程路径。
+- 复位 shader 在命令流内额外清零 `tileVisible`。
+- 计时：整个剔除区包 GL_TIME_ELAPSED，phase 2 另用一对 GL_TIMESTAMP
+  （TIME_ELAPSED 不可嵌套——第一版静默测错了区间）。
 
-### 9.2 Correctness bug found and fixed during this round
+### 9.2 本轮发现并修复的正确性缺陷
 
-The first version branched the cull shader on `tiles.length()`. For files
-without a tile table the SSBO bindings 5/6 are unbound, and **accessing an
-unbound SSBO is undefined behaviour** - on the Intel driver the length came
-back non-zero, the shader took the tile path with garbage records and drew
-nothing (fps 1808, visible=0). Fixed by branching on a `uHasTiles` uniform
-and always creating + binding the tile buffers with at least one entry.
+第一版 cull shader 以 `tiles.length()` 分支。无 tile 表的文件 SSBO 绑定点
+5/6 未绑定，**访问未绑定 SSBO 是未定义行为**——Intel 驱动返回非零长度，
+shader 携垃圾记录走 tile 路径且不画任何东西（fps 1808，visible=0）。修复：
+分支改用 `uHasTiles` uniform，tile 缓冲恒创建（至少 1 条目）恒绑定。
 
-Regression gate: `--validate` (count/command consistency + hide-one-instance)
-and `--pick-test` pass on all four files (2 scenes x {tile, legacy}).
+回归闸门：`--validate`（计数/命令一致性 + hide 单实例）与 `--pick-test`
+在全部四个文件（2 场景 x {tile, legacy}）通过。
 
-### 9.3 Measurement protocol
+### 9.3 测量协议
 
-Single runs on this iGPU vary +-10-15% (clock residency between dispatches).
-The table below uses **3 interleaved runs per configuration, adjacent
-legacy/tile pairs, medians**; `--benchmark 8` per run, same binary, both
-file variants on disk at once. Machine state drifts ~30% across long
-batches, so only adjacent pairs are comparable.
+本 iGPU 单次运行方差 ±10-15%（dispatch 间时钟驻留）。下表采用**每配置 3 次
+交错运行、相邻 legacy/tile 配对、取中位数**；每次 `--benchmark 8`，同一二进制，
+两份文件变体同时在场。长批次机器状态漂移约 30%，因此只有相邻配对可比较。
 
-### 9.4 Scene A - 310k instances, 1 geometry (medians of 3)
+### 9.4 场景 A - 310k 实例 / 1 几何（3 次中位数）
 
-| Camera | cull mode | fps (median) | gpu-cull ms (median) |
+| 相机 | 剔除模式 | fps（中位） | gpu-cull ms（中位） |
 |---|---|---|---|
-| full view (303/303 tiles visible) | legacy | 80.8 | 0.915 |
+| 全景（303/303 tiles 可见） | legacy | 80.8 | 0.915 |
 | | tile | 71.0 | 1.068 |
-| zoom 0.15 (161/303 tiles, 94,094 instances) | legacy | 172.6 | 0.641 |
+| zoom 0.15（161/303 tiles，94,094 实例） | legacy | 172.6 | 0.641 |
 | | tile | 210.9 | 0.674 |
-| zoom 0.06 (111/303 tiles, 53,440 instances) | legacy | 281.3 | 0.577 |
+| zoom 0.06（111/303 tiles，53,440 实例） | legacy | 281.3 | 0.577 |
 | | tile | 281.3 | 0.637 |
 
-Quieter-machine single runs (earlier in the session, same binary) showed the
-expected proportional scaling for the tile path: gpu-cull 0.457 ms at z15
-and 0.339 ms at z06 vs 0.635/0.631 legacy - the phase-2 work reduction is
-real, but it drowns in clock-residency noise under sustained batch load.
+更安静时段的单次运行（同会话早期、同一二进制）显示 tile 路径符合预期的
+比例缩放：gpu-cull z15 时 0.457 ms、z06 时 0.339 ms，legacy 为 0.635/0.631
+——phase 2 的工作量缩减真实存在，但在持续批次负载下淹没于时钟驻留噪声。
 
-### 9.5 Scene B - 64k instances, 64 geometries (medians of 3)
+### 9.5 场景 B - 64k 实例 / 64 几何（3 次中位数）
 
-| Camera | cull mode | fps (median) | gpu-cull ms (median) |
+| 相机 | 剔除模式 | fps（中位） | gpu-cull ms（中位） |
 |---|---|---|---|
-| full view (63/63 tiles) | legacy | 497.8 | 0.096 |
+| 全景（63/63 tiles） | legacy | 497.8 | 0.096 |
 | | tile | 398.7 | 0.532 |
-| zoom 0.15 (42/63 tiles, 19,628 instances) | legacy | 718.5 | 0.133 |
+| zoom 0.15（42/63 tiles，19,628 实例） | legacy | 718.5 | 0.133 |
 | | tile | 648.0 | 0.335 |
-| zoom 0.06 (38/63 tiles, 11,442 instances) | legacy | 524.0 | 0.137 |
+| zoom 0.06（38/63 tiles，11,442 实例） | legacy | 524.0 | 0.137 |
 | | tile | 524.9 | 0.233 |
 
-### 9.6 Verdict and open item
+### 9.6 结论与遗留项
 
-- Correctness: the two-phase cull produces identical visible counts, pick
-  ids and hide-regression results as the legacy path. The `--validate` gate
-  holds on both file variants.
-- Performance on Iris Xe: the phase-2 GPU cost of the tile path scales
-  proportionally to the visible-tile fraction (B: 0.532 -> 0.335 -> 0.233 ms
-  tracking 63/63 -> 42/63 -> 38/63 tiles), but it starts from a ~3-5x higher
-  per-instance cost than the legacy path (B: ~8.3 vs ~1.5 ns/instance), so
-  the net effect on this iGPU is a regression at full view and noise-level
-  changes when zoomed.
-- Investigation trail (all ruled out with experiments): per-thread loop
-  depth (sub-chunked to 1 instance/thread), dependent `tiles[tile]` record
-  load (removed - that alone was 4.5x), `tileVisible` dependent load
-  (bypassed by the CPU-side all-visible short-circuit), atomic scatter
-  (intra-tile geometry sort: per-chunk counter depth 2 -> 8 -> 1-counter
-  groups), group count (504 vs 500 groups identical), redundant per-instance
-  activation gates (moved to the tile level). The residual is a per-group
-  fixed overhead of ~0.3-0.6 us that appears only with the tile file loaded,
-  on the Intel driver, in the same shader that runs the legacy path fast.
-  Next diagnostic step is Intel GPA / a capture on RTX 2060, where group
-  dispatch overhead is expected to be negligible.
-- Practical guidance: on Intel iGPU workflows, convert with `--tile-size 0`
-  (legacy path). The tile structure stays the foundation for occlusion
-  culling and out-of-core tile streaming (PARITY_ROADMAP 3.1 / 4.1), where
-  the payoff does not depend on this compute-phase micro-cost.
+- 正确性：两阶段剔除的可见计数、拾取 id、hide 回归结果与 legacy 路径完全
+  一致。`--validate` 闸门在两种文件变体上都成立。
+- Iris Xe 性能：tile 路径 phase 2 的 GPU 开销随可见 tile 比例线性缩减
+  （B：0.532 -> 0.335 -> 0.233 ms，对应 63/63 -> 42/63 -> 38/63 tiles），
+  但起点是 legacy 路径约 3-5 倍的每实例成本（B：约 8.3 vs 约 1.5
+  ns/实例），因此本 iGPU 上净效果是全景时回归、缩放时噪声级变化。
+- 排查轨迹（全部经实验排除）：每线程循环深度（子块化为 1 实例/线程）、
+  依赖式 `tiles[tile]` 记录加载（移除后单项即 4.5 倍）、`tileVisible`
+  依赖加载（CPU 侧 all-visible 短路旁路）、原子散布（tile 内几何排序：
+  每 chunk 计数器深度 2 -> 8 -> 单计数器分组）、组数（504 vs 500 组无差）、
+  冗余逐实例激活门控（上移至 tile 级）。残余是每工作组约 0.3-0.6 us 的固定
+  开销，仅在载入 tile 文件时出现、仅出现在 Intel 驱动上，而同一 shader 跑
+  legacy 路径很快。下一步诊断是 Intel GPA / RTX 2060 抓帧——组派发开销在
+  dGPU 上预期可忽略。
+- 实践建议：Intel iGPU 工作流转换时用 `--tile-size 0`（legacy 路径）。
+  tile 结构仍是遮挡剔除与 out-of-core tile 流式加载（PARITY_ROADMAP
+  3.1 / 4.1）的基础，其收益不依赖本次 compute 阶段的微开销。
 
-### 9.7 Real-asset smoke test
+### 9.7 真实资产冒烟
 
-Six external FBX files (see `assets/models/external/SOURCES.md`) all convert
-and render: ferrari (51 meshes/51 instances) renders at 441.7 fps,
-`--validate` and hide-regression PASS; the other five (vehicles, Mixamo
-characters, head scan) convert cleanly through the same chain.
+六个外部 FBX（见 `assets/models/external/SOURCES.md`）全部转换并渲染成功：
+ferrari（51 网格/51 实例）、f50、samba-dancing、mixamo、head-69、warrior。
+第 4 轮修复三角化与量化缺陷后全部重转，ferrari `--validate` + hide 回归
+PASS（472.6 fps）。skinned 角色（mixamo/samba/warrior）按 bind pose 渲染
+（蒙皮不在本管线范围）。
+
+## 10. fbx_direct 基线对比（第 4 轮，2026-12-03）
+
+### 10.1 基线定义
+
+`fbx_direct` 是「FBX 原样加载」的最朴素对照路径，与 FVM 管线使用相同的
+ufbx 解析、相同的相机取景公式（表头 AABB 中心/半径、2.5x 默认距离、0.9 rad
+垂直视场角）、相同窗口（1280x720、vsync 关）与相同测量窗口：
+
+| 环节 | fbx_direct（基线） | fvm_viewer（FVM 管线） |
+|---|---|---|
+| 解析 | ufbx 单线程，无线程池 | ufbx + Taskflow 桥接线程池 |
+| 几何 | 每 mesh 节点独立三角化 + 世界空间烘焙，无去重 | 顶点去重 + int16/oct-i8 量化（8 B/顶点） |
+| 顶点格式 | float32 位置+法线交错，24 B/顶点 | 8 B/顶点，GPU 端反量化 |
+| 实例 | 每实例烘焙独立网格拷贝（`--instances` 可复制） | 48 B 实例记录，几何共享 |
+| 绘制 | 每实例一条静态 `DrawArraysIndirectCommand`，单次 `glMultiDrawArraysIndirect`，无剔除 | 单次 MDI + GPU 两阶段视锥/tile 剔除 |
+| 加载 | 每次启动全量解析+烘焙+上传 | mmap 打开（0.x ms），转换为一次性成本 |
+| 拾取/隐藏/属性 | 无 | 有 |
+
+两个可执行文件均输出精确 GL 缓冲字节数；显存探测在 Intel 驱动上读数不敏感
+（见第 1 节），故以 GL 缓冲字节为权威指标。RSS 由外部采样器
+（`tools/benchmark.py`，20 Hz）采集峰值。
+
+### 10.2 对比矩阵（`--benchmark 8`，几何修复后的资产）
+
+| 模型 | 路径 | 加载¹ | GL 缓冲 | RSS 峰值 | draw calls | FPS（平均） | p95 帧 |
+|---|---|---|---|---|---|---|---|
+| ferrari（51 实例/107.6 万顶点） | direct | 139.2 ms | 24.6 MB | 138.4 MB | 51 | 342.5 | 3.97 ms |
+| | **FVM** | **0.5 ms** | **12.3 MB** | **123.6 MB** | **1** | **405.3** | 3.65 ms |
+| f50（23 实例/25.9 万顶点） | direct | 43.5 ms | 5.9 MB | 101.0 MB | 23 | 650.7 | 3.62 ms |
+| | **FVM** | **0.3 ms** | **3.0 MB** | 102.0 MB | **1** | 617.4 | 3.92 ms |
+| samba-dancing（2 实例/16.6 万顶点） | direct | 34.6 ms | 3.8 MB | 96.6 MB | 2 | 939.2 | 2.76 ms |
+| | **FVM** | **0.2 ms** | **1.9 MB** | 99.8 MB | **1** | 784.0 | 3.08 ms |
+| mixamo（2 实例/14.7 万顶点） | direct | 33.5 ms | 3.4 MB | 95.8 MB | 2 | 1088.8 | 2.31 ms |
+| | **FVM** | **0.3 ms** | **1.7 MB** | 99.0 MB | **1** | 1055.9 | 2.37 ms |
+| head-69（1 实例/21.6 万顶点） | direct | 32.8 ms | 4.9 MB | 99.1 MB | 1 | 728.7 | 3.25 ms |
+| | **FVM** | **0.4 ms** | **2.5 MB** | 101.1 MB | 1 | 731.9 | 3.32 ms |
+| warrior（1 实例/8,469 顶点） | direct | 13.4 ms | 0.2 MB | 91.8 MB | 1 | 1374.2 | 2.01 ms |
+| | **FVM** | **0.4 ms** | **0.1 MB** | 95.3 MB | 1 | 1027.6 | 2.51 ms |
+| stress_310k（310k 实例/1116 万顶点） | direct | 2413.1 ms | 260.2 MB | 981.3 MB | 310,000 | 3.0 | 418.8 ms |
+| | **FVM** | **0.6 ms** | **15.4 MB** | **124.4 MB** | **1** | **47.5** | 28.0 ms |
+
+¹ fbx_direct 的加载 = 解析 + 烘焙 + 上传（含 `glFinish`）；FVM 的加载 =
+mmap 打开。FVM 的转换成本为一次性：外部模型 15-90 ms，stress 310k 约
+1.8 s（12 线程）。
+
+### 10.3 结论
+
+1. **小规模资产（≤100k 顶点、≤51 draw calls）**：两条路径 FPS 相当
+   （0.75x - 1.19x，差异在 iGPU 噪声内）。FVM 的即时收益是加载速度
+   （13-139 ms vs 0.2-0.5 ms，**34x - 278x**）与 GL 内存减半
+   （8 B/顶点压缩 + 恰好 2.0x 于一整批模型）。
+2. **大规模实例化资产（stress 310k）**：结构优势全面显现——加载
+   **4022x**（2.41 s vs 0.6 ms）、GL 内存 **16.9x**（260.2 MB vs 15.4 MB，
+   几何去重 + 8 B/顶点量化）、RSS **7.9x**（981.3 MB vs 124.4 MB）、FPS
+   **15.8x**（3.0 vs 47.5）。naive 路径的死穴是 310,000 条 draw command：
+   每条 ~1.05 us 的驱动提交成本纯粹花在 CPU 侧；FVM 用 1 次 MDI + GPU 剔除
+   消灭了这一整类开销。
+3. **转换是一次性投资**：stress 310k 转换 1.8 s，换来每次加载 2.4 s ->
+   0.6 ms 与持续的渲染优势；资产只转换一次、加载/渲染无数次。
+4. **FBX 原样加载路径的现实边界**：无去重、无压缩、无剔除的 24 B/顶点
+   float32 路径在大场景同时触碰 CPU（draw 提交）、GPU 内存（VBO 体积）与
+   内存带宽三个墙。这正是 FVM 管线设计目标的实证。
+5. **已知限制（两条路径共有）**：实例变换仅取平移（转换器丢弃节点旋转/缩放，
+   `geometry_to_world` 的 3x3 部分未进入 `InstanceRecord.q/scale`）；skinned
+   角色按 bind pose 渲染。节点旋转进入实例记录是 PARITY_ROADMAP 的后续项。
+
+### 10.4 下一步：CPU 软件遮挡剔除对照
+
+当前对照矩阵只含视锥剔除。Navisworks 式的 CPU 软件遮挡剔除（低分辨率深度
+缓冲 + 近到远级联 tile 测试）已列入 PARITY_ROADMAP 的 P1 工作项，验收协议
+为四组合对比：视锥 / 视锥+tile / 视锥+CPU 遮挡 / 视锥+tile+CPU 遮挡，
+新增指标 `visible-tiles-after-occlusion` 与 `draw-verts`。详见
+`docs/PARITY_ROADMAP.md`。

@@ -89,43 +89,59 @@ use the Visual Studio generator.
 - No git push without explicit approval.
 - Record durable decisions in this file and in `.workbuddy/memory/`.
 
-## 6. Current status (2026-12-03, round 3, verified end-to-end)
+## 6. 当前状态（2026-12-03，第 4 轮，端到端验证）
 
-- FVM v3 format (now with a spatial tile table section), FBX->FVM converter
-  (ufbx + Taskflow + Morton tiling), two-phase GPU cull (tile AABB pre-pass +
-  sub-chunked instance pass), progressive scheduler, property query and the
-  1x1 pick target are all implemented and wired into the viewer.
-- 310k-instance synthetic FBX (59.9 MB) converts to a ~41 MB FVM in ~1.9 s;
-  100% of nodes map to instances. The ufbx parse is ~85% of that time.
-- The viewer loads the FVM through mmap in 0.2-0.7 ms and runs its own
-  `clear -> reset -> tile-cull -> instance-cull -> draw -> swap` loop using
-  OSG only for context creation and events.
-- Benchmark on the local Intel Iris Xe, full 310k visible: **~109 fps**,
-  ~9.2 ms average frame, 1 draw call, ~121 MB peak RSS. The spatial tile
-  cull is correct (validate + pick + hide gates pass on tile and legacy
-  files) but net-neutral-to-negative on this iGPU; see `docs/BENCHMARK.md`
-  section 9 for the measurement protocol, the verdict and the ruled-out
-  hypotheses. Convert with `--tile-size 0` for iGPU-only workflows.
-- `--validate` is the correctness gate for the cull/reset path; `--pick-test`
-  and the hide-one-instance regression run on both synthetic scenes.
-- Round-3 additions: GPU-side cull timing (GL_TIME_ELAPSED + GL_TIMESTAMP
-  pair), `--orbit-distance-scale` and `--tile-size` flags, `fvm_viewer
-  --validate` extended with the submitted-instances check.
-- Real-asset smoke test: six external FBX files (vehicles, Mixamo characters,
-  head scan; see `assets/models/external/SOURCES.md`) convert and render;
-  ferrari at 441.7 fps with all gates passing.
-- Known limitations:
-  - GL context runs on Intel iGPU; target-GPU numbers must be measured on
-    RTX 2060 / Quadro RTX 6000 - in particular the tile-cull verdict (BENCHMARK
-    9.6), where the Intel driver shows a per-group overhead the legacy path
-    does not.
-  - GPU util / VRAM from `nvidia-smi` describe the MX550, not the active
-    renderer, so they are reported as unavailable.
-  - No material support yet (bindless material table is on the backlog).
-  - iGPU single-run benchmark variance is +-10-15%; use the interleaved
-    3-run median protocol from BENCHMARK 9.3.
-  - Converter mesh conditioning / geometry dedup (PARITY_ROADMAP 3.2/3.3) and
-    occlusion culling (4.3) are the next P1/P2 items.
+- FVM v3 格式（含空间 tile 表 section）、FBX->FVM 转换器（ufbx + Taskflow +
+  Morton tiling）、两阶段 GPU 剔除（tile AABB 预处理 + 子块化实例 pass）、
+  渐进调度、属性查询、1x1 拾取目标均已实现并接入 viewer。
+- 新增 `fbx_direct` 基线渲染器（ufbx 直接解析 -> float32 世界空间烘焙
+  24 B/顶点 -> 每实例一条静态 DrawArraysIndirectCommand -> 单次
+  glMultiDrawArraysIndirect，无剔除无去重），作为「FBX 原样加载」对照路径；
+  与 fvm_viewer 同相机公式、同窗口、同测量窗口。`src/gpu/gl_core` 增加
+  `probeGpuMemory`（NVX/ATI 显存探测），`gpu_resources` 增加 `glBufferBytes`
+  精确字节统计，两个 viewer 的 summary 均打印。
+- **第 4 轮修复「面错乱」（三个叠加根因，全部以数值检验闭环）**：
+  1. `tools/gen_test_fbx.py` cube 面表拓扑错误（PolygonVertexIndex 最后一角
+     编码 off-by-one + y=+1 面缺失），stress 网格先天破损；
+  2. 转换器/fbx_direct 的 ufbx 索引空间误用：属性 `indices[]` 是 corner
+     空间，旧代码把 `vertex_indices[corner]`（顶点索引）喂给它，位置取自
+     任意 corner；ngon 的 emitted（三角形数）被当索引数截断；
+  3. `shaders/instance.vert.glsl` dequantize 分母错误（/32767 应为 /16383），
+     几何整体折叠进 AABB 下半区。
+  修复后 cube 水密（18 条几何边全 2 次）、有向体积 8.000、multigeom 逐几何
+  缩放体积吻合；`tools/check_triangles.py` 作为拓扑回归闸门。
+- 四份技术文档（BENCHMARK / ARCHITECTURE / NAVISWORKS_PIPELINE /
+  PARITY_ROADMAP）已全部中文化；PARITY_ROADMAP 新增 4.3「CPU 软件遮挡剔除
+  （Navisworks 式对照实现）」P1 工作项。
+- 310k 实例合成 FBX（59.9 MB）约 1.8 s 转换为约 40.6 MB FVM；100% 节点映射
+  为实例。ufbx 解析约占 85%。
+- viewer 通过 mmap 0.2-0.7 ms 加载 FVM，自持
+  `clear -> reset -> tile-cull -> instance-cull -> draw -> swap` 帧循环，
+  OSG 仅用于上下文创建与事件。
+- 本机 Intel Iris Xe 基准：310k 全可见约 47-109 fps（口径见 BENCHMARK 9.4 /
+  10.2）；tile 剔除正确（validate + pick + hide 闸门在 tile 与 legacy 文件
+  均通过）但在本 iGPU 净效果为中性偏负；测量协议、结论与已排除假设见
+  `docs/BENCHMARK.md` 第 9 节。纯 iGPU 工作流转换时用 `--tile-size 0`。
+- direct vs FVM 对照（BENCHMARK 第 10 节）：小资产 FPS 相当（FVM 收益在
+  加载 34-278x 与 GL 内存 2x）；stress 310k 上 FVM 全胜——加载 4022x、
+  GL 内存 16.9x、RSS 7.9x、FPS 15.8x（naive 路径死于 310k draw commands）。
+- `--validate` 是剔除/复位路径的正确性闸门；`--pick-test` 与 hide 单实例
+  回归在两个合成场景运行。
+- 真实资产：六个外部 FBX（车辆、Mixamo 角色、头部扫描；见
+  `assets/models/external/SOURCES.md`）全部转换渲染；ferrari 全闸门通过。
+- 已知限制：
+  - GL 上下文运行在 Intel iGPU；目标 GPU 数据须在 RTX 2060 / Quadro RTX 6000
+    实测——尤其是 tile 剔除结论（BENCHMARK 9.6），Intel 驱动表现出 legacy
+    路径没有的每工作组开销。
+  - `nvidia-smi` 的 GPU 利用率/显存描述的是 MX550 而非实际渲染设备，报告为
+    不可用；Intel 驱动的 GL_ATI_meminfo 对 VBO 分配不敏感，以精确 GL 缓冲
+    字节为权威指标。
+  - 实例变换仅取平移：节点旋转/缩放未进入 `InstanceRecord.q/scale`
+    （ferrari 类部件带旋转的模型会错位），蒙皮按 bind pose。
+  - 尚无材质支持（bindless 材质表在 backlog）。
+  - iGPU 单次基准方差 ±10-15%；采用 BENCHMARK 9.3 的交错 3 次取中位数协议。
+  - 转换器 mesh conditioning / 几何去重（PARITY_ROADMAP 3.2/3.3）与 CPU
+    软件遮挡剔除（4.3）是下一个 P1 项。
 
 ## 7. Git workflow
 

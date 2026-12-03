@@ -1,0 +1,28 @@
+{
+  "model": "../../assets/output/ext_mixamo.fvm",
+  "duration_s": 8.0,
+  "samples": 92,
+  "avg_gpu_util_pct": 0.0,
+  "avg_vram_mb": 0.0,
+  "peak_gpu_util_pct": 0.0,
+  "peak_vram_mb": 0.0,
+  "avg_rss_mb": 95.2,
+  "peak_rss_mb": 99.0,
+  "viewer_output": [
+    "[fvm_viewer] mmap loaded: geometries=2 instances=2 properties=2 file=1.7 MB in 0.3 ms",
+    "[fvm_viewer] GL: 4.6.0 - Build 32.0.101.7088",
+    "[hud] fps=1124.6 cull=0.005ms draw=0.410ms active=2/2 visible=2 selected=-",
+    "[hud] fps=1160.8 cull=0.008ms draw=0.397ms active=2/2 visible=2 selected=-",
+    "[hud] fps=1092.1 cull=0.003ms draw=0.207ms active=2/2 visible=2 selected=-",
+    "[hud] fps=1052.3 cull=0.007ms draw=0.679ms active=2/2 visible=2 selected=-",
+    "[hud] fps=878.7 cull=0.010ms draw=0.849ms active=2/2 visible=2 selected=-",
+    "[hud] fps=1086.2 cull=0.006ms draw=0.377ms active=2/2 visible=2 selected=-",
+    "[hud] fps=1070.7 cull=0.006ms draw=0.180ms active=2/2 visible=2 selected=-",
+    "[fvm_viewer] frames=8446 average=0.947 ms (1055.9 fps) p50=0.679 p95=2.365 p99=3.175 stddev=0.647",
+    "[fvm_viewer] cull=0.006 ms draw=0.406 ms drawCalls=1 gpu-cull=0.036 ms gpu-cull-p2=0.022 ms (n=8445/8445)",
+    "[fvm_viewer] active instances=2/2 tiles=1 visible(last)=2",
+    "[fvm_viewer] gl-buffer=1.7 MB (VBO/EBO compressed + SSBOs + commands)",
+    "[fvm_viewer] vram: GL_ATI_meminfo free=3814.2 MB (no used/total on this backend)",
+    "[fvm_viewer] tiles visible (last frustum)=1/1"
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "model": "../../assets/output/ext_samba-dancing.fvm",
+  "duration_s": 8.0,
+  "samples": 77,
+  "avg_gpu_util_pct": 3.9,
+  "avg_vram_mb": 59.2,
+  "peak_gpu_util_pct": 30.0,
+  "peak_vram_mb": 98.0,
+  "avg_rss_mb": 95.1,
+  "peak_rss_mb": 99.8,
+  "viewer_output": [
+    "[fvm_viewer] mmap loaded: geometries=2 instances=2 properties=2 file=1.9 MB in 0.3 ms",
+    "[fvm_viewer] GL: 4.6.0 - Build 32.0.101.7088",
+    "[hud] fps=758.9 cull=0.004ms draw=0.199ms active=2/2 visible=2 selected=-",
+    "[hud] fps=559.6 cull=0.008ms draw=0.430ms active=2/2 visible=2 selected=-",
+    "[hud] fps=813.7 cull=0.007ms draw=0.261ms active=2/2 visible=2 selected=-",
+    "[hud] fps=957.3 cull=0.007ms draw=0.369ms active=2/2 visible=2 selected=-",
+    "[hud] fps=721.0 cull=0.006ms draw=0.380ms active=2/2 visible=2 selected=-",
+    "[hud] fps=950.4 cull=0.006ms draw=0.665ms active=2/2 visible=2 selected=-",
+    "[hud] fps=720.6 cull=0.002ms draw=0.114ms active=2/2 visible=2 selected=-",
+    "[fvm_viewer] frames=6272 average=1.276 ms (784.0 fps) p50=0.998 p95=3.077 p99=4.305 stddev=1.032",
+    "[fvm_viewer] cull=0.007 ms draw=0.426 ms drawCalls=1 gpu-cull=0.037 ms gpu-cull-p2=0.023 ms (n=6272/6272)",
+    "[fvm_viewer] active instances=2/2 tiles=1 visible(last)=2",
+    "[fvm_viewer] gl-buffer=1.9 MB (VBO/EBO compressed + SSBOs + commands)",
+    "[fvm_viewer] vram: GL_ATI_meminfo free=3814.2 MB (no used/total on this backend)",
+    "[fvm_viewer] tiles visible (last frustum)=1/1"
+  ]
+}

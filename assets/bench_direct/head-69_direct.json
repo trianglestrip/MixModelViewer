@@ -1,0 +1,26 @@
+{
+  "model": "../../assets/models/external/head-69.fbx",
+  "duration_s": 8.0,
+  "samples": 78,
+  "avg_gpu_util_pct": 4.0,
+  "avg_vram_mb": 25.4,
+  "peak_gpu_util_pct": 31.0,
+  "peak_vram_mb": 100.0,
+  "avg_rss_mb": 92.2,
+  "peak_rss_mb": 99.1,
+  "viewer_output": [
+    "[fbx_direct] GL: 4.6.0 - Build 32.0.101.7088",
+    "[fbx_direct] baked: instances=1 drawCommands=1 vertices=215943 vbo=4.9 MB commands=0.0 MB gl-buffer=4.9 MB",
+    "[fbx_direct] load: parse=21.5 ms bake=5.6 ms upload=5.7 ms total=32.8 ms",
+    "[fbx_direct] vram: GL_ATI_meminfo free before=3814.2 MB after=3814.2 MB (drop=0.0 MB; no used/total on this backend)",
+    "[hud] fps=852.6 draw=0.896ms drawCalls=1",
+    "[hud] fps=769.4 draw=0.951ms drawCalls=1",
+    "[hud] fps=715.8 draw=1.017ms drawCalls=1",
+    "[hud] fps=601.0 draw=1.271ms drawCalls=1",
+    "[hud] fps=700.5 draw=1.051ms drawCalls=1",
+    "[hud] fps=755.0 draw=0.973ms drawCalls=1",
+    "[hud] fps=627.6 draw=1.137ms drawCalls=1",
+    "[fbx_direct] frames=5829 average=1.372 ms (728.7 fps) p50=1.076 p95=3.252 p99=4.340 stddev=0.904",
+    "[fbx_direct] draw=1.014 ms drawCalls=1"
+  ]
+}

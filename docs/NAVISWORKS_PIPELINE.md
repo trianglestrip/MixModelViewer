@@ -1,186 +1,166 @@
-# Navisworks Rendering Pipeline - Technical Analysis
+# Navisworks 渲染管线 - 技术分析
 
-Date: 2026-12-03. This document organizes the analysis of how Navisworks
-organizes, loads and renders large AEC/BIM models, and separates what is
-documented fact from what is functional abstraction. It complements
-`NAVISWORKS_RESEARCH.md` (binary format + data model research) and feeds
-`PARITY_ROADMAP.md` (what our converter and renderer should adopt).
+日期：2026-12-03。本文档整理了对 Navisworks 如何组织、加载和渲染大型 AEC/BIM
+模型的分析，并区分"有据可查的事实"与"功能性抽象"。它是对 `NAVISWORKS_RESEARCH.md`
+（二进制格式 + 数据模型研究）的补充，并为 `PARITY_ROADMAP.md`（我们的转换器和
+渲染器应当采纳哪些设计）提供输入。
 
-Primary sources:
+主要资料来源：
 
-- [The Navisworks Graphics Pipeline](https://www.thecandidstartup.org/2023/03/27/navisworks-graphics-pipeline.html) - Tim Wiegand, the format's creator.
-- [Autodesk Help - Performance options](https://help.autodesk.com) (guarantee frame rate, occlusion culling cores).
-- The product behaviour notes in `NAVISWORKS_RESEARCH.md` section 1.
+- [The Navisworks Graphics Pipeline](https://www.thecandidstartup.org/2023/03/27/navisworks-graphics-pipeline.html) - Tim Wiegand，该格式的创作者。
+- [Autodesk 帮助文档 - 性能选项](https://help.autodesk.com)（帧率保障、遮挡剔除核心数）。
+- `NAVISWORKS_RESEARCH.md` 第 1 节中的产品行为笔记。
 
-> Navisworks is not a general real-time engine like UE/Unity/OSG. It is a
-> scene organization, geometry management, visualization and interaction
-> system for BIM/AEC/plant models. Its optimization targets are:
-> millions of components, massive duplication, fast progressive display,
-> per-component select/hide/isolate/properties, controlled CPU cost under
-> heavy draw load, and section/measure/clash on top.
+> Navisworks 不是 UE/Unity/OSG 那样的通用实时引擎。它是一个面向
+> BIM/AEC/工厂模型的场景组织、几何管理、可视化与交互系统。它的优化目标是：
+> 数百万级构件、海量重复实例、快速渐进显示、逐构件的选择/隐藏/隔离/属性查看、
+> 高绘制负载下可控的 CPU 开销，以及在此之上叠加的剖切/测量/碰撞检测。
 
-## 1. Logical architecture
+## 1. 逻辑架构
 
-Functional layering (an abstraction from observed behaviour, not published
-internals):
+功能分层（基于观察到的行为所做的抽象，并非公开的内部实现）：
 
 ```
-Model data layer          NWD / NWF / NWC / Revit / IFC / DWG
-Scene database            Model / Geometry / Instance / Transform / Property
-Preprocessing + visibility  Spatial Index / Frustum Culling / Visibility / Selection
-Render data organization  Geometry Buffer / Instance / Material / Batch
-GPU rendering pipeline    Depth / Opaque / Transparent / Highlight / Section
-Viewport output           real-time engineering display + interaction
+模型数据层                NWD / NWF / NWC / Revit / IFC / DWG
+场景数据库                Model / Geometry / Instance / Transform / Property
+预处理 + 可见性            Spatial Index / Frustum Culling / Visibility / Selection
+渲染数据组织              Geometry Buffer / Instance / Material / Batch
+GPU 渲染管线              Depth / Opaque / Transparent / Highlight / Section
+视口输出                  实时工程显示 + 交互
 ```
 
-## 2. Flatten Scene (the key design)
+## 2. 摊平场景（关键设计）
 
-The load/prepare path converts the *semantic* scene into a *render* scene:
+加载/准备路径把*语义*场景转换为*渲染*场景：
 
-1. The original model keeps component hierarchy, instance relations and properties.
-2. **Prepare** organizes the data rendering needs (tessellation, mesh cleaning,
-   spatial subdivision).
-3. **Flatten** turns the hierarchical scene into a flat render representation:
-   a geometry pool plus an instance list (`transform / material / visibility`
-   per instance) and a BVH over it.
-4. The GPU side mainly owns material resources.
-5. On scene edits, the flat representation and its BVH are **updated
-   incrementally**, not rebuilt.
+1. 原始模型保留构件层级、实例关系和属性。
+2. **Prepare** 组织渲染所需的数据（细分镶嵌、网格清理、空间剖分）。
+3. **Flatten** 把层级场景转成扁平的渲染表示：一个几何池加一个实例列表
+   （每个实例附带 `transform / material / visibility`），以及覆盖其上的 BVH。
+4. GPU 侧主要持有材质资源。
+5. 场景编辑时，扁平表示及其 BVH 是**增量更新**的，而不是整体重建。
 
-The structural insight: **the semantic tree and the GPU render structure do
-not need to share an organization.** A million-component BIM tree flattens to
-`geometry pool + instance stream + spatial index`; the original tree only
-survives for selection and properties.
+结构性洞察：**语义树和 GPU 渲染结构不需要共享同一种组织方式。** 一个百万级
+构件的 BIM 树摊平后就是 `几何池 + 实例流 + 空间索引`；原始树只为选择和属性
+查询而保留。
 
-## 3. Loading and progressive display
+## 3. 加载与渐进显示
 
-- File metadata loads first; geometry and properties load on demand.
-- Geometry supports streaming read + decompress (chunked container, see
-  `NAVISWORKS_RESEARCH.md` section 2).
-- Rendering can **predict** which instances are needed next and issue async IO
-  ahead of the frame that will use them.
-- Typical file composition observed: ~10% metadata, ~45% geometry, ~45%
-  properties - which is why paging effort concentrates on those two.
-- **Guarantee Frame Rate**: the user sets a target fps. While navigating, the
-  pipeline spends its per-frame budget on the highest-priority content and
-  drops detail; when the camera is idle, missing detail is filled in.
+- 文件元数据先加载；几何与属性按需加载。
+- 几何支持流式读取 + 解压（分块容器，见 `NAVISWORKS_RESEARCH.md` 第 2 节）。
+- 渲染可以**预测**接下来需要哪些实例，并在将要使用它们的帧之前发起异步 IO。
+- 观察到的典型文件构成：约 10% 元数据、约 45% 几何、约 45% 属性——这正是
+  分页（paging）工作集中在这两块的原因。
+- **帧率保障（Guarantee Frame Rate）**：用户设定目标 fps。导航时，管线把每帧
+  预算花在优先级最高的内容上并丢弃细节；相机静止时，再回填缺失的细节。
 
-The underlying principle: **control the per-frame workload instead of
-simplifying the model.**
+底层原则：**控制每帧的工作量，而不是简化模型。**
 
-## 4. Core algorithms
+## 4. 核心算法
 
-### 4.1 Priority-based BVH traversal
+### 4.1 基于优先级的 BVH 遍历
 
-Not a plain frustum walk. Each component gets a priority from the camera:
+不是普通的视锥遍历。每个构件根据相机状态获得一个优先级：
 
 ```
 P_i = f(D_i, A_i, V_i)
-      distance to camera, screen-projected area, visibility
+      到相机的距离、屏幕投影面积、可见性
 ```
 
-- Frustum-out objects are culled outright.
-- The traversal walks the BVH in priority order; **when the frame's time
-  budget is exhausted it simply stops**, leaving low-priority instances out
-  of this frame.
-- (The formula is conceptual - the real scoring is not public.)
+- 完全在视锥外的对象直接剔除。
+- 遍历按优先级顺序走 BVH；**当帧的时间预算耗尽时它直接停止**，低优先级的
+  实例就不进入这一帧。
+- （该公式只是概念性的——真实的打分函数未公开。）
 
-### 4.2 Software occlusion culling
+### 4.2 软件遮挡剔除
 
-Hardware occlusion queries were tried and abandoned: query overhead and
-latency exceeded the culled work on some scenes. Instead:
+硬件遮挡查询曾被尝试后放弃：在某些场景下查询的开销和延迟超过了被剔除掉
+的工作量。替代方案是：
 
-1. Priority order front-loads the biggest occluders.
-2. A dedicated CPU core rasterizes those occluders (SSE software rasterizer)
-   into an occlusion buffer.
-3. Later instances are tested against the buffer; occluded ones are skipped.
-4. **When the occlusion queue is full, instances bypass the culler straight
-   to the GPU** so the GPU never waits on the CPU.
+1. 优先级排序让最大的遮挡物先被提交。
+2. 一个专用的 CPU 核心把这些遮挡物光栅化（SSE 软件光栅化器）到一张
+   遮挡缓冲区中。
+3. 后续实例对照该缓冲区做测试；被遮挡的实例被跳过。
+4. **当遮挡队列满时，实例绕过剔除器直接提交给 GPU**，这样 GPU 永远不会
+   等待 CPU。
 
-Because priority traversal emits large occluders first, hit rates are high;
-Autodesk reports up to **3x** render-time reduction. The official help notes
-CPU occlusion uses extra cores and that GPU occlusion queries can be a net
-loss when most of the model is visible.
+由于优先级遍历先提交大的遮挡物，命中率很高；Autodesk 宣称渲染时间最高可降低
+**3 倍**。官方帮助文档指出 CPU 遮挡会使用额外的核心，并且当模型大部分可见时
+GPU 遮挡查询可能是净损失。
 
-### 4.3 Dynamic geometry consolidation (Simplify)
+### 4.3 动态几何合并（Simplify）
 
-For huge numbers of small meshes:
+针对海量小网格：
 
-- A pool of fixed-size VBOs accumulates instances that share material +
-  render state; each VBO uploads only when full.
-- **Instance colours are baked into vertex colours; translate/scale
-  transforms are baked into vertices during the copy.**
-- Six small components = six draw calls before; one VBO submission after.
+- 一个固定大小 VBO 的池子累积共享材质 + 渲染状态的实例；每个 VBO 只在装满
+  时才上传。
+- **实例颜色被烘焙进顶点颜色；平移/缩放变换在拷贝过程中被烘焙进顶点。**
+- 六个小构件合并前 = 六次 draw call；合并后 = 一次 VBO 提交。
 
-Important caveat: this is a CPU-era substitute for instancing. It reduces
-draw calls but duplicates vertex data and fits poorly with per-instance
-edits. The modern equivalents - GPU instancing, Multi-Draw Indirect,
-bindless resources, GPU-driven culling, meshlets - achieve the same draw-call
-count without the vertex duplication.
+重要警告：这是 CPU 时代对 instancing 的替代品。它减少了 draw call，但复制了
+顶点数据，且与逐实例编辑的契合度差。现代的等价方案——GPU instancing、
+Multi-Draw Indirect、bindless 资源、GPU 驱动剔除、meshlets——能在不复制
+顶点数据的情况下达到相同的 draw call 数量。
 
-## 5. Pipeline stages at a glance
+## 5. 管线阶段一览
 
-| Stage | Task | Techniques |
+| 阶段 | 任务 | 技术 |
 |---|---|---|
-| Prepare | model preprocessing | tessellation, mesh cleaning |
-| Prepare | geometry splitting | connected components, spatial subdivision |
-| Load | on-demand loading | streaming, async IO |
-| Flatten | flat scene organization | instance list, BVH |
-| Cull | visibility | priority traversal, frustum |
-| Cull | occlusion | software occlusion buffer |
-| Simplify | simplification + batching | VBO pool, LOD |
-| Vertex | vertex processing | transform, projection |
-| Rasterize | rasterization | GPU |
-| Fragment | shading | material, lighting |
-| Post | post-processing | AA, SSAO, tone mapping |
+| Prepare | 模型预处理 | 细分镶嵌、网格清理 |
+| Prepare | 几何拆分 | 连通分量、空间剖分 |
+| Load | 按需加载 | 流式读取、异步 IO |
+| Flatten | 扁平场景组织 | 实例列表、BVH |
+| Cull | 可见性 | 优先级遍历、视锥剔除 |
+| Cull | 遮挡剔除 | 软件遮挡缓冲区 |
+| Simplify | 简化 + 合批 | VBO 池、LOD |
+| Vertex | 顶点处理 | 变换、投影 |
+| Rasterize | 光栅化 | GPU |
+| Fragment | 着色 | 材质、光照 |
+| Post | 后处理 | 抗锯齿、SSAO、色调映射 |
 
-Note the cull stage runs on **2 CPU cores** (one traversal, one API feeder);
-the occlusion culler was added because spare cores existed. Navisworks is
-*not* GPU-driven - its asymptotics come from instance/BVH/priority design.
+注意剔除阶段运行在 **2 个 CPU 核心**上（一个做遍历，一个做 API 提交）；
+遮挡剔除器是因为存在空闲核心才加入的。Navisworks *不是* GPU 驱动的——
+它的复杂度优势来自实例/BVH/优先级设计。
 
-## 6. Comparison with OSG and Unreal
+## 6. 与 OSG 和 Unreal 的对比
 
-| Concern | OSG | Unreal Engine | Navisworks |
+| 关注点 | OSG | Unreal Engine | Navisworks |
 |---|---|---|---|
-| Scene organization | scene graph | Actor/Component | scene graph + Flatten |
-| Geometry batching | manual | RHI / Mesh Draw | dynamic VBO consolidation |
-| Instancing | supported | ISM/HISM | instance + merge strategy |
-| BVH | integrate yourself | per-system | core traversal structure |
-| Occlusion | extensible | GPU occlusion etc. | software occlusion |
-| Frame-rate control | implement yourself | dynamic resolution | priority-based rendering |
-| Progressive display | implement yourself | streaming | budgeted detail drop |
-| Component interaction | Node/Drawable | Actor/Component | independent component semantics |
+| 场景组织 | scene graph | Actor/Component | scene graph + Flatten |
+| 几何合批 | 手动 | RHI / Mesh Draw | 动态 VBO 合并 |
+| 实例化 | 支持 | ISM/HISM | 实例 + 合并策略 |
+| BVH | 自行集成 | 各子系统自用 | 核心遍历结构 |
+| 遮挡剔除 | 可扩展 | GPU 遮挡等 | 软件遮挡 |
+| 帧率控制 | 自行实现 | 动态分辨率 | 基于优先级的渲染 |
+| 渐进显示 | 自行实现 | 流式加载 | 预算内的细节丢弃 |
+| 构件交互 | Node/Drawable | Actor/Component | 独立的构件语义 |
 
-## 7. What to borrow, what not to
+## 7. 值得借鉴什么，不值得借鉴什么
 
-Borrow (in value order):
+值得借鉴（按价值排序）：
 
-1. **Priority BVH traversal + frame budget** - stable frame times under
-   navigation; the "guarantee frame rate" contract.
-2. **Occlusion culling** - big wins when most of the scene is hidden; on a
-   modern GPU the analogue is Hi-Z / depth-pyramid culling with the same
-   bypass-when-overloaded escape hatch.
-3. **Flatten as a first-class stage** - semantic tree and render structure
-   stay separate; incremental updates on edit.
-4. **Progressive rendering** - navigation shows the important subset first,
-   idle time backfills.
-5. **Streaming geometry** - chunked on-demand loading with predictive IO.
+1. **优先级 BVH 遍历 + 帧预算** - 导航时稳定的帧时间；"帧率保障"契约。
+2. **遮挡剔除** - 当场景大部分被遮挡时收益巨大；在现代 GPU 上的对应方案是
+   Hi-Z / 深度金字塔剔除，并保留同样的"过载时绕过"逃生口。
+3. **把摊平当作一等阶段** - 语义树和渲染结构保持分离；编辑时做增量更新。
+4. **渐进渲染** - 导航时先显示重要的子集，空闲时间回填。
+5. **流式几何** - 分块的按需加载 + 预测性 IO。
 
-Do **not** copy:
+**不要**照搬：
 
-1. **Dynamic VBO consolidation** - replaced by instancing + MDI on modern
-   GPUs; keep the scheduling/frame-budget idea instead.
-2. **Triangle strips / palette + TOKENS entropy coding** - GL 1.x-era size
-   optimizations; quantization + mmap zero-copy wins on load time.
-3. **CPU-side culling** - the compute-shader path is strictly more scalable;
-   the CPU cores are better spent on streaming and decode.
+1. **动态 VBO 合并** - 在现代 GPU 上已被 instancing + MDI 取代；应当保留的是
+   调度/帧预算的思路。
+2. **Triangle strips / palette + TOKENS 熵编码** - GL 1.x 时代的体积优化；
+   量化 + mmap 零拷贝在加载时间上更优。
+3. **CPU 侧剔除** - compute shader 路径在可扩展性上严格更优；CPU 核心更适合
+   花在流式读取和解码上。
 
-## 8. Open questions worth studying
+## 8. 值得研究的开放问题
 
-1. **Priority traversal + BVH**: how to pick the per-frame Top-K set that
-   holds a target fps (scoring function, budget granularity, hysteresis).
-2. **Consolidation vs per-instance editing**: how Navisworks keeps 310k
-   independently selectable/hideable components while batching - and how our
-   `gl_BaseInstance` indirection achieves the same without vertex copies.
-3. **Occlusion on modern hardware**: SIMD software rasterizer vs GPU Hi-Z vs
-   two-phase conservative rasterization, combined with GPU instancing.
+1. **优先级遍历 + BVH**：如何选出维持目标 fps 的每帧 Top-K 集合
+   （打分函数、预算粒度、迟滞策略）。
+2. **合并 vs 逐实例编辑**：Navisworks 如何在合批的同时保持 31 万个可独立
+   选择/隐藏的构件——以及我们的 `gl_BaseInstance` 间接方案如何在不复制
+   顶点的情况下达到同样效果。
+3. **现代硬件上的遮挡剔除**：SIMD 软件光栅化器 vs GPU Hi-Z vs 两阶段保守
+   光栅化，并与 GPU instancing 结合。

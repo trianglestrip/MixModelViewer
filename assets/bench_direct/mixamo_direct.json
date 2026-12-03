@@ -1,0 +1,26 @@
+{
+  "model": "../../assets/models/external/mixamo.fbx",
+  "duration_s": 8.0,
+  "samples": 84,
+  "avg_gpu_util_pct": 1.9,
+  "avg_vram_mb": 78.2,
+  "peak_gpu_util_pct": 13.0,
+  "peak_vram_mb": 98.0,
+  "avg_rss_mb": 90.8,
+  "peak_rss_mb": 95.8,
+  "viewer_output": [
+    "[fbx_direct] GL: 4.6.0 - Build 32.0.101.7088",
+    "[fbx_direct] baked: instances=2 drawCommands=2 vertices=147336 vbo=3.4 MB commands=0.0 MB gl-buffer=3.4 MB",
+    "[fbx_direct] load: parse=20.9 ms bake=6.8 ms upload=5.7 ms total=33.5 ms",
+    "[fbx_direct] vram: GL_ATI_meminfo free before=3814.2 MB after=3814.2 MB (drop=0.0 MB; no used/total on this backend)",
+    "[hud] fps=1146.9 draw=0.652ms drawCalls=2",
+    "[hud] fps=1026.5 draw=0.721ms drawCalls=2",
+    "[hud] fps=1132.2 draw=0.647ms drawCalls=2",
+    "[hud] fps=1030.0 draw=0.710ms drawCalls=2",
+    "[hud] fps=1114.7 draw=0.660ms drawCalls=2",
+    "[hud] fps=1075.8 draw=0.683ms drawCalls=2",
+    "[hud] fps=1022.7 draw=0.707ms drawCalls=2",
+    "[fbx_direct] frames=8710 average=0.918 ms (1088.8 fps) p50=0.704 p95=2.312 p99=3.117 stddev=0.613",
+    "[fbx_direct] draw=0.675 ms drawCalls=2"
+  ]
+}

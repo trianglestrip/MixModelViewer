@@ -2,7 +2,54 @@
 
 #include <vector>
 
+#include <string>
+
 namespace gpu {
+
+// Memory-info extension constants. Both are vendor extensions and are absent
+// from glcorearb.h as well as OSG's GLExtensions.h, so define them here.
+#ifndef GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX
+#define GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX 0x9048
+#endif
+#ifndef GL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX
+#define GL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX 0x9049
+#endif
+#ifndef GL_VBO_FREE_MEMORY_ATI
+#define GL_VBO_FREE_MEMORY_ATI 0x87FB
+#endif
+
+GpuMemoryInfo probeGpuMemory(osg::GLExtensions* g)
+{
+    GpuMemoryInfo info;
+    const char* extensions = reinterpret_cast<const char*>(::glGetString(GL_EXTENSIONS));
+    const std::string ext = extensions ? extensions : "";
+
+    if (ext.find("GL_NVX_gpu_memory_info") != std::string::npos)
+    {
+        GLint dedicatedKb = 0, availKb = 0;
+        ::glGetIntegerv(GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX, &dedicatedKb);
+        ::glGetIntegerv(GL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX, &availKb);
+        info.available = true;
+        info.backend = "GL_NVX_gpu_memory_info";
+        info.dedicatedMb = dedicatedKb / 1024.0;
+        info.freeMb = availKb / 1024.0;
+        info.usedMb = info.dedicatedMb - info.freeMb;
+        if (info.usedMb < 0.0) info.usedMb = 0.0;
+    }
+    else if (ext.find("GL_ATI_meminfo") != std::string::npos)
+    {
+        // params[0] = total free KB in the VBO pool, params[1] = largest
+        // single free block. No dedicated total is reported, so only the
+        // free value is meaningful for before/after deltas.
+        GLint vboFree[4] = {0, 0, 0, 0};
+        ::glGetIntegerv(GL_VBO_FREE_MEMORY_ATI, vboFree);
+        info.available = true;
+        info.backend = "GL_ATI_meminfo";
+        info.freeMb = vboFree[0] / 1024.0;
+    }
+    // else: leave available == false (shared-memory iGPU / unsupported).
+    return info;
+}
 
 bool compileShader(osg::GLExtensions* g, unsigned int type,
                    const char* source, unsigned int* out, std::string* error)

@@ -1,0 +1,28 @@
+{
+  "model": "../../assets/output/stress_310k.fvm",
+  "duration_s": 8.0,
+  "samples": 106,
+  "avg_gpu_util_pct": 0.7,
+  "avg_vram_mb": 0.0,
+  "peak_gpu_util_pct": 11.0,
+  "peak_vram_mb": 0.0,
+  "avg_rss_mb": 120.0,
+  "peak_rss_mb": 124.4,
+  "viewer_output": [
+    "[fvm_viewer] mmap loaded: geometries=1 instances=310000 properties=310000 file=40.6 MB in 0.6 ms",
+    "[fvm_viewer] GL: 4.6.0 - Build 32.0.101.7088",
+    "[hud] fps=79.4 cull=0.009ms draw=0.353ms active=310000/310000 visible=310000 selected=-",
+    "[hud] fps=48.1 cull=0.006ms draw=0.435ms active=310000/310000 visible=310000 selected=-",
+    "[hud] fps=41.2 cull=0.012ms draw=0.460ms active=310000/310000 visible=310000 selected=-",
+    "[hud] fps=44.0 cull=0.008ms draw=0.369ms active=310000/310000 visible=310000 selected=-",
+    "[hud] fps=41.3 cull=0.010ms draw=0.447ms active=310000/310000 visible=310000 selected=-",
+    "[hud] fps=43.8 cull=0.012ms draw=0.482ms active=310000/310000 visible=310000 selected=-",
+    "[hud] fps=38.3 cull=0.009ms draw=0.393ms active=310000/310000 visible=310000 selected=-",
+    "[fvm_viewer] frames=382 average=21.035 ms (47.5 fps) p50=21.945 p95=27.996 p99=37.486 stddev=5.883",
+    "[fvm_viewer] cull=0.009 ms draw=0.395 ms drawCalls=1 gpu-cull=0.949 ms gpu-cull-p2=0.936 ms (n=381/381)",
+    "[fvm_viewer] active instances=310000/310000 tiles=303 visible(last)=310000",
+    "[fvm_viewer] gl-buffer=15.4 MB (VBO/EBO compressed + SSBOs + commands)",
+    "[fvm_viewer] vram: GL_ATI_meminfo free=3814.2 MB (no used/total on this backend)",
+    "[fvm_viewer] tiles visible (last frustum)=303/303"
+  ]
+}

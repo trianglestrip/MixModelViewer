@@ -41,32 +41,27 @@ struct RawMesh
     float max[3] = {0, 0, 0};
 };
 
-ufbx_vec3 getPosition(const ufbx_mesh* mesh, uint32_t index)
+ufbx_vec3 getPosition(const ufbx_mesh* mesh, uint32_t corner)
 {
-    if (mesh->vertex_position.exists && mesh->vertex_position.indices.count > index)
-        return mesh->vertex_position.values[mesh->vertex_position.indices[index]];
-    if (mesh->vertex_indices.count > index)
-        return mesh->vertices[mesh->vertex_indices[index]];
+    // ufbx.h: attrib indices are "indexed up to ufbx_mesh.num_indices",
+    // i.e. CORNER space - pass the per-corner index directly. The old code
+    // passed vertex_indices[corner] here, a VERTEX index, and read a
+    // per-corner array with it: positions came from arbitrary other corners,
+    // which is what scrambled every real model's faces.
+    if (mesh->vertex_position.exists && mesh->vertex_position.indices.count > corner)
+        return mesh->vertex_position.values[mesh->vertex_position.indices[corner]];
+    if (mesh->vertex_indices.count > corner)
+        return mesh->vertices[mesh->vertex_indices[corner]];
     return ufbx_vec3{0, 0, 0};
 }
 
-ufbx_vec3 getNormal(const ufbx_mesh* mesh, uint32_t faceIndex, uint32_t corner)
+ufbx_vec3 getNormal(const ufbx_mesh* mesh, uint32_t corner)
 {
+    // Same corner space as positions. The loader always generates normals
+    // (ufbx_load_opts.generate_missing_normals), so the face-fallback the
+    // old signature carried was dead code built on a wrong index space.
     if (mesh->vertex_normal.exists && mesh->vertex_normal.indices.count > corner)
         return mesh->vertex_normal.values[mesh->vertex_normal.indices[corner]];
-    const ufbx_face face = mesh->faces[faceIndex];
-    if (face.num_indices >= 3)
-    {
-        const ufbx_vec3 a = getPosition(mesh, mesh->vertex_indices[face.index_begin]);
-        const ufbx_vec3 b = getPosition(mesh, mesh->vertex_indices[face.index_begin + 1]);
-        const ufbx_vec3 c = getPosition(mesh, mesh->vertex_indices[face.index_begin + 2]);
-        float ux = static_cast<float>(b.x - a.x), uy = static_cast<float>(b.y - a.y), uz = static_cast<float>(b.z - a.z);
-        float vx = static_cast<float>(c.x - a.x), vy = static_cast<float>(c.y - a.y), vz = static_cast<float>(c.z - a.z);
-        float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-        const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
-        if (len > 1e-8f) { nx /= len; ny /= len; nz /= len; }
-        return ufbx_vec3{nx, ny, nz};
-    }
     return ufbx_vec3{0, 1, 0};
 }
 
@@ -86,25 +81,38 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
         if (face.num_indices < 3) continue;
         const size_t needed = (face.num_indices - 2) * 3;
         if (triangles.size() < needed) triangles.resize(needed);
-        const uint32_t emitted = ufbx_triangulate_face(triangles.data(), triangles.size(), src, face);
-        if (static_cast<size_t>(emitted) < 3)
+        // ufbx_triangulate_face returns the number of TRIANGLES; each
+        // triangle is 3 indices into corner space (indices into
+        // mesh->vertex_indices). Triangle -> 1, quad -> 2, ngon -> n - 2.
+        uint32_t emitted = ufbx_triangulate_face(triangles.data(), triangles.size(), src, face);
+        if (emitted == 0)
         {
-            // Fallback: fan triangulation using raw face indices.
-            for (uint32_t k = 1; k + 1 < face.num_indices; ++k)
+            // Triangulation declined. Fan-triangulate in the SAME corner
+            // space the main path uses. The previous fallback wrote
+            // vertex-space indices here, which the loop below dereferenced
+            // through vertex_indices[] a second time - scrambled geometry on
+            // every mesh that hit this path.
+            const uint32_t fanTris = face.num_indices - 2;
+            for (uint32_t k = 0; k < fanTris; ++k)
             {
-                triangles[(k - 1) * 3 + 0] = src->vertex_indices[face.index_begin];
-                triangles[(k - 1) * 3 + 1] = src->vertex_indices[face.index_begin + k];
-                triangles[(k - 1) * 3 + 2] = src->vertex_indices[face.index_begin + k + 1];
+                triangles[(k + 0) * 3 + 0] = face.index_begin + 0;
+                triangles[(k + 0) * 3 + 1] = face.index_begin + k + 1;
+                triangles[(k + 0) * 3 + 2] = face.index_begin + k + 2;
             }
+            emitted = fanTris;
         }
-        const uint32_t used = emitted >= 3 ? emitted : (face.num_indices - 2) * 3;
+        // The old code treated `emitted` as an index count for ngons
+        // (emitted >= 3), which truncated every polygon with 5+ corners to
+        // its first triangle - the missing / scrambled faces reported on
+        // real models. The correct count is emitted * 3 indices.
+        const uint32_t used = emitted * 3;
         for (uint32_t t = 0; t + 2 < used; t += 3)
         {
             for (int k = 0; k < 3; ++k)
             {
-                const uint32_t sourceIndex = src->vertex_indices[triangles[t + k]];
-                const ufbx_vec3 p = getPosition(src, sourceIndex);
-                const ufbx_vec3 n = getNormal(src, sourceIndex, triangles[t + k]);
+                const uint32_t corner = triangles[t + k];
+                const ufbx_vec3 p = getPosition(src, corner);
+                const ufbx_vec3 n = getNormal(src, corner);
                 const float px = static_cast<float>(p.x), py = static_cast<float>(p.y), pz = static_cast<float>(p.z);
                 dst->positions.push_back(px);
                 dst->positions.push_back(py);

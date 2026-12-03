@@ -21,10 +21,20 @@ def cube_geometry(scale):
         -1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1,
     ]
     verts = [v * scale for v in verts]
-    # PolygonVertexIndex uses negative index+1 for the last vertex of a face.
+    # PolygonVertexIndex encodes the LAST vertex of each polygon as ~(index),
+    # i.e. -index - 1. The previous table wrote -3 for "vertex 3" (which
+    # decodes to vertex 2), duplicated the z=-1 face as the last face and
+    # dropped the y=+1 face entirely: every cube generated for the stress
+    # scenes had broken topology, which is the "scrambled faces" users saw.
+    # Winding below is consistently outward (right-hand rule), one quad per
+    # cube face.
     faces = [
-        0, 1, 2, -3, 4, 7, 6, -5, 0, 4, 5, -1,
-        1, 2, 6, -5, 3, 7, 4, -3, 3, 0, 1, -2,
+        0, 3, 2, -2,   # z = -1: 0,3,2,1   (last vertex 1 -> ~1 = -2)
+        4, 5, 6, -8,   # z = +1: 4,5,6,7   (last vertex 7 -> ~7 = -8)
+        0, 1, 5, -5,   # y = -1: 0,1,5,4   (last vertex 4 -> ~4 = -5)
+        3, 7, 6, -3,   # y = +1: 3,7,6,2   (last vertex 2 -> ~2 = -3)
+        0, 4, 7, -4,   # x = -1: 0,4,7,3   (last vertex 3 -> ~3 = -4)
+        1, 2, 6, -6,   # x = +1: 1,2,6,5   (last vertex 5 -> ~5 = -6)
     ]
     return verts, faces
 

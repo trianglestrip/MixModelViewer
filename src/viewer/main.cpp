@@ -485,6 +485,18 @@ int main(int argc, char** argv)
                     scheduler.activeInstanceCount(), model.instanceCount(),
                     scheduler.update(0).size(),
                     static_cast<uint32_t>(pipeline.readVisibleCount(g)));
+        std::printf("[fvm_viewer] gl-buffer=%.1f MB (VBO/EBO compressed + SSBOs + commands)\n",
+                    static_cast<double>(pipeline.buffers().glBufferBytes) / (1024.0 * 1024.0));
+        const gpu::GpuMemoryInfo vram = gpu::probeGpuMemory(g);
+        if (vram.available && vram.usedMb >= 0.0)
+            std::printf("[fvm_viewer] vram: %s used=%.1f MB free=%.1f MB\n",
+                        vram.backend.c_str(), vram.usedMb, vram.freeMb);
+        else if (vram.available)
+            std::printf("[fvm_viewer] vram: %s free=%.1f MB (no used/total on this backend)\n",
+                        vram.backend.c_str(), vram.freeMb);
+        else
+            std::printf("[fvm_viewer] vram: unavailable (shared-memory iGPU); "
+                        "gl-buffer bytes are the memory metric\n");
         if (model.tileCount() > 0)
             std::printf("[fvm_viewer] tiles visible (last frustum)=%u/%zu\n",
                         countVisibleTiles(model, frustum), model.tileCount());
