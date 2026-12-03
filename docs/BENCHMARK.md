@@ -462,3 +462,72 @@ Morton-chunk 分桶：三轴各自归一化到 21 bit 后 Z-order 对场景长�
   收益（成本 ~6.3 ms 持平，剩余成本在近景大 tile 的整屏写入）。
 - 优化已落地：探针增量边函数（内环纯加法）+「判定即写入」单趟合并
   （省一次全量光栅化）。进一步优化需 CPU Hi-Z 分级（列入 P2）。
+
+## 12. 埋点与 Taskflow 并行（第 6 轮，2026-12-03）
+
+### 12.1 埋点基础设施
+
+- 新建 `src/core/profile.h`（header-only，无第三方依赖）：
+  - `FVM_SCOPED_TIMER("zone")` RAII 宏，析构时累加到聚合 registry
+    （count/total/avg/min/max，const char* 指针身份为键，互斥保护，
+    Taskflow worker 线程可安全使用）与当前帧区间。
+  - `beginFrame()/endFrame()` 帧快照（主线程）；`enableFrameLog(true)` +
+    `writeFrameLogCsv(path)` 输出每帧 CSV（union 列头，缺区补 0）。
+  - `dumpToStdout(label)` 输出按 total 降序的表；`lastFrameZones()` 供
+    HUD 实时显示上一帧各 zone 耗时。
+- 新建 `src/core/signals.h`：轻量 signal/slot（RAII Connection，weak_ptr
+  状态使 Signal 消亡后 disconnect 安全 no-op；emit 采用快照 + liveness
+  重查，槽位中途断连不误触发）。viewer 接线三处：modelLoaded（刷新
+  Statistics 三角形数——顺带修复 HUD 重载后该计数 stale 的 bug——并清零
+  可见计数）、conversionFinished（轮询块只发事件，刷新文件表+加载移入
+  槽位）、instancePicked（属性打印移入槽位）。
+- viewer 帧循环 zone：events/camera/occlusion/render/cull_poll/hud/swap；
+  `--profile-log <csv>` 输出每帧明细。converter zone：parse/extract/
+  quantize/instance_collect/instance_build/merge/tile/write。
+
+### 12.2 转换器并行化（Taskflow）
+
+串行阶段并行化（全部 chunk 化 disjoint 写 + join 后按序归并，输出与
+串行版逐元素同序；两次运行输出 cmp 字节级一致）：
+
+1. 节点收集（原混在 instances 桶）：310k 节点 → 16384/chunk 并行。
+2. chunk 归并（原混在 write 桶）：`model.instances/properties` 先
+   resize，每 chunk 并行填充 disjoint 区间，替代串行 push_back 遍历。
+3. Morton 编码填充：310k 实例并行；order 排序改 `tf::Taskflow::sort`
+   （parallel pdqsort）。注意：vendored Taskflow 为裁剪版，
+   `taskflow.hpp` 不含 algorithm 头，须显式
+   `#include "taskflow/algorithm/sort.hpp"`，否则 LNK2019。
+4. tile AABB 增长与 per-tile stable_sort 保持串行（303 tiles 开销小，
+   不值得加复杂度）。
+
+### 12.3 实测（--threads 12）
+
+stress_310k.fbx（1 mesh / 310k 节点）：
+
+| 口径 | 旧桶（第 5 轮） | 新埋点 |
+|---|---|---|
+| parse | 1065.1 | ~1130（波动内持平，ufbx 池主导） |
+| instances（collect+build） | 38.4 | 10.1 + 12.5 = 22.6 |
+| write（merge+tile+write） | 166.3 | 13.8 + 30.1 + 55.9 = 99.8 |
+
+- 隐藏的串行 merge+tile ~110 ms 并行化后降到 ~44 ms；writeModel 本身
+  （55.9 ms）不变，是下一个可优化点（分节写入/异步 flush）。
+- parse 恒为主导（>80%），ufbx ASCII 解析池已启用，进一步收益需改
+  解析器或换二进制格式输入。
+- stress_multigeom total 250.4 → 228.8；ferrari 61.4 → 59.5（差异主要
+  在 parse 波动）。正确性：validate cull-outputs PASS、hide-instance
+  PASS（310000→309999 精确减一）。
+
+### 12.4 viewer 帧埋点画像（stress_310k，297 帧）
+
+| zone | avg ms | 说明 |
+|---|---|---|
+| swap | 9.84 | DWM 合成器钳制（vsync=false 也被钳 ~60-90fps） |
+| occlusion | 1.80 | CPU 软件遮挡（160x90） |
+| hud | 1.17 | ImGui（首帧 290 ms 为字体图集预热） |
+| render | 0.31 | glMultiDrawElementsIndirect 提交 |
+| cull_poll | 0.07 | GPU query 轮询（非阻塞 fence） |
+| events / camera | 0.02 / 0.003 | 事件与矩阵构造 |
+
+结论：CPU 侧渲染路径已不是瓶颈，swap（合成器）与 occlusion 构成剩余
+成本；埋点表与 CSV（`--profile-log`）可直接供 pandas 做分布分析。

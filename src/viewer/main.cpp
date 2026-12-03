@@ -9,6 +9,7 @@
 //   fvm_viewer <model.fvm> [--benchmark <seconds>] [--all-tiles] [--no-frustum]
 //             [--pick-test] [--pick-xy <x> <y>] [--validate]
 //             [--orbit-distance-scale <f>] [--cpu-occlusion]
+//             [--occlusion-res <WxH>] [--profile-log <path.csv>]
 //
 // Controls:
 //   LMB drag   orbit        wheel      zoom
@@ -27,6 +28,8 @@
 #include "fvm_format.h"
 #include "occlusion.h"
 #include "pipeline.h"
+#include "profile.h"
+#include "signals.h"
 #include "viewer_common.h"
 
 #include <imgui.h>
@@ -180,7 +183,7 @@ int main(int argc, char** argv)
             "Usage: fvm_viewer <model.fvm> [--benchmark <seconds>] "
             "[--all-tiles] [--no-frustum] [--pick-test] [--validate] "
             "[--orbit-distance-scale <f>] [--cpu-occlusion] "
-            "[--occlusion-res <WxH>]\n");
+            "[--occlusion-res <WxH>] [--profile-log <path.csv>]\n");
         return 1;
     }
 
@@ -196,6 +199,7 @@ int main(int argc, char** argv)
     float orbitDistanceScale = 1.0f;
     float orbitPitch = 0.35f;
     int pickX = width / 2, pickY = height / 2;
+    std::string profileLogPath;
     for (int i = 2; i < argc; ++i)
     {
         const std::string arg = argv[i];
@@ -224,6 +228,12 @@ int main(int argc, char** argv)
         {
             pickX = std::atoi(argv[++i]);
             pickY = std::atoi(argv[++i]);
+        }
+        else if (arg == "--profile-log" && i + 1 < argc)
+        {
+            // Per-frame zone timings are collected in memory and dumped as
+            // CSV to this path when the viewer exits.
+            profileLogPath = argv[++i];
         }
     }
 
@@ -381,6 +391,17 @@ int main(int argc, char** argv)
     float lastX = 0.0f, lastY = 0.0f;
     bool done = false;
 
+    // Cached for the Statistics panel. Mutable because the modelLoaded slot
+    // recomputes it after a HUD reload (a const copy used to go stale).
+    uint64_t modelTriangles = totalTriangles(model);
+
+    // UI-facing events: producers (pick, HUD reload, conversion poll) emit
+    // and slots wired further down react. Single-threaded by design; the
+    // whole viewer loop runs on the main thread.
+    fvm::Signal<const std::string&> modelLoaded;
+    fvm::Signal<> conversionFinished;
+    fvm::Signal<uint32_t> instancePicked;
+
     osgViewer::GraphicsWindow* window =
         dynamic_cast<osgViewer::GraphicsWindow*>(gc.get());
     osgGA::EventQueue* events = window ? window->getEventQueue() : nullptr;
@@ -433,7 +454,7 @@ int main(int argc, char** argv)
                     {
                         selectedId = encoded - 1u;
                         std::printf("[pick] x=%d y=%d -> instance %u\n", px, py, selectedId);
-                        printProperties(*properties, selectedId);
+                        instancePicked.emit(selectedId);
                     }
                     else
                     {
@@ -561,10 +582,9 @@ int main(int argc, char** argv)
         std::printf("[hud] loaded %s (instances=%zu tiles=%zu)\n",
                     std::filesystem::path(path).filename().string().c_str(),
                     model.instanceCount(), model.tileCount());
+        modelLoaded.emit(path);
         return true;
     };
-
-    const uint64_t modelTriangles = totalTriangles(model);
 
     const auto benchStart = std::chrono::high_resolution_clock::now();
     std::vector<double> frameTimes;
@@ -577,21 +597,55 @@ int main(int argc, char** argv)
     float view[16], proj[16], viewProj[16], frustum[24];
     viewer::vec3 eyePos = center;
 
+    // Number of completed profiled frames (one endFrame() per iteration).
+    uint64_t profileFrames = 0;
+
+    // Slot wiring. The Connection handles sit in main's scope so they live
+    // for the whole program duration; an earlier scope exit would RAII-
+    // disconnect the slots while the frame loop still needs them.
+    fvm::Connection connModelLoaded = modelLoaded.connect([&](const std::string&) {
+        // Recompute the cached triangle count for the newly loaded model and
+        // clear counters that still describe the previous frame/model.
+        modelTriangles = totalTriangles(model);
+        lastFrameVisible = 0;
+        lastOcclTiles = 0;
+    });
+    fvm::Connection connConversionFinished = conversionFinished.connect([&]() {
+        // The poll block only reports completion; the output path travels
+        // through the captured convertJob, which is why the signal carries
+        // no arguments.
+        refreshFileLists();
+        loadModel(convertJob.outputPath);
+    });
+    fvm::Connection connInstancePicked = instancePicked.connect([&](uint32_t id) {
+        printProperties(*properties, id);
+    });
+
+    if (!profileLogPath.empty())
+        fvm::profile::enableFrameLog(true);
+
     while (!done)
     {
+        fvm::profile::beginFrame();
         const auto frameStart = std::chrono::high_resolution_clock::now();
-        processEvents();
+        {
+            FVM_SCOPED_TIMER("events");
+            processEvents();
+        }
         gc->makeCurrent();
 
-        eyePos = camera.eye();
-        const viewer::mat4 viewM = viewer::lookAtRH(eyePos, camera.focus, viewer::vec3(0, 0, 1));
-        const viewer::mat4 projM = viewer::perspectiveZO(0.9f, static_cast<float>(width) / height, 0.1f,
-                                   std::max(radius * 20.0f, 100.0f));
-        const viewer::mat4 vp = projM * viewM;
-        viewer::flatten(viewM, view);
-        viewer::flatten(projM, proj);
-        viewer::flatten(vp, viewProj);
-        viewer::buildFrustum(vp, frustum);
+        {
+            FVM_SCOPED_TIMER("camera");
+            eyePos = camera.eye();
+            const viewer::mat4 viewM = viewer::lookAtRH(eyePos, camera.focus, viewer::vec3(0, 0, 1));
+            const viewer::mat4 projM = viewer::perspectiveZO(0.9f, static_cast<float>(width) / height, 0.1f,
+                                       std::max(radius * 20.0f, 100.0f));
+            const viewer::mat4 vp = projM * viewM;
+            viewer::flatten(viewM, view);
+            viewer::flatten(projM, proj);
+            viewer::flatten(vp, viewProj);
+            viewer::buildFrustum(vp, frustum);
+        }
         const std::vector<uint8_t>& activation = scheduler->update(0);
 
         ::glViewport(0, 0, width, height);
@@ -600,17 +654,25 @@ int main(int argc, char** argv)
 
         if (occlusion)
         {
+            FVM_SCOPED_TIMER("occlusion");
             const viewer::vec3 e = camera.eye();
             lastOcclTiles = occlusion->compute(viewProj, frustum, &e.x);
             pipeline->setExternalTileMask(occlusion->mask());
         }
-        pipeline->render(g, viewProj, frustum, &eyePos.x, activation, selectedId);
-        pipeline->pollGpuCullMs(g);
-        pipeline->pollInstanceCullMs(g);
+        {
+            FVM_SCOPED_TIMER("render");
+            pipeline->render(g, viewProj, frustum, &eyePos.x, activation, selectedId);
+        }
+        {
+            FVM_SCOPED_TIMER("cull_poll");
+            pipeline->pollGpuCullMs(g);
+            pipeline->pollInstanceCullMs(g);
+        }
 
         // --- HUD -------------------------------------------------------------
         if (hudReady)
         {
+            FVM_SCOPED_TIMER("hud");
             ImGui_ImplOpenGL3_NewFrame();
             ImGui_ImplWin32_NewFrame();
             ImGui::NewFrame();
@@ -647,6 +709,11 @@ int main(int argc, char** argv)
                 ImGui::Text("Cull (GPU)     %.3f ms", pipeline->stats().avgGpuCullMs());
                 ImGui::Text("Cull p2 (GPU)  %.3f ms", pipeline->stats().avgGpuInstanceCullMs());
                 ImGui::Separator();
+                // Live per-zone CPU costs of the previous frame; zone names
+                // are fixed string literals, safe to print.
+                for (const auto& zone : fvm::profile::lastFrameZones())
+                    ImGui::Text("%-14s %7.3f ms", zone.first, zone.second);
+                ImGui::Separator();
                 ImGui::Text("GL memory      %.1f MB",
                             pipeline->buffers().glBufferBytes / (1024.0 * 1024.0));
                 ImGui::Text("RSS            %.1f MB", processRssMb());
@@ -665,8 +732,9 @@ int main(int argc, char** argv)
                     CloseHandle(convertJob.pi.hProcess);
                     CloseHandle(convertJob.pi.hThread);
                     convertJob.active = false;
-                    refreshFileLists();
-                    loadModel(convertJob.outputPath);
+                    // Completion handling lives in the connected slot; the
+                    // poll block only closes handles and reports the event.
+                    conversionFinished.emit();
                 }
             }
             if (ImGui::CollapsingHeader("FVM (直接加载)", ImGuiTreeNodeFlags_DefaultOpen))
@@ -691,7 +759,10 @@ int main(int argc, char** argv)
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         }
 
-        gc->swapBuffers();
+        {
+            FVM_SCOPED_TIMER("swap");
+            gc->swapBuffers();
+        }
 
         const double frameMs = std::chrono::duration<double, std::milli>(
             std::chrono::high_resolution_clock::now() - frameStart).count();
@@ -699,6 +770,11 @@ int main(int argc, char** argv)
         frameTimes.push_back(std::chrono::duration<double, std::milli>(
             std::chrono::high_resolution_clock::now() - benchStart).count());
         ++frameIndex;
+
+        // Close the per-frame profile snapshot now that every zone of this
+        // iteration has been recorded.
+        fvm::profile::endFrame();
+        ++profileFrames;
 
         if (hudAccum > 1000.0)
         {
@@ -768,6 +844,17 @@ int main(int argc, char** argv)
         if (model.tileCount() > 0)
             std::printf("[fvm_viewer] tiles visible (last frustum)=%u/%zu\n",
                         countVisibleTiles(model, frustum), model.tileCount());
+    }
+
+    // Aggregate zone dump over the whole run, then the per-frame CSV (if
+    // requested on the command line).
+    fvm::profile::dumpToStdout("fvm_viewer");
+    if (!profileLogPath.empty())
+    {
+        if (fvm::profile::writeFrameLogCsv(profileLogPath.c_str()))
+            std::printf("[fvm_viewer] frame profile CSV: %s (%llu frames)\n",
+                        profileLogPath.c_str(),
+                        static_cast<unsigned long long>(profileFrames));
     }
 
     if (pickTest)

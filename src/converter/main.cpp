@@ -13,7 +13,13 @@
 //                   [--ufbx-threads <n>] [--tile-size <n>]
 
 #include "fvm_format.h"
+#include "profile.h"
 #include "taskflow/taskflow.hpp"
+// The vendored Taskflow is trimmed: taskflow.hpp does not pull in the
+// algorithm headers, so FlowBuilder::sort stays declared-but-undefined and
+// links as LNK2019 unless the header defining it is included explicitly.
+// algorithm/sort.hpp is self-consistent (it includes taskflow.hpp itself).
+#include "taskflow/algorithm/sort.hpp"
 #include "ufbx.h"
 #include "ufbx_thread_pool.h"
 
@@ -309,7 +315,13 @@ int main(int argc, char** argv)
     opts.ignore_missing_external_files = true;
     if (ufbxPoolEnabled) ufbxPool.attach(&opts.thread_opts.pool);
     ufbx_error error;
-    ufbx_scene* scene = ufbx_load_file(input.c_str(), &opts, &error);
+    ufbx_scene* scene = nullptr;
+    {
+        // Fine-grained zone: the old summary line lumped parse into t0..t1
+        // only; the profile table splits it from the node collection below.
+        FVM_SCOPED_TIMER("parse");
+        scene = ufbx_load_file(input.c_str(), &opts, &error);
+    }
     if (!scene)
     {
         std::fprintf(stderr, "[fbx2fvm] FBX load failed: %s\n",
@@ -326,6 +338,7 @@ int main(int argc, char** argv)
     // --- Stage 1: extract meshes (parallel over meshes) ----------------------
     std::vector<RawMesh> raw(scene->meshes.count);
     {
+        FVM_SCOPED_TIMER("extract");
         tf::Taskflow stage;
         for (size_t i = 0; i < scene->meshes.count; ++i)
         {
@@ -339,6 +352,7 @@ int main(int argc, char** argv)
     std::vector<fvm::GeometryBuild> geometries(scene->meshes.count);
     std::vector<uint32_t> validRawIndices;
     {
+        FVM_SCOPED_TIMER("quantize");
         tf::Taskflow stage;
         for (size_t i = 0; i < scene->meshes.count; ++i)
         {
@@ -362,104 +376,149 @@ int main(int argc, char** argv)
         nameToGeometry[geometries[i].name] = g;
     }
 
+    // Chunked parallel node traversal: every task owns a disjoint node-index
+    // range and writes into its OWN local vector + counters, so there is no
+    // shared mutable state and no locking. Appending the chunk vectors in
+    // chunk (== node index) order after the join reproduces the exact element
+    // order of the previous serial loop, keeping the output deterministic.
+    constexpr size_t kCollectChunkSize = 16384;
+    const size_t nodeCount = scene->nodes.count;
+    const size_t collectChunkCount =
+        (nodeCount + kCollectChunkSize - 1) / kCollectChunkSize;
+
+    struct CollectChunk
+    {
+        std::vector<InstanceSource> sources;
+        size_t nodesWithMesh = 0;
+        size_t rotatedNodes = 0;
+        size_t mirroredNodes = 0;
+        double maxQuatError = 0.0;
+    };
+
+    std::vector<CollectChunk> collectChunks(collectChunkCount);
+    {
+        FVM_SCOPED_TIMER("instance_collect");
+        tf::Taskflow stage;
+        for (size_t c = 0; c < collectChunkCount; ++c)
+        {
+            stage.emplace([&, c]() {
+                CollectChunk& out = collectChunks[c];
+                const size_t begin = c * kCollectChunkSize;
+                const size_t end = std::min(begin + kCollectChunkSize, nodeCount);
+                for (size_t n = begin; n < end; ++n)
+                {
+                    const ufbx_node* node = scene->nodes[n];
+                    if (!node->mesh) continue;
+                    ++out.nodesWithMesh;
+                    uint32_t gid = 0;
+                    const auto meshIt = meshToGeometry.find(node->mesh);
+                    if (meshIt != meshToGeometry.end())
+                    {
+                        gid = meshIt->second;
+                    }
+                    else
+                    {
+                        const std::string nodeMeshName(node->mesh->name.data, node->mesh->name.length);
+                        const auto nameIt = nameToGeometry.find(nodeMeshName);
+                        if (nameIt == nameToGeometry.end()) continue;
+                        gid = nameIt->second;
+                    }
+                    InstanceSource src{};
+                    src.geometryId = gid;
+                    src.t[0] = static_cast<float>(node->geometry_to_world.cols[3].x);
+                    src.t[1] = static_cast<float>(node->geometry_to_world.cols[3].y);
+                    src.t[2] = static_cast<float>(node->geometry_to_world.cols[3].z);
+
+                    // Extract rotation + uniform scale from the 3x3 part. Columns are
+                    // the transformed basis vectors; their lengths are the scale along
+                    // each original axis.
+                    const double cx = std::sqrt(
+                        static_cast<double>(node->geometry_to_world.cols[0].x) * node->geometry_to_world.cols[0].x +
+                        static_cast<double>(node->geometry_to_world.cols[0].y) * node->geometry_to_world.cols[0].y +
+                        static_cast<double>(node->geometry_to_world.cols[0].z) * node->geometry_to_world.cols[0].z);
+                    const double cy = std::sqrt(
+                        static_cast<double>(node->geometry_to_world.cols[1].x) * node->geometry_to_world.cols[1].x +
+                        static_cast<double>(node->geometry_to_world.cols[1].y) * node->geometry_to_world.cols[1].y +
+                        static_cast<double>(node->geometry_to_world.cols[1].z) * node->geometry_to_world.cols[1].z);
+                    const double cz = std::sqrt(
+                        static_cast<double>(node->geometry_to_world.cols[2].x) * node->geometry_to_world.cols[2].x +
+                        static_cast<double>(node->geometry_to_world.cols[2].y) * node->geometry_to_world.cols[2].y +
+                        static_cast<double>(node->geometry_to_world.cols[2].z) * node->geometry_to_world.cols[2].z);
+                    const double avgScale = (cx + cy + cz) / 3.0;
+                    const double skew = avgScale > 0.0
+                        ? std::max(std::max(std::fabs(cx - avgScale), std::fabs(cy - avgScale)),
+                                   std::fabs(cz - avgScale)) / avgScale
+                        : 0.0;
+                    if (skew > 0.1)
+                    {
+                        std::fprintf(stderr, "[fbx2fvm] warning: node %zu has non-uniform scale "
+                                             "(%.3f, %.3f, %.3f); rendering as uniform %.4f\n",
+                                     n, cx, cy, cz, avgScale);
+                    }
+                    const double det =
+                        static_cast<double>(node->geometry_to_world.cols[0].x) *
+                            (static_cast<double>(node->geometry_to_world.cols[1].y) * node->geometry_to_world.cols[2].z -
+                             static_cast<double>(node->geometry_to_world.cols[1].z) * node->geometry_to_world.cols[2].y) -
+                        static_cast<double>(node->geometry_to_world.cols[1].x) *
+                            (static_cast<double>(node->geometry_to_world.cols[0].y) * node->geometry_to_world.cols[2].z -
+                             static_cast<double>(node->geometry_to_world.cols[0].z) * node->geometry_to_world.cols[2].y) +
+                        static_cast<double>(node->geometry_to_world.cols[2].x) *
+                            (static_cast<double>(node->geometry_to_world.cols[0].y) * node->geometry_to_world.cols[1].z -
+                             static_cast<double>(node->geometry_to_world.cols[0].z) * node->geometry_to_world.cols[1].y);
+                    src.scale = static_cast<float>(avgScale);
+                    if (det < 0.0)
+                    {
+                        ++out.mirroredNodes;
+                        // Fold the mirror into a negative scale (see InstanceSource note).
+                        src.scale = -src.scale;
+                    }
+
+                    // Normalize the columns into a pure rotation matrix, then extract
+                    // the quaternion with a round-trip error check.
+                    float r[9];
+                    if (avgScale > 1e-9)
+                    {
+                        for (int col = 0; col < 3; ++col)
+                        {
+                            const ufbx_vec3& colVec = node->geometry_to_world.cols[col];
+                            const float inv = static_cast<float>(1.0 / (col == 0 ? cx : (col == 1 ? cy : cz)));
+                            r[col * 3 + 0] = static_cast<float>(colVec.x) * inv;
+                            r[col * 3 + 1] = static_cast<float>(colVec.y) * inv;
+                            r[col * 3 + 2] = static_cast<float>(colVec.z) * inv;
+                        }
+                        if (det < 0.0)
+                        {
+                            // Undo the mirror folded into scale: flip one column so the
+                            // basis is right-handed again.
+                            r[6] = -r[6]; r[7] = -r[7]; r[8] = -r[8];
+                        }
+                        double err = 0.0;
+                        if (matrixToQuaternion(r, src.q, &err))
+                            out.maxQuatError = std::max(out.maxQuatError, err);
+                    }
+                    if (std::fabs(src.q[3] - 1.0f) > 1e-4f) ++out.rotatedNodes;
+
+                    out.sources.push_back(src);
+                }
+            });
+        }
+        executor.run(stage).wait();
+    }
+
+    // Ordered merge: chunks in index order reproduce the serial traversal's
+    // source order exactly; counters sum, quat error takes the max.
     std::vector<InstanceSource> sources;
     size_t nodesWithMesh = 0;
     size_t rotatedNodes = 0;
     size_t mirroredNodes = 0;
     double maxQuatError = 0.0;
-    for (size_t n = 0; n < scene->nodes.count; ++n)
+    for (CollectChunk& chunk : collectChunks)
     {
-        const ufbx_node* node = scene->nodes[n];
-        if (!node->mesh) continue;
-        ++nodesWithMesh;
-        uint32_t gid = 0;
-        const auto meshIt = meshToGeometry.find(node->mesh);
-        if (meshIt != meshToGeometry.end())
-        {
-            gid = meshIt->second;
-        }
-        else
-        {
-            const std::string nodeMeshName(node->mesh->name.data, node->mesh->name.length);
-            const auto nameIt = nameToGeometry.find(nodeMeshName);
-            if (nameIt == nameToGeometry.end()) continue;
-            gid = nameIt->second;
-        }
-        InstanceSource src{};
-        src.geometryId = gid;
-        src.t[0] = static_cast<float>(node->geometry_to_world.cols[3].x);
-        src.t[1] = static_cast<float>(node->geometry_to_world.cols[3].y);
-        src.t[2] = static_cast<float>(node->geometry_to_world.cols[3].z);
-
-        // Extract rotation + uniform scale from the 3x3 part. Columns are
-        // the transformed basis vectors; their lengths are the scale along
-        // each original axis.
-        const double cx = std::sqrt(
-            static_cast<double>(node->geometry_to_world.cols[0].x) * node->geometry_to_world.cols[0].x +
-            static_cast<double>(node->geometry_to_world.cols[0].y) * node->geometry_to_world.cols[0].y +
-            static_cast<double>(node->geometry_to_world.cols[0].z) * node->geometry_to_world.cols[0].z);
-        const double cy = std::sqrt(
-            static_cast<double>(node->geometry_to_world.cols[1].x) * node->geometry_to_world.cols[1].x +
-            static_cast<double>(node->geometry_to_world.cols[1].y) * node->geometry_to_world.cols[1].y +
-            static_cast<double>(node->geometry_to_world.cols[1].z) * node->geometry_to_world.cols[1].z);
-        const double cz = std::sqrt(
-            static_cast<double>(node->geometry_to_world.cols[2].x) * node->geometry_to_world.cols[2].x +
-            static_cast<double>(node->geometry_to_world.cols[2].y) * node->geometry_to_world.cols[2].y +
-            static_cast<double>(node->geometry_to_world.cols[2].z) * node->geometry_to_world.cols[2].z);
-        const double avgScale = (cx + cy + cz) / 3.0;
-        const double skew = avgScale > 0.0
-            ? std::max(std::max(std::fabs(cx - avgScale), std::fabs(cy - avgScale)),
-                       std::fabs(cz - avgScale)) / avgScale
-            : 0.0;
-        if (skew > 0.1)
-        {
-            std::fprintf(stderr, "[fbx2fvm] warning: node %zu has non-uniform scale "
-                                 "(%.3f, %.3f, %.3f); rendering as uniform %.4f\n",
-                         n, cx, cy, cz, avgScale);
-        }
-        const double det =
-            static_cast<double>(node->geometry_to_world.cols[0].x) *
-                (static_cast<double>(node->geometry_to_world.cols[1].y) * node->geometry_to_world.cols[2].z -
-                 static_cast<double>(node->geometry_to_world.cols[1].z) * node->geometry_to_world.cols[2].y) -
-            static_cast<double>(node->geometry_to_world.cols[1].x) *
-                (static_cast<double>(node->geometry_to_world.cols[0].y) * node->geometry_to_world.cols[2].z -
-                 static_cast<double>(node->geometry_to_world.cols[0].z) * node->geometry_to_world.cols[2].y) +
-            static_cast<double>(node->geometry_to_world.cols[2].x) *
-                (static_cast<double>(node->geometry_to_world.cols[0].y) * node->geometry_to_world.cols[1].z -
-                 static_cast<double>(node->geometry_to_world.cols[0].z) * node->geometry_to_world.cols[1].y);
-        src.scale = static_cast<float>(avgScale);
-        if (det < 0.0)
-        {
-            ++mirroredNodes;
-            // Fold the mirror into a negative scale (see InstanceSource note).
-            src.scale = -src.scale;
-        }
-
-        // Normalize the columns into a pure rotation matrix, then extract
-        // the quaternion with a round-trip error check.
-        float r[9];
-        if (avgScale > 1e-9)
-        {
-            for (int c = 0; c < 3; ++c)
-            {
-                const ufbx_vec3& col = node->geometry_to_world.cols[c];
-                const float inv = static_cast<float>(1.0 / (c == 0 ? cx : (c == 1 ? cy : cz)));
-                r[c * 3 + 0] = static_cast<float>(col.x) * inv;
-                r[c * 3 + 1] = static_cast<float>(col.y) * inv;
-                r[c * 3 + 2] = static_cast<float>(col.z) * inv;
-            }
-            if (det < 0.0)
-            {
-                // Undo the mirror folded into scale: flip one column so the
-                // basis is right-handed again.
-                r[6] = -r[6]; r[7] = -r[7]; r[8] = -r[8];
-            }
-            double err = 0.0;
-            if (matrixToQuaternion(r, src.q, &err)) maxQuatError = std::max(maxQuatError, err);
-        }
-        if (std::fabs(src.q[3] - 1.0f) > 1e-4f) ++rotatedNodes;
-
-        sources.push_back(src);
+        sources.insert(sources.end(), chunk.sources.begin(), chunk.sources.end());
+        nodesWithMesh += chunk.nodesWithMesh;
+        rotatedNodes += chunk.rotatedNodes;
+        mirroredNodes += chunk.mirroredNodes;
+        maxQuatError = std::max(maxQuatError, chunk.maxQuatError);
     }
     std::printf("[fbx2fvm] nodes with mesh=%zu mapped sources=%zu rotated=%zu mirrored=%zu "
                 "maxQuatError=%.2e\n",
@@ -495,6 +554,7 @@ int main(int argc, char** argv)
 
     std::vector<Chunk> chunks(chunkCount);
     {
+        FVM_SCOPED_TIMER("instance_build");
         tf::Taskflow stage;
         for (size_t c = 0; c < chunkCount; ++c)
         {
@@ -574,30 +634,53 @@ int main(int argc, char** argv)
         model.geometries.push_back(std::move(geometries[validRawIndices[g]]));
     }
 
-    model.instances.reserve(instanceTotal);
-    model.properties.reserve(instanceTotal);
+    // Chunk c owns the disjoint range [c*kChunkSize, min(end, instanceTotal)),
+    // so parallel fills cannot race. Pre-sizing both arrays replaces the
+    // ordered push_back walk; element order is preserved because each chunk
+    // writes exactly the elements its data was built for.
+    model.instances.resize(instanceTotal);
+    model.properties.resize(instanceTotal);
+    {
+        FVM_SCOPED_TIMER("merge");
+        tf::Taskflow stage;
+        for (size_t c = 0; c < chunkCount; ++c)
+        {
+            stage.emplace([&, c]() {
+                const Chunk& chunk = chunks[c];
+                const size_t begin = c * kChunkSize;
+                const size_t end = std::min(begin + kChunkSize, instanceTotal);
+                for (size_t i = 0; i < chunk.instances.size(); ++i)
+                {
+                    model.instances[begin + i] = chunk.instances[i];
+                }
+                // Same per-property construction as the serial version: build
+                // the strings from this chunk's own tables, then move the
+                // record into its slot of the flat array.
+                for (size_t i = 0; i < chunk.propertyNameOffset.size(); ++i)
+                {
+                    fvm::PropertyBuild prop;
+                    prop.name.assign(chunk.strings.data() + chunk.propertyNameOffset[i],
+                                     chunk.propertyNameLength[i]);
+                    const uint32_t valueCount = chunk.propertyValueCount[i];
+                    const uint32_t valueOffset = chunk.propertyValueOffset[i];
+                    for (uint32_t v = 0; v < valueCount; ++v)
+                    {
+                        const uint32_t* entry = chunk.valueTable.data() + (valueOffset + v) * 4;
+                        prop.values.emplace_back(
+                            chunk.strings.substr(entry[0], entry[1]),
+                            chunk.strings.substr(entry[2], entry[3]));
+                    }
+                    model.properties[begin + i] = std::move(prop);
+                }
+            });
+        }
+        executor.run(stage).wait();
+    }
 
-    fvm::PropertyBuild emptyProperty;
+    // Header min/max folds the per-chunk bounds; serial because it is O(chunks).
     for (size_t c = 0; c < chunkCount; ++c)
     {
-        Chunk& chunk = chunks[c];
-        for (fvm::Instance& inst : chunk.instances) model.instances.push_back(inst);
-        for (size_t i = 0; i < chunk.propertyNameOffset.size(); ++i)
-        {
-            fvm::PropertyBuild prop;
-            prop.name.assign(chunk.strings.data() + chunk.propertyNameOffset[i],
-                             chunk.propertyNameLength[i]);
-            const uint32_t valueCount = chunk.propertyValueCount[i];
-            const uint32_t valueOffset = chunk.propertyValueOffset[i];
-            for (uint32_t v = 0; v < valueCount; ++v)
-            {
-                const uint32_t* entry = chunk.valueTable.data() + (valueOffset + v) * 4;
-                prop.values.emplace_back(
-                    chunk.strings.substr(entry[0], entry[1]),
-                    chunk.strings.substr(entry[2], entry[3]));
-            }
-            model.properties.push_back(std::move(prop));
-        }
+        const Chunk& chunk = chunks[c];
         model.header.min[0] = std::min(model.header.min[0], chunk.min[0]);
         model.header.min[1] = std::min(model.header.min[1], chunk.min[1]);
         model.header.min[2] = std::min(model.header.min[2], chunk.min[2]);
@@ -628,6 +711,7 @@ int main(int argc, char** argv)
     // the file has no tile section.
     if (tileSize > 0)
     {
+        FVM_SCOPED_TIMER("tile");
         const size_t n = model.instances.size();
         const size_t kTileSize = tileSize;
         // The viewer's activation uniform holds up to 1024 tile entries; keep
@@ -672,22 +756,47 @@ int main(int argc, char** argv)
 
         std::vector<uint64_t> codes(n);
         std::vector<uint32_t> order(n);
-        for (size_t i = 0; i < n; ++i)
+        // Embarrassingly parallel fill: iteration i only reads
+        // model.instances[i] and writes codes[i]/order[i]. Chunked exactly
+        // like the other stages so 310k instances do not spawn per-element
+        // tasks.
         {
-            const fvm::Instance& inst = model.instances[i];
-            uint32_t cell[3];
-            for (int c = 0; c < 3; ++c)
+            constexpr size_t kFillChunkSize = 16384;
+            const size_t fillChunkCount = (n + kFillChunkSize - 1) / kFillChunkSize;
+            tf::Taskflow fill;
+            for (size_t c = 0; c < fillChunkCount; ++c)
             {
-                const float t = sceneExtent[c] > 0.0f
-                    ? (inst.t[c] - sceneMin[c]) / sceneExtent[c] : 0.0f;
-                cell[c] = static_cast<uint32_t>(std::min(2097151.0f,
-                    std::max(0.0f, t)) * 2097151.0f);
+                fill.emplace([&, c]() {
+                    const size_t begin = c * kFillChunkSize;
+                    const size_t end = std::min(begin + kFillChunkSize, n);
+                    for (size_t i = begin; i < end; ++i)
+                    {
+                        const fvm::Instance& inst = model.instances[i];
+                        uint32_t cell[3];
+                        for (int axis = 0; axis < 3; ++axis)
+                        {
+                            const float t = sceneExtent[axis] > 0.0f
+                                ? (inst.t[axis] - sceneMin[axis]) / sceneExtent[axis] : 0.0f;
+                            cell[axis] = static_cast<uint32_t>(std::min(2097151.0f,
+                                std::max(0.0f, t)) * 2097151.0f);
+                        }
+                        codes[i] = morton3(cell[0], cell[1], cell[2]);
+                        order[i] = static_cast<uint32_t>(i);
+                    }
+                });
             }
-            codes[i] = morton3(cell[0], cell[1], cell[2]);
-            order[i] = static_cast<uint32_t>(i);
+            executor.run(fill).wait();
         }
-        std::sort(order.begin(), order.end(),
-                  [&codes](uint32_t a, uint32_t b) { return codes[a] < codes[b]; });
+        // Parallel pdqsort from the vendored Taskflow (tf::Taskflow::sort,
+        // algorithm/sort.hpp). The comparator reads codes and never mutates
+        // them, so concurrent reads are safe; the result is a total order
+        // (all codes compared by <, order values unique), hence deterministic.
+        {
+            tf::Taskflow sortFlow;
+            sortFlow.sort(order.begin(), order.end(),
+                          [&codes](uint32_t a, uint32_t b) { return codes[a] < codes[b]; });
+            executor.run(sortFlow).wait();
+        }
 
         std::vector<fvm::TileRecord> tiles(tileCount);
         for (fvm::TileRecord& tile : tiles)
@@ -761,7 +870,14 @@ int main(int argc, char** argv)
     }
 
     std::string errorText;
-    if (!fvm::writeModel(output, model, &errorText))
+    bool written = false;
+    {
+        // Split from the old "write" bucket, which also contained the chunk
+        // merge (now "merge") and Morton tiling (now "tile").
+        FVM_SCOPED_TIMER("write");
+        written = fvm::writeModel(output, model, &errorText);
+    }
+    if (!written)
     {
         std::fprintf(stderr, "[fbx2fvm] write failed: %s\n", errorText.c_str());
         return 3;
@@ -779,5 +895,8 @@ int main(int argc, char** argv)
                 std::chrono::duration<double, std::milli>(t5 - t4).count(),
                 std::chrono::duration<double, std::milli>(t5 - t0).count());
     std::printf("[fbx2fvm] -> %s\n", output.c_str());
+    // Fine-grained zone table (parse/extract/quantize/instance_collect/
+    // instance_build/merge/tile/write) alongside the summary line above.
+    fvm::profile::dumpToStdout("fbx2fvm");
     return 0;
 }

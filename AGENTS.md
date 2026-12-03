@@ -89,9 +89,32 @@ use the Visual Studio generator.
 - No git push without explicit approval.
 - Record durable decisions in this file and in `.workbuddy/memory/`.
 
-## 6. 当前状态（2026-12-04，第 5 轮，glm/ImGui/遮挡剔除）
+## 6. 当前状态（2026-12-03，第 6 轮，埋点/信号/Taskflow 并行）
 
-### 6.1 第 5 轮新增（glm + 解耦 + ImGui HUD + CPU 遮挡剔除）
+### 6.1 第 6 轮新增（埋点宏 + 信号类 + 转换器并行化）
+
+- **profile.h**（`src/core/profile.h`，header-only）：`FVM_SCOPED_TIMER`
+  RAII 宏 + 线程安全聚合 registry（count/total/avg/min/max，指针身份键，
+  worker 线程可用）+ `beginFrame/endFrame` 帧快照 + `writeFrameLogCsv`
+  （union 列头 CSV）+ `dumpToStdout` + `lastFrameZones()`（HUD 实时区
+  间耗时）。viewer 帧循环 7 zone（events/camera/occlusion/render/
+  cull_poll/hud/swap），新增 `--profile-log <csv>`；converter 8 zone。
+- **signals.h**（`src/core/signals.h`，header-only）：轻量 signal/slot，
+  RAII Connection（weak_ptr 状态，Signal 消亡后 disconnect 安全）、emit
+  快照 + liveness 重查（槽位中途断连不误触发，单线程设计）。接线三处：
+  modelLoaded（重算 Statistics 三角形数——修复 HUD 重载后 stale 的
+  bug——并清零可见/tile 计数）、conversionFinished（轮询块只发事件，
+  刷新+加载移入槽位）、instancePicked（属性打印移入槽位）。
+- **转换器并行化**：节点收集（310k）、chunk 归并（instances/properties
+  预填充 disjoint 区间）、Morton 编码填充全部 chunk 化并行；排序改
+  `tf::Taskflow::sort`（parallel pdqsort）。坑：vendored Taskflow 是
+  裁剪版，`taskflow.hpp` 不含 algorithm 头，需显式
+  `#include "taskflow/algorithm/sort.hpp"`，否则 LNK2019。输出与串行版
+  逐元素同序（join 后按 chunk 序归并），两次运行 cmp 字节级一致。
+- 实测：隐藏串行 merge+tile ~110ms → ~44ms；instances 桶 38.4→22.6ms；
+  validate 双门禁 PASS。详见 BENCHMARK.md 第 12 节。
+
+### 6.2 第 5 轮（2026-12-04）：glm/ImGui/遮挡剔除
 
 - **glm 引入与数学解耦**：新建 `src/viewer/viewer_common.h`（共享
   perspectiveZO/lookAtRH/flatten/buildFrustum/OrbitCamera，glm 列主序，
@@ -125,7 +148,7 @@ use the Visual Studio generator.
   imgui include + dwmapi/psapi 链接 + SimSun 字体 POST_BUILD 拷贝；gpu_core
   PUBLIC include vcpkg 根（glm 与 OSG 同树）。
 
-### 6.2 第 4 轮（2026-12-03）遗留记录
+### 6.3 第 4 轮（2026-12-03）遗留记录
 
 - FVM v3 格式（含空间 tile 表 section）、FBX->FVM 转换器（ufbx + Taskflow +
   Morton tiling）、两阶段 GPU 剔除（tile AABB 预处理 + 子块化实例 pass）、
