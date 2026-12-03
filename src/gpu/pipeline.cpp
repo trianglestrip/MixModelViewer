@@ -92,6 +92,23 @@ void makePickViewProj(const float viewProj[16], int windowWidth, int windowHeigh
     multiply4(zoom, viewProj, out);
 }
 
+// True when the world-space box is entirely inside all six frustum planes
+// (p-vertex test, same semantics as the tile shader). When it holds, the
+// tile pass would mark every tile visible, so it is skipped entirely.
+bool boxInFrustum(const float frustum[24], const float boxMin[3], const float boxMax[3])
+{
+    for (int f = 0; f < 6; ++f)
+    {
+        const float* plane = frustum + f * 4;
+        const float px = plane[0] >= 0.0f ? boxMax[0] : boxMin[0];
+        const float py = plane[1] >= 0.0f ? boxMax[1] : boxMin[1];
+        const float pz = plane[2] >= 0.0f ? boxMax[2] : boxMin[2];
+        if (plane[0] * px + plane[1] * py + plane[2] * pz + plane[3] < 0.0f)
+            return false;
+    }
+    return true;
+}
+
 } // namespace
 
 Pipeline::Pipeline(const fvm::Model& model) : _model(model) {}
@@ -109,7 +126,7 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
     }
 
     std::string source;
-    unsigned int resetShader = 0, cullShader = 0, vertShader = 0, fragShader = 0, pickShader = 0;
+    unsigned int resetShader = 0, tileCullShader = 0, cullShader = 0, vertShader = 0, fragShader = 0, pickShader = 0;
 
     if (!loadFile(resolveShaderPath("reset.comp.glsl"), &source))
     {
@@ -124,6 +141,22 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
     if (!linkComputeProgram(g, resetShader, &_resetProgram, error))
     {
         if (error && error->empty()) *error = "reset program link failed (no log)";
+        return false;
+    }
+
+    if (!loadFile(resolveShaderPath("tile_cull.comp.glsl"), &source))
+    {
+        if (error) *error = "tile cull shader not found (looked next to the executable and in ./shaders)";
+        return false;
+    }
+    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &tileCullShader, error))
+    {
+        if (error) *error = "tile cull compile: " + *error;
+        return false;
+    }
+    if (!linkComputeProgram(g, tileCullShader, &_tileCullProgram, error))
+    {
+        if (error && error->empty()) *error = "tile cull program link failed (no log)";
         return false;
     }
 
@@ -163,12 +196,46 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
     _uDisableFrustum = uniformLocation(g, _cullProgram, "uDisableFrustum");
     _uActiveTiles = uniformLocation(g, _cullProgram, "uActiveTileCount");
     _uTileActivation = uniformLocation(g, _cullProgram, "uTileActivation[0]");
+    _uFrustumTile = uniformLocation(g, _tileCullProgram, "uFrustum");
+    _uDisableFrustumTile = uniformLocation(g, _tileCullProgram, "uDisableFrustum");
+    _uHasTiles = uniformLocation(g, _cullProgram, "uHasTiles");
+    _uAllVisible = uniformLocation(g, _cullProgram, "uAllVisible");
+    _uGroupsPerTile = uniformLocation(g, _cullProgram, "uGroupsPerTile");
+    _uTileCount = uniformLocation(g, _cullProgram, "uTileCount");
+    _uTileSize = uniformLocation(g, _cullProgram, "uTileSize");
+    _uInstanceCount = uniformLocation(g, _cullProgram, "uInstanceCount");
     _uViewProjDraw = uniformLocation(g, _drawProgram, "uViewProj");
     _uViewProjPick = uniformLocation(g, _pickProgram, "uViewProj");
     _uCameraPos = uniformLocation(g, _drawProgram, "uCameraPos");
     _uSelectedId = uniformLocation(g, _drawProgram, "uSelectedId");
 
     _ringCounts.assign(std::max<size_t>(1, _buffers.geometryCount), 0);
+
+    // Union of the tile AABBs: the CPU-side "everything is visible" test.
+    if (_buffers.tileCount > 0 && _model.tileData())
+    {
+        const fvm::TileRecord* tiles = _model.tileData();
+        _sceneMin[0] = _sceneMin[1] = _sceneMin[2] = 1e30f;
+        _sceneMax[0] = _sceneMax[1] = _sceneMax[2] = -1e30f;
+        for (size_t t = 0; t < _buffers.tileCount; ++t)
+        {
+            for (int c = 0; c < 3; ++c)
+            {
+                _sceneMin[c] = std::min(_sceneMin[c], tiles[t].minAabb[c]);
+                _sceneMax[c] = std::max(_sceneMax[c], tiles[t].maxAabb[c]);
+            }
+        }
+        _sceneBoxValid = true;
+    }
+
+    if (g->glGenQueries && g->glBeginQuery && g->glEndQuery &&
+        g->glGetQueryObjectui64v && g->glGetQueryObjectuiv && g->glQueryCounter)
+    {
+        g->glGenQueries(kTimerSlots, _timerQuery);
+        g->glGenQueries(kTimerSlots, _tsA);
+        g->glGenQueries(kTimerSlots, _tsB);
+        _timerActive = true;
+    }
 
     _stats.totalInstances = _buffers.instanceCount;
     _initialized = true;
@@ -183,6 +250,22 @@ void Pipeline::release(osg::GLExtensions* g)
         if (fence) g->glDeleteSync(fence);
         fence = nullptr;
     }
+    for (unsigned int& q : _timerQuery)
+    {
+        if (q) g->glDeleteQueries(1, &q);
+        q = 0;
+    }
+    for (unsigned int& q : _tsA)
+    {
+        if (q) g->glDeleteQueries(1, &q);
+        q = 0;
+    }
+    for (unsigned int& q : _tsB)
+    {
+        if (q) g->glDeleteQueries(1, &q);
+        q = 0;
+    }
+    _timerActive = false;
     g->glDeleteProgram(_resetProgram);
     g->glDeleteProgram(_cullProgram);
     g->glDeleteProgram(_drawProgram);
@@ -196,9 +279,14 @@ void Pipeline::resetSlot(osg::GLExtensions* g, unsigned int countBuffer, unsigne
     g->glUseProgram(_resetProgram);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, countBuffer);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, commandBuffer);
-    // One thread per geometry: the count array and the command array have the
-    // same element count, so a single dispatch covers both.
-    const uint32_t groups = (static_cast<uint32_t>(_buffers.geometryCount) + 63) / 64;
+    // Always bound (at least one entry exists) so the reset shader never
+    // touches an unbound SSBO.
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, _buffers.tileVisibleSsbo);
+    // One thread per geometry or per tile, whichever array is larger: the
+    // count array and the command array have the same element count, and the
+    // tile visibility flags ride along in the same dispatch.
+    const size_t resetItems = std::max(_buffers.geometryCount, _buffers.tileCount);
+    const uint32_t groups = (static_cast<uint32_t>(std::max<size_t>(resetItems, 1)) + 63) / 64;
     if (groups > 0) g->glDispatchCompute(groups, 1, 1);
     g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
 }
@@ -207,6 +295,34 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
                     const float frustum[24], const std::vector<uint8_t>& tileActivation,
                     unsigned int countBuffer, unsigned int commandBuffer)
 {
+    // --- Phase 1: tile-level frustum test -----------------------------------
+    // Skipped when the whole scene box is inside the frustum (or frustum
+    // culling is disabled): every tile would pass, so the dispatch, the
+    // barrier and the phase-2 tileVisible loads are pure overhead.
+    bool allVisible = !_frustumCulling;
+    if (!allVisible && _sceneBoxValid &&
+        boxInFrustum(frustum, _sceneMin, _sceneMax))
+    {
+        allVisible = true;
+    }
+    if (_buffers.tileCount > 0 && !allVisible)
+    {
+        g->glUseProgram(_tileCullProgram);
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.tileSsbo);
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.tileVisibleSsbo);
+        if (_uFrustumTile >= 0) g->glUniform4fv(_uFrustumTile, 6, frustum);
+        if (_uDisableFrustumTile >= 0)
+            g->glUniform1ui(_uDisableFrustumTile, _frustumCulling ? 0u : 1u);
+
+        const uint32_t tileGroups = (static_cast<uint32_t>(_buffers.tileCount) + 63) / 64;
+        g->glDispatchCompute(tileGroups, 1, 1);
+        // Phase 2 reads tileVisible, so make the flags visible to the next
+        // compute dispatch.
+        g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    }
+
+    // --- Phase 2: per-tile instance pass ------------------------------------
+    if (_timerActive) g->glQueryCounter(_tsA[_tsSlot], GL_TIMESTAMP);
     g->glUseProgram(_cullProgram);
 
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.instanceSsbo);
@@ -214,27 +330,59 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, countBuffer);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.geomOffsetSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, commandBuffer);
+    // Always bound: the shader branches on uHasTiles, but the bindings must
+    // reference real buffers regardless of the file's tile table.
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.tileSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, _buffers.tileVisibleSsbo);
 
-    if (_uViewProjCull >= 0) g->glUniformMatrix4fv(_uViewProjCull, 1, GL_FALSE, viewProj);
     if (_uFrustum >= 0) g->glUniform4fv(_uFrustum, 6, frustum);
     if (_uDisableFrustum >= 0) g->glUniform1ui(_uDisableFrustum, _frustumCulling ? 0u : 1u);
-
+    if (_uHasTiles >= 0) g->glUniform1ui(_uHasTiles, _buffers.tileCount > 0 ? 1u : 0u);
+    if (_uAllVisible >= 0) g->glUniform1ui(_uAllVisible, allVisible ? 1u : 0u);
+    if (_uTileCount >= 0) g->glUniform1ui(_uTileCount, static_cast<uint32_t>(_buffers.tileCount));
+    if (_uTileSize >= 0) g->glUniform1ui(_uTileSize, static_cast<uint32_t>(_buffers.tileSize));
+    if (_uInstanceCount >= 0)
+        g->glUniform1ui(_uInstanceCount, static_cast<uint32_t>(_buffers.instanceCount));
     const uint32_t activeTiles = static_cast<uint32_t>(tileActivation.size());
     if (_uActiveTiles >= 0) g->glUniform1ui(_uActiveTiles, activeTiles);
+    if (_uGroupsPerTile >= 0)
+    {
+        const uint32_t groupsPerTile = static_cast<uint32_t>(
+            (_buffers.tileSize + 127) / 128);
+        g->glUniform1ui(_uGroupsPerTile, std::max<uint32_t>(groupsPerTile, 1u));
+    }
     if (_uTileActivation >= 0 && !tileActivation.empty())
     {
         // The staging array lives on the pipeline so the frame loop does not
         // hit the allocator 100 times per second.
-        _tileUniform.assign(256, 0);
+        _tileUniform.assign(1024, 0);
         std::copy(tileActivation.begin(),
-                  tileActivation.begin() + std::min<size_t>(256, tileActivation.size()),
+                  tileActivation.begin() + std::min<size_t>(1024, tileActivation.size()),
                   _tileUniform.begin());
-        g->glUniform1uiv(_uTileActivation, 256, _tileUniform.data());
+        g->glUniform1uiv(_uTileActivation, 1024, _tileUniform.data());
     }
 
-    const uint32_t groups = (static_cast<uint32_t>(_buffers.instanceCount) + 127) / 128;
-    g->glDispatchCompute(groups, 1, 1);
+    if (_buffers.tileCount > 0)
+    {
+        // Sub-chunked tile pass: tileCount * groupsPerTile workgroups, each
+        // covering 128 instances of one tile. Workgroups of invisible tiles
+        // exit before touching an instance.
+        const uint32_t groupsPerTile = static_cast<uint32_t>(
+            std::max<size_t>((_buffers.tileSize + 127) / 128, 1));
+        g->glDispatchCompute(static_cast<uint32_t>(_buffers.tileCount) * groupsPerTile, 1, 1);
+    }
+    else
+    {
+        // Legacy files without a tile table: thread-per-instance as before.
+        const uint32_t groups = (static_cast<uint32_t>(_buffers.instanceCount) + 127) / 128;
+        g->glDispatchCompute(groups, 1, 1);
+    }
     g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
+    if (_timerActive)
+    {
+        g->glQueryCounter(_tsB[_tsSlot], GL_TIMESTAMP);
+        _tsSlot = (_tsSlot + 1) % kTimerSlots;
+    }
 }
 
 void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
@@ -247,10 +395,18 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     const int slot = _ringSlot;
 
     const auto t0 = std::chrono::high_resolution_clock::now();
+    // Time the whole cull region on the GPU: the CPU submit cost below is
+    // microseconds, the dispatch execution is what actually costs frame time.
+    if (_timerActive) g->glBeginQuery(GL_TIME_ELAPSED, _timerQuery[_timerSlot]);
     resetSlot(g, _buffers.countSsbo[slot], _buffers.commandSsbo[slot]);
     const auto t1 = std::chrono::high_resolution_clock::now();
     cull(g, viewProj, frustum, tileActivation, _buffers.countSsbo[slot], _buffers.commandSsbo[slot]);
     const auto t2 = std::chrono::high_resolution_clock::now();
+    if (_timerActive)
+    {
+        g->glEndQuery(GL_TIME_ELAPSED);
+        _timerSlot = (_timerSlot + 1) % kTimerSlots;
+    }
 
     // The fence covers the cull dispatch only. Once it has signalled, the
     // counts of this slot are final and can be read back without stalling.
@@ -383,6 +539,51 @@ bool Pipeline::pollVisibleCount(osg::GLExtensions* g, uint64_t* out)
 
         g->glDeleteSync(fence);
         _ringFence[slot] = nullptr;
+        return true;
+    }
+    return false;
+}
+
+bool Pipeline::pollGpuCullMs(osg::GLExtensions* g)
+{
+    if (!_timerActive) return false;
+
+    // Walk the ring and take the first result the GPU has already finished.
+    // Results arrive in submission order, but probing all slots is cheap and
+    // tolerant of a query that is still open.
+    for (int i = 0; i < kTimerSlots; ++i)
+    {
+        GLuint available = GL_FALSE;
+        g->glGetQueryObjectuiv(_timerQuery[i], GL_QUERY_RESULT_AVAILABLE, &available);
+        if (!available) continue;
+
+        GLuint64 ns = 0;
+        g->glGetQueryObjectui64v(_timerQuery[i], GL_QUERY_RESULT, &ns);
+        _stats.gpuCullMsSum += static_cast<double>(ns) / 1.0e6;
+        ++_stats.gpuCullSamples;
+        return true;
+    }
+    return false;
+}
+
+bool Pipeline::pollInstanceCullMs(osg::GLExtensions* g)
+{
+    if (!_timerActive) return false;
+    for (int i = 0; i < kTimerSlots; ++i)
+    {
+        GLuint availA = GL_FALSE, availB = GL_FALSE;
+        g->glGetQueryObjectuiv(_tsA[i], GL_QUERY_RESULT_AVAILABLE, &availA);
+        g->glGetQueryObjectuiv(_tsB[i], GL_QUERY_RESULT_AVAILABLE, &availB);
+        if (!availA || !availB) continue;
+
+        GLuint64 nsA = 0, nsB = 0;
+        g->glGetQueryObjectui64v(_tsA[i], GL_QUERY_RESULT, &nsA);
+        g->glGetQueryObjectui64v(_tsB[i], GL_QUERY_RESULT, &nsB);
+        if (nsB >= nsA)
+        {
+            _stats.gpuInstanceCullMsSum += static_cast<double>(nsB - nsA) / 1.0e6;
+            ++_stats.gpuInstanceCullSamples;
+        }
         return true;
     }
     return false;

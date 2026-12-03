@@ -67,6 +67,10 @@ target_include_directories(fbx2fvm PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/converter")
 target_link_libraries(fbx2fvm PRIVATE fvm_core)
+# Taskflow instantiates std::aligned_storage with extended alignment under
+# MSVC, which trips a hard static_assert unless the conforming mode is opted
+# into explicitly.
+target_compile_definitions(fbx2fvm PRIVATE _ENABLE_EXTENDED_ALIGNED_STORAGE)
 
 # -----------------------------------------------------------------------------
 # gpu_core: GPU-driven pipeline (cull / indirect draw / picking / progressive).

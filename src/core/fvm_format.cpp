@@ -307,6 +307,7 @@ bool writeModel(const std::string& path, const ModelBuild& build, std::string* e
         {kSectionPropertyRanges, sizeof(uint32_t) * 2, rangeTable.size() / 2, rangeTable.size() * sizeof(uint32_t)},
         {kSectionPropertyValues, sizeof(uint32_t) * 4, valueTable.size() / 4, valueTable.size() * sizeof(uint32_t)},
         {kSectionStrings, 1, strings.size(), strings.size()},
+        {kSectionTileTable, sizeof(TileRecord), build.tiles.size(), build.tiles.size() * sizeof(TileRecord)},
     };
     constexpr size_t kSectionCount = sizeof(plans) / sizeof(plans[0]);
 
@@ -367,6 +368,7 @@ bool writeModel(const std::string& path, const ModelBuild& build, std::string* e
     writeBlob(rangeTable.data(), rangeTable.size() * sizeof(uint32_t));
     writeBlob(valueTable.data(), valueTable.size() * sizeof(uint32_t));
     writeBlob(strings.data(), strings.size());
+    writeBlob(build.tiles.data(), build.tiles.size() * sizeof(TileRecord));
 
     file.flush();
     if (!file)
@@ -430,6 +432,7 @@ bool Model::open(const std::string& path, std::string* error)
     const SectionEntry* propertyRanges = nullptr;
     const SectionEntry* propertyValues = nullptr;
     const SectionEntry* strings = nullptr;
+    const SectionEntry* tileTable = nullptr;
 
     for (uint32_t i = 0; i < _header.sectionCount; ++i)
     {
@@ -451,6 +454,7 @@ bool Model::open(const std::string& path, std::string* error)
         case kSectionPropertyRanges: propertyRanges = &entry; break;
         case kSectionPropertyValues: propertyValues = &entry; break;
         case kSectionStrings: strings = &entry; break;
+        case kSectionTileTable: tileTable = &entry; break;
         default: break;
         }
     }
@@ -467,6 +471,20 @@ bool Model::open(const std::string& path, std::string* error)
     _positionBytes = positions->size;
     _normalBytes = normals->size;
     _indexBytes = indices->size;
+
+    if (tileTable)
+    {
+        // The tile table is optional (older v3 files have none) but must be a
+        // whole number of 48-byte records.
+        if (tileTable->size % sizeof(TileRecord) != 0)
+        {
+            if (error) *error = "tile table size is not a multiple of the tile record";
+            close();
+            return false;
+        }
+        _tiles = reinterpret_cast<const TileRecord*>(base + tileTable->offset);
+        _tileCount = tileTable->size / sizeof(TileRecord);
+    }
 
     _properties._strings = strings ? reinterpret_cast<const char*>(base + strings->offset) : nullptr;
     _properties._stringSize = strings ? strings->size : 0;
@@ -489,6 +507,8 @@ bool Model::open(const std::string& path, std::string* error)
 void Model::close()
 {
     _instances = nullptr;
+    _tiles = nullptr;
+    _tileCount = 0;
     _geometryTable = nullptr;
     _positions = nullptr;
     _normals = nullptr;

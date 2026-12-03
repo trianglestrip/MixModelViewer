@@ -10,6 +10,7 @@
 // after the graph joins.
 //
 // Usage: fbx2fvm <input.fbx> <output.fvm> [--instances <count>] [--threads <n>]
+//                   [--ufbx-threads <n>] [--tile-size <n>]
 
 #include "fvm_format.h"
 #include "taskflow/taskflow.hpp"
@@ -24,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -183,7 +185,8 @@ int main(int argc, char** argv)
     if (argc < 3)
     {
         std::fprintf(stderr, "Usage: fbx2fvm <input.fbx> <output.fvm> "
-                             "[--instances <count>] [--threads <n>] [--ufbx-threads <n>]\n");
+                             "[--instances <count>] [--threads <n>] [--ufbx-threads <n>] "
+                             "[--tile-size <n>]\n");
         return 1;
     }
     const std::string input = argv[1];
@@ -191,6 +194,7 @@ int main(int argc, char** argv)
     size_t requestedInstances = 0;
     unsigned threadCount = 0;
     int ufbxThreads = -1; // -1 = follow threadCount, 0 = disable the ufbx pool
+    size_t tileSize = 1024; // 0 = legacy index-order tiles, no tile table
     for (int i = 3; i < argc; ++i)
     {
         if (std::string(argv[i]) == "--instances" && i + 1 < argc)
@@ -199,6 +203,8 @@ int main(int argc, char** argv)
             threadCount = static_cast<unsigned>(std::atoi(argv[i + 1]));
         else if (std::string(argv[i]) == "--ufbx-threads" && i + 1 < argc)
             ufbxThreads = std::atoi(argv[i + 1]);
+        else if (std::string(argv[i]) == "--tile-size" && i + 1 < argc)
+            tileSize = std::strtoull(argv[i + 1], nullptr, 10);
     }
     if (threadCount == 0)
     {
@@ -446,6 +452,154 @@ int main(int argc, char** argv)
     model.header.geometryCount = static_cast<uint32_t>(model.geometries.size());
     model.header.instanceCount = static_cast<uint32_t>(model.instances.size());
     model.header.propertyCount = static_cast<uint32_t>(model.properties.size());
+
+    // --- Stage 5: spatial Morton tiling --------------------------------------
+    //
+    // Index-order tiles (i / tileSize) are useless for culling: neighbouring
+    // instance ids can sit on opposite ends of the scene. Sort the instances
+    // by the Morton code of their normalized position, chunk the sorted order
+    // into fixed-size tiles, and record a conservative world AABB per tile.
+    // The AABB is grown by the world-space half-diagonal of every member
+    // (rotation-invariant, so the quaternion does not matter), which makes a
+    // failed frustum plane test a guarantee that the tile is empty.
+    //
+    // --tile-size 0 keeps the pre-tile behaviour (index buckets, no tile
+    // table) so the two culling strategies can be A/B benchmarked from the
+    // same binary: the viewer falls back to thread-per-instance culling when
+    // the file has no tile section.
+    if (tileSize > 0)
+    {
+        const size_t n = model.instances.size();
+        const size_t kTileSize = tileSize;
+        // The viewer's activation uniform holds up to 1024 tile entries; keep
+        // the tile table within that budget.
+        const size_t tileCount = n ? (n + kTileSize - 1) / kTileSize : 0;
+        if (tileCount > 1024)
+            std::printf("[fbx2fvm] warning: %zu tiles exceed the 1024-entry activation uniform\n",
+                        tileCount);
+
+        // World-space half-diagonal per geometry (instances are unit-scaled
+        // in this pipeline; the record's scale field is applied if nonzero).
+        std::vector<float> geomHalfDiag(model.geometries.size(), 0.0f);
+        for (size_t g = 0; g < model.geometries.size(); ++g)
+        {
+            const fvm::GeometryBuild& geom = model.geometries[g];
+            const float ex = geom.extent[0], ey = geom.extent[1], ez = geom.extent[2];
+            geomHalfDiag[g] = 0.5f * std::sqrt(ex * ex + ey * ey + ez * ez);
+        }
+
+        auto morton3 = [](uint32_t x, uint32_t y, uint32_t z) -> uint64_t {
+            // Interleave the low 21 bits of each axis: 21 bits give a 2M
+            // resolution per axis, far beyond any single-scene need. The
+            // bit-by-bit loop is slow in theory but 310k instances cost a few
+            // milliseconds, and it cannot suffer magic-constant bugs.
+            uint64_t code = 0;
+            for (int b = 0; b < 21; ++b)
+            {
+                const uint64_t bit = uint64_t(1) << b;
+                code |= ((uint64_t(x) & bit) << (2 * b + 0))
+                      | ((uint64_t(y) & bit) << (2 * b + 1))
+                      | ((uint64_t(z) & bit) << (2 * b + 2));
+            }
+            return code;
+        };
+
+        float sceneMin[3], sceneExtent[3];
+        for (int c = 0; c < 3; ++c)
+        {
+            sceneMin[c] = model.header.min[c];
+            sceneExtent[c] = model.header.max[c] - model.header.min[c];
+        }
+
+        std::vector<uint64_t> codes(n);
+        std::vector<uint32_t> order(n);
+        for (size_t i = 0; i < n; ++i)
+        {
+            const fvm::Instance& inst = model.instances[i];
+            uint32_t cell[3];
+            for (int c = 0; c < 3; ++c)
+            {
+                const float t = sceneExtent[c] > 0.0f
+                    ? (inst.t[c] - sceneMin[c]) / sceneExtent[c] : 0.0f;
+                cell[c] = static_cast<uint32_t>(std::min(2097151.0f,
+                    std::max(0.0f, t)) * 2097151.0f);
+            }
+            codes[i] = morton3(cell[0], cell[1], cell[2]);
+            order[i] = static_cast<uint32_t>(i);
+        }
+        std::sort(order.begin(), order.end(),
+                  [&codes](uint32_t a, uint32_t b) { return codes[a] < codes[b]; });
+
+        std::vector<fvm::TileRecord> tiles(tileCount);
+        for (fvm::TileRecord& tile : tiles)
+        {
+            tile.minAabb[0] = tile.minAabb[1] = tile.minAabb[2] = 1e30f;
+            tile.maxAabb[0] = tile.maxAabb[1] = tile.maxAabb[2] = -1e30f;
+        }
+
+        std::vector<fvm::Instance> sorted(n);
+        for (size_t k = 0; k < n; ++k)
+        {
+            const uint32_t src = order[k];
+            fvm::Instance inst = model.instances[src];
+            const uint32_t tile = static_cast<uint32_t>(k / kTileSize);
+            inst.tileId = tile;
+
+            // Grow the tile AABB by the member's world-space bounding sphere.
+            const float radius = inst.scale
+                * (inst.geometryId < geomHalfDiag.size() ? geomHalfDiag[inst.geometryId] : 0.0f);
+            fvm::TileRecord& rec = tiles[tile];
+            for (int c = 0; c < 3; ++c)
+            {
+                rec.minAabb[c] = std::min(rec.minAabb[c], inst.t[c] - radius);
+                rec.maxAabb[c] = std::max(rec.maxAabb[c], inst.t[c] + radius);
+            }
+            rec.instanceCount = static_cast<uint32_t>(k % kTileSize) + 1;
+
+            sorted[k] = inst;
+        }
+        for (size_t t = 0; t < tileCount; ++t)
+            tiles[t].instanceOffset = static_cast<uint32_t>(t * kTileSize);
+
+        // Within each tile, group instances of the same geometry together.
+        // The sub-chunked instance pass then issues its atomics to one
+        // counter per workgroup instead of scattering short atomic runs over
+        // every geometry's counters, which measured ~4x slower per instance
+        // on Iris Xe (64 counters x depth ~6 vs one counter the hardware
+        // merges). Tile membership is unchanged, so the tile AABBs and the
+        // arithmetic addressing of the instance pass stay valid.
+        for (size_t t = 0; t < tileCount; ++t)
+        {
+            const size_t begin = t * kTileSize;
+            const size_t end = std::min(begin + kTileSize, n);
+            std::stable_sort(sorted.begin() + begin, sorted.begin() + end,
+                             [](const fvm::Instance& a, const fvm::Instance& b) {
+                                 return a.geometryId < b.geometryId;
+                             });
+        }
+
+        model.instances = std::move(sorted);
+        model.tiles = std::move(tiles);
+
+        // The instances moved to new indices; keep the per-instance "tile"
+        // property consistent with the new spatial tile id.
+        for (fvm::Instance& inst : model.instances)
+        {
+            if (inst.propertyId >= model.properties.size()) continue;
+            for (auto& [key, value] : model.properties[inst.propertyId].values)
+            {
+                if (key == "tile") value = std::to_string(inst.tileId);
+            }
+        }
+
+        std::printf("[fbx2fvm] tiles=%zu (size=%zu, morton order)\n", tileCount, kTileSize);
+    }
+    else
+    {
+        // Legacy index buckets, matching the pre-tile behaviour exactly.
+        for (size_t i = 0; i < model.instances.size(); ++i)
+            model.instances[i].tileId = static_cast<uint32_t>(i / 4096);
+    }
 
     std::string errorText;
     if (!fvm::writeModel(output, model, &errorText))

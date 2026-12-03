@@ -6,6 +6,7 @@
 // Usage:
 //   fvm_viewer <model.fvm> [--benchmark <seconds>] [--all-tiles] [--no-frustum]
 //             [--pick-test] [--pick-xy <x> <y>] [--validate]
+//             [--orbit-distance-scale <f>]
 //
 // Controls:
 //   LMB drag   orbit        wheel      zoom
@@ -129,6 +130,31 @@ void printProperties(const gpu::PropertyQuery& properties, uint32_t id)
     }
 }
 
+// CPU mirror of the GPU tile pass, for reporting only: the plane-vs-AABB
+// test is deterministic, so the returned count equals the number of tiles the
+// tile-cull dispatch marks visible for the same frustum.
+uint32_t countVisibleTiles(const fvm::Model& model, const float frustum[24])
+{
+    const fvm::TileRecord* tiles = model.tileData();
+    if (!tiles) return 0;
+    uint32_t visible = 0;
+    for (size_t t = 0; t < model.tileCount(); ++t)
+    {
+        bool inside = true;
+        for (int f = 0; f < 6 && inside; ++f)
+        {
+            const float* plane = frustum + f * 4;
+            const float px = plane[0] >= 0.0f ? tiles[t].maxAabb[0] : tiles[t].minAabb[0];
+            const float py = plane[1] >= 0.0f ? tiles[t].maxAabb[1] : tiles[t].minAabb[1];
+            const float pz = plane[2] >= 0.0f ? tiles[t].maxAabb[2] : tiles[t].minAabb[2];
+            if (plane[0] * px + plane[1] * py + plane[2] * pz + plane[3] < 0.0f)
+                inside = false;
+        }
+        if (inside) ++visible;
+    }
+    return visible;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -137,7 +163,8 @@ int main(int argc, char** argv)
     {
         std::fprintf(stderr,
             "Usage: fvm_viewer <model.fvm> [--benchmark <seconds>] "
-            "[--all-tiles] [--no-frustum] [--pick-test] [--validate]\n");
+            "[--all-tiles] [--no-frustum] [--pick-test] [--validate] "
+            "[--orbit-distance-scale <f>]\n");
         return 1;
     }
 
@@ -148,6 +175,7 @@ int main(int argc, char** argv)
     bool noFrustum = false;
     bool pickTest = false;
     bool validate = false;
+    float orbitDistanceScale = 1.0f;
     int pickX = width / 2, pickY = height / 2;
     for (int i = 2; i < argc; ++i)
     {
@@ -157,6 +185,8 @@ int main(int argc, char** argv)
         else if (arg == "--no-frustum") noFrustum = true;
         else if (arg == "--pick-test") pickTest = true;
         else if (arg == "--validate") validate = true;
+        else if (arg == "--orbit-distance-scale" && i + 1 < argc)
+            orbitDistanceScale = static_cast<float>(std::atof(argv[++i]));
         else if (arg == "--pick-xy" && i + 2 < argc)
         {
             pickX = std::atoi(argv[++i]);
@@ -250,7 +280,10 @@ int main(int argc, char** argv)
 
     float orbitYaw = 0.0f;
     float orbitPitch = 0.35f;
-    float orbitDistance = std::max(radius * 2.5f, 1.0f);
+    // The scale flag zooms the camera in for tile-culling benchmarks: a
+    // fraction of the default framing distance leaves most tiles outside the
+    // frustum, which is the workload the hierarchical cull is built for.
+    float orbitDistance = std::max(radius * 2.5f * orbitDistanceScale, 1.0f);
     Vec3 focus = center;
     uint32_t selectedId = 0xffffffffu;
     bool dragging = false;
@@ -391,6 +424,8 @@ int main(int argc, char** argv)
         ::glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         pipeline.render(g, viewProj, frustum, &eye.x, activation, selectedId);
+        pipeline.pollGpuCullMs(g);
+        pipeline.pollInstanceCullMs(g);
         gc->swapBuffers();
 
         const double frameMs = std::chrono::duration<double, std::milli>(
@@ -438,13 +473,21 @@ int main(int argc, char** argv)
                     intervals[static_cast<size_t>(intervals.size() * 0.95)],
                     intervals[static_cast<size_t>(intervals.size() * 0.99)],
                     std::sqrt(var / intervals.size()));
-        std::printf("[fvm_viewer] cull=%.3f ms draw=%.3f ms drawCalls=%u\n",
+        std::printf("[fvm_viewer] cull=%.3f ms draw=%.3f ms drawCalls=%u gpu-cull=%.3f ms "
+                    "gpu-cull-p2=%.3f ms (n=%u/%u)\n",
                     pipeline.stats().cullMs, pipeline.stats().drawMs,
-                    pipeline.stats().drawCalls);
+                    pipeline.stats().drawCalls,
+                    pipeline.stats().avgGpuCullMs(),
+                    pipeline.stats().avgGpuInstanceCullMs(),
+                    pipeline.stats().gpuCullSamples,
+                    pipeline.stats().gpuInstanceCullSamples);
         std::printf("[fvm_viewer] active instances=%zu/%zu tiles=%zu visible(last)=%u\n",
                     scheduler.activeInstanceCount(), model.instanceCount(),
                     scheduler.update(0).size(),
                     static_cast<uint32_t>(pipeline.readVisibleCount(g)));
+        if (model.tileCount() > 0)
+            std::printf("[fvm_viewer] tiles visible (last frustum)=%u/%zu\n",
+                        countVisibleTiles(model, frustum), model.tileCount());
     }
 
     if (pickTest)

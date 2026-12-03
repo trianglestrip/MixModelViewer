@@ -35,6 +35,7 @@ enum SectionKind : uint32_t
     kSectionPropertyRanges = 7,
     kSectionPropertyValues = 8,
     kSectionStrings = 9,
+    kSectionTileTable = 10,
 };
 
 struct Header
@@ -65,6 +66,25 @@ struct alignas(16) Instance
     uint32_t tileId = 0;
 };
 static_assert(sizeof(Instance) == 48, "instance record must stay 48 bytes");
+
+// Per-tile spatial record: 48 bytes on disk and on the GPU, no padding (all
+// members are 4-byte multiples, so std430 keeps the array stride at 48).
+//
+// The AABB is expanded by the world-space half-diagonal of every instance
+// inside the tile at conversion time, so a tile that fails a frustum plane
+// test cannot contain any visible geometry. Tiles hold a contiguous range of
+// the instance array: the converter sorts instances into Morton order before
+// chunking them, which is what makes whole-tile culling pay off.
+struct TileRecord
+{
+    float minAabb[4] = {0, 0, 0, 0}; // w unused, keeps the vec4 GPU layout
+    float maxAabb[4] = {0, 0, 0, 0};
+    uint32_t instanceOffset = 0;
+    uint32_t instanceCount = 0;
+    uint32_t pad0 = 0;
+    uint32_t pad1 = 0;
+};
+static_assert(sizeof(TileRecord) == 48, "tile record must stay 48 bytes");
 
 // Read-only view of one geometry, pointing straight into the mapped file.
 struct GeometryView
@@ -121,6 +141,10 @@ public:
     GeometryView geometry(size_t index) const;
     const Instance* instanceData() const { return _instances; }
     const PropertyStore& properties() const { return _properties; }
+    // Spatial tile table (empty for files written before the tile section
+    // existed; the viewer then falls back to thread-per-instance culling).
+    size_t tileCount() const { return _tileCount; }
+    const TileRecord* tileData() const { return _tiles; }
     size_t fileSize() const { return _file.size(); }
 
     // Zero-copy views of the bulk arrays. The pointers point straight into
@@ -137,6 +161,8 @@ private:
     MappedFile _file;
     Header _header;
     const Instance* _instances = nullptr;
+    const TileRecord* _tiles = nullptr;
+    size_t _tileCount = 0;
     // Geometry table entries are an implementation detail of the format; the
     // reader casts this back to the on-disk record type.
     const uint8_t* _geometryTable = nullptr;
@@ -176,6 +202,7 @@ struct ModelBuild
     std::vector<GeometryBuild> geometries;
     std::vector<Instance> instances;
     std::vector<PropertyBuild> properties;
+    std::vector<TileRecord> tiles;
 };
 
 // Streams the model to disk section by section (never builds a full copy of

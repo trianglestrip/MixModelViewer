@@ -20,7 +20,26 @@ struct FrameStats
     float cullMs = 0.0f;
     float drawMs = 0.0f;
     float resetMs = 0.0f;
+    // GPU-side duration of the reset + cull dispatches, measured with a
+    // GL_TIME_ELAPSED query ring (see pollGpuCullMs). The CPU-side cullMs is
+    // only the submission cost; the GPU time is what the two-phase tile cull
+    // actually saves.
+    double gpuCullMsSum = 0.0;
+    uint32_t gpuCullSamples = 0;
+    // Inner measurement of the phase-2 (instance) dispatch only, used to
+    // attribute the cull cost between the tile pass and the instance pass.
+    double gpuInstanceCullMsSum = 0.0;
+    uint32_t gpuInstanceCullSamples = 0;
     bool readbackValid = false;
+
+    double avgGpuCullMs() const
+    {
+        return gpuCullSamples ? gpuCullMsSum / gpuCullSamples : 0.0;
+    }
+    double avgGpuInstanceCullMs() const
+    {
+        return gpuInstanceCullSamples ? gpuInstanceCullMsSum / gpuInstanceCullSamples : 0.0;
+    }
 };
 
 // R32UI + depth render target for instance-id picking.
@@ -94,6 +113,15 @@ public:
     // their fence has signalled, so the HUD never stalls the render loop.
     bool pollVisibleCount(osg::GLExtensions* g, uint64_t* out);
 
+    // Collects finished GL_TIME_ELAPSED results for the cull region into the
+    // frame stats. Probes the query ring for results the GPU has already
+    // produced, so the call never blocks; call it once per frame and read
+    // avgGpuCullMs() at benchmark end.
+    bool pollGpuCullMs(osg::GLExtensions* g);
+
+    // Same for the inner phase-2 (instance pass) measurement.
+    bool pollInstanceCullMs(osg::GLExtensions* g);
+
     // Consistency check of the cull outputs of the most recent frame.
     //
     // The cull shader writes the visible count of a geometry and the matching
@@ -112,6 +140,10 @@ private:
     // Resets the cull outputs of one ring slot on the GPU.
     void resetSlot(osg::GLExtensions* g, unsigned int countBuffer, unsigned int commandBuffer);
 
+    // Two-phase cull: phase 1 tests the tile AABBs against the frustum and
+    // writes tileVisible; phase 2 runs one workgroup per tile and skips the
+    // tiles phase 1 rejected. Files without a tile table fall back to the
+    // thread-per-instance dispatch inside the same shader.
     void cull(osg::GLExtensions* g, const float viewProj[16],
               const float frustum[24], const std::vector<uint8_t>& tileActivation,
               unsigned int countBuffer, unsigned int commandBuffer);
@@ -119,12 +151,27 @@ private:
     const fvm::Model& _model;
     UploadedBuffers _buffers;
     unsigned int _resetProgram = 0;
+    unsigned int _tileCullProgram = 0;
     unsigned int _cullProgram = 0;
     unsigned int _drawProgram = 0;
     unsigned int _pickProgram = 0;
     int _uViewProjCull = -1;
     int _uFrustum = -1;
     int _uDisableFrustum = -1;
+    int _uFrustumTile = -1;
+    int _uDisableFrustumTile = -1;
+    int _uHasTiles = -1;
+    int _uAllVisible = -1;
+    int _uGroupsPerTile = -1;
+    int _uTileCount = -1;
+    int _uTileSize = -1;
+    int _uInstanceCount = -1;
+    // Union of the tile AABBs (world space). When this box is entirely
+    // inside the frustum, every tile would pass the tile pass, so it is
+    // skipped and phase 2 runs ungated (uAllVisible).
+    float _sceneMin[3] = {0, 0, 0};
+    float _sceneMax[3] = {0, 0, 0};
+    bool _sceneBoxValid = false;
     int _uActiveTiles = -1;
     int _uTileActivation = -1;
     int _uViewProjDraw = -1;
@@ -145,6 +192,20 @@ private:
     std::vector<uint32_t> _ringCounts;
     // Staging buffer for the 256-entry tile activation uniform.
     std::vector<uint32_t> _tileUniform;
+
+    // GPU timing of the cull region. A small ring of GL_TIME_ELAPSED query
+    // objects; a result is only read once the GPU has passed it, so the
+    // collection never stalls the frame loop.
+    static constexpr int kTimerSlots = 8;
+    unsigned int _timerQuery[kTimerSlots] = {};
+    // Timestamp pair around the phase-2 dispatch. GL_TIME_ELAPSED queries
+    // cannot nest, so the inner measurement uses GL_TIMESTAMP markers, which
+    // can interleave freely with the outer elapsed query.
+    unsigned int _tsA[kTimerSlots] = {};
+    unsigned int _tsB[kTimerSlots] = {};
+    int _timerSlot = 0;
+    int _tsSlot = 0;
+    bool _timerActive = false;
 };
 
 // CPU-side property lookup, keyed by instance index.

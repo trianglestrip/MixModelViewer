@@ -10,7 +10,8 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
     if (vao) g->glDeleteVertexArrays(1, &vao);
     const unsigned int buffers[] = {positionVbo, normalVbo, ebo, instanceSsbo, compactSsbo,
                                     pickCountSsbo, pickCommandSsbo,
-                                    geometrySsbo, geomOffsetSsbo};
+                                    geometrySsbo, geomOffsetSsbo,
+                                    tileSsbo, tileVisibleSsbo};
     for (unsigned int b : buffers)
     {
         if (b) g->glDeleteBuffers(1, &b);
@@ -27,6 +28,8 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
     }
     vao = positionVbo = normalVbo = ebo = instanceSsbo = compactSsbo = 0;
     pickCountSsbo = pickCommandSsbo = geometrySsbo = geomOffsetSsbo = 0;
+    tileSsbo = tileVisibleSsbo = 0;
+    tileCount = 0;
     initialCommands.clear();
 }
 
@@ -163,6 +166,28 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     out->geomOffsetSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
                                      geomOffsets.size() * sizeof(uint32_t),
                                      geomOffsets.empty() ? nullptr : geomOffsets.data(), GL_STATIC_DRAW);
+
+    // Spatial tile table + per-frame visibility flags. The tile record has
+    // the byte layout of the shader's TileRecord, so the mapped bytes go
+    // straight to the GPU.
+    //
+    // Both buffers always exist with at least one entry: accessing an SSBO
+    // binding that has no buffer bound is undefined behaviour, and the cull
+    // shader branches on a uniform rather than on tiles.length() precisely
+    // so that files without a tile table never read an unbound block.
+    out->tileCount = model.tileCount();
+    if (out->tileCount > 0)
+        out->tileSize = model.tileData()[0].instanceCount;
+    {
+        const size_t tileEntries = std::max<size_t>(1, out->tileCount);
+        out->tileSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                   tileEntries * sizeof(fvm::TileRecord),
+                                   out->tileCount > 0 ? model.tileData() : nullptr,
+                                   GL_STATIC_DRAW);
+        out->tileVisibleSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                          tileEntries * sizeof(uint32_t),
+                                          nullptr, GL_DYNAMIC_DRAW);
+    }
 
     if (error) error->clear();
     return true;

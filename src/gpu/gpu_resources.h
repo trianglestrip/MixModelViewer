@@ -79,6 +79,18 @@ struct UploadedBuffers
     unsigned int geomOffsetSsbo = 0;
     size_t geometryCount = 0;
     size_t instanceCount = 0;
+
+    // Spatial tile table (static, straight from the mapped file) and the
+    // per-frame tile visibility flags the tile-cull pass writes. Both are
+    // absent for files written before the tile section existed; the cull
+    // shader then falls back to thread-per-instance behaviour.
+    unsigned int tileSsbo = 0;
+    unsigned int tileVisibleSsbo = 0;
+    size_t tileCount = 0;
+    // Instances per tile (from the first tile record; the last tile may be
+    // smaller). Drives the sub-chunked dispatch of the instance pass.
+    size_t tileSize = 0;
+
     // Per-geometry instance capacity. The cull shader may never report more
     // visible instances for a geometry than it has slots in the compact list,
     // so this is the reference for the count validation pass.

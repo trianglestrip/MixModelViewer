@@ -228,15 +228,123 @@ started from any working directory.
 
 | # | Area | Current | Proposed | Expected gain |
 |---|---|---|---|---|
-| 1 | Culling granularity | one thread per instance, all 310k dispatched every frame | tile-level hierarchical cull: reject whole tiles by AABB before the per-instance pass | 2-4x fewer compute threads when zoomed in |
-| 2 | Frustum test | 6 plane dot products per instance | accept the tile AABB from an SSBO and reject whole tiles first | large gain for sparse views |
+| 1 | Culling granularity | ~~one thread per instance~~ **done - see section 9** | spatial tiles + per-tile AABB, two-phase cull | landed; net effect on Iris Xe within noise, see 9.6 |
+| 2 | Frustum test | 6 plane dot products per instance | tile AABB pre-pass (phase 1) | landed, same section |
 | 3 | Material | no material support | bindless material table indexed by `gl_BaseInstance` | required for real assets |
 | 4 | Instance data | 48 B per instance | drop `propertyId`/`tileId` to 16-bit, pack visibility into a bitfield | 48 B -> 32 B, 10 MB saved at 310k |
-| 5 | Draw submit | 0.317 ms CPU for one indirect call | profile the driver path; try `glMultiDrawElementsIndirect` with `GL_UNSIGNED_INT` base instance off | up to 0.3 ms of CPU |
+| 5 | Draw submit | 0.317 ms CPU for one indirect call | profile the driver path | up to 0.3 ms of CPU |
 | 6 | Vertex data | 8 B/vertex (i16 pos + oct i8 normal) | add a per-geometry LOD / meshlet path for dense meshes | needed for real CAD assets |
-| 7 | Target GPU | measurements on Intel iGPU only | re-run this whole table on RTX 2060 / Quadro RTX 6000 | required before quoting target numbers |
+| 7 | Target GPU | measurements on Intel iGPU only | re-run this whole table on RTX 2060 / Quadro RTX 6000 | **now critical for item 1/2: the tile cull verdict on iGPU is noise-dominated** |
 
-Items 1 and 2 are the only ones that change the asymptotic behaviour; the rest
-are constant-factor work. On the target GPUs the compute pass for 310k
-instances is ~0.6 us per 1000 instances on a 2060, so the current dispatch
-should already be far off the critical path - the remaining cost is raster.
+## 9. Spatial tile culling (round 3, 2026-12-03)
+
+### 9.1 What was built
+
+Converter (`fbx2fvm`):
+
+- Instances are sorted by the Morton code of their normalized world position
+  and chunked into fixed-size tiles (`--tile-size`, default 1024; `0` keeps
+  the legacy index buckets for A/B runs).
+- Each tile records a world AABB grown by the world-space half-diagonal of
+  every member (rotation-invariant), plus its contiguous instance range:
+  new FVM section `kSectionTileTable` (kind 10, 48 B per tile, std430-safe).
+- Within a tile, instances are stable-sorted by `geometryId` so a cull
+  workgroup hits one geometry counter instead of scattering atomics.
+- The `tile` property value follows the new spatial tile id.
+
+Renderer (`fvm_viewer`):
+
+- Phase 1 (tile pass): one thread per tile, p-vertex plane-vs-AABB test,
+  writes `tileVisible[]`. Skipped entirely when the CPU proves the union of
+  the tile AABBs is inside the frustum (`uAllVisible`), or frustum culling
+  is off.
+- Phase 2 (instance pass): tileCount x groupsPerTile workgroups, 128
+  instances per workgroup, instance addresses derived arithmetically
+  (`tile * uTileSize + ...`) - no tile-record loads. Workgroups of invisible
+  tiles exit before touching an instance. Legacy files (no tile section)
+  take the original thread-per-instance path in the same shader.
+- Reset shader additionally zeroes `tileVisible` inside the command stream.
+- Instrumentation: GL_TIME_ELAPSED around the whole cull region plus a
+  GL_TIMESTAMP pair around phase 2 only (TIME_ELAPSED cannot nest - the
+  first attempt silently measured the wrong region).
+
+### 9.2 Correctness bug found and fixed during this round
+
+The first version branched the cull shader on `tiles.length()`. For files
+without a tile table the SSBO bindings 5/6 are unbound, and **accessing an
+unbound SSBO is undefined behaviour** - on the Intel driver the length came
+back non-zero, the shader took the tile path with garbage records and drew
+nothing (fps 1808, visible=0). Fixed by branching on a `uHasTiles` uniform
+and always creating + binding the tile buffers with at least one entry.
+
+Regression gate: `--validate` (count/command consistency + hide-one-instance)
+and `--pick-test` pass on all four files (2 scenes x {tile, legacy}).
+
+### 9.3 Measurement protocol
+
+Single runs on this iGPU vary +-10-15% (clock residency between dispatches).
+The table below uses **3 interleaved runs per configuration, adjacent
+legacy/tile pairs, medians**; `--benchmark 8` per run, same binary, both
+file variants on disk at once. Machine state drifts ~30% across long
+batches, so only adjacent pairs are comparable.
+
+### 9.4 Scene A - 310k instances, 1 geometry (medians of 3)
+
+| Camera | cull mode | fps (median) | gpu-cull ms (median) |
+|---|---|---|---|
+| full view (303/303 tiles visible) | legacy | 80.8 | 0.915 |
+| | tile | 71.0 | 1.068 |
+| zoom 0.15 (161/303 tiles, 94,094 instances) | legacy | 172.6 | 0.641 |
+| | tile | 210.9 | 0.674 |
+| zoom 0.06 (111/303 tiles, 53,440 instances) | legacy | 281.3 | 0.577 |
+| | tile | 281.3 | 0.637 |
+
+Quieter-machine single runs (earlier in the session, same binary) showed the
+expected proportional scaling for the tile path: gpu-cull 0.457 ms at z15
+and 0.339 ms at z06 vs 0.635/0.631 legacy - the phase-2 work reduction is
+real, but it drowns in clock-residency noise under sustained batch load.
+
+### 9.5 Scene B - 64k instances, 64 geometries (medians of 3)
+
+| Camera | cull mode | fps (median) | gpu-cull ms (median) |
+|---|---|---|---|
+| full view (63/63 tiles) | legacy | 497.8 | 0.096 |
+| | tile | 398.7 | 0.532 |
+| zoom 0.15 (42/63 tiles, 19,628 instances) | legacy | 718.5 | 0.133 |
+| | tile | 648.0 | 0.335 |
+| zoom 0.06 (38/63 tiles, 11,442 instances) | legacy | 524.0 | 0.137 |
+| | tile | 524.9 | 0.233 |
+
+### 9.6 Verdict and open item
+
+- Correctness: the two-phase cull produces identical visible counts, pick
+  ids and hide-regression results as the legacy path. The `--validate` gate
+  holds on both file variants.
+- Performance on Iris Xe: the phase-2 GPU cost of the tile path scales
+  proportionally to the visible-tile fraction (B: 0.532 -> 0.335 -> 0.233 ms
+  tracking 63/63 -> 42/63 -> 38/63 tiles), but it starts from a ~3-5x higher
+  per-instance cost than the legacy path (B: ~8.3 vs ~1.5 ns/instance), so
+  the net effect on this iGPU is a regression at full view and noise-level
+  changes when zoomed.
+- Investigation trail (all ruled out with experiments): per-thread loop
+  depth (sub-chunked to 1 instance/thread), dependent `tiles[tile]` record
+  load (removed - that alone was 4.5x), `tileVisible` dependent load
+  (bypassed by the CPU-side all-visible short-circuit), atomic scatter
+  (intra-tile geometry sort: per-chunk counter depth 2 -> 8 -> 1-counter
+  groups), group count (504 vs 500 groups identical), redundant per-instance
+  activation gates (moved to the tile level). The residual is a per-group
+  fixed overhead of ~0.3-0.6 us that appears only with the tile file loaded,
+  on the Intel driver, in the same shader that runs the legacy path fast.
+  Next diagnostic step is Intel GPA / a capture on RTX 2060, where group
+  dispatch overhead is expected to be negligible.
+- Practical guidance: on Intel iGPU workflows, convert with `--tile-size 0`
+  (legacy path). The tile structure stays the foundation for occlusion
+  culling and out-of-core tile streaming (PARITY_ROADMAP 3.1 / 4.1), where
+  the payoff does not depend on this compute-phase micro-cost.
+
+### 9.7 Real-asset smoke test
+
+Six external FBX files (see `assets/models/external/SOURCES.md`) all convert
+and render: ferrari (51 meshes/51 instances) renders at 441.7 fps,
+`--validate` and hide-regression PASS; the other five (vehicles, Mixamo
+characters, head scan) convert cleanly through the same chain.
