@@ -104,6 +104,13 @@ public:
     const UploadedBuffers& buffers() const { return _buffers; }
     void setFrustumCulling(bool enabled) { _frustumCulling = enabled; }
 
+    // CPU-computed tile visibility mask (frustum + software occlusion, see
+    // OcclusionCuller). When set before render()/renderPick(), cull()
+    // uploads it into tileVisibleSsbo and skips the GPU tile dispatch; the
+    // instance pass then gates on the CPU mask exactly as it would on the
+    // GPU phase-1 output. The mask is consumed by the next cull and cleared.
+    void setExternalTileMask(std::vector<uint32_t> mask);
+
     // Read back the per-geometry visible counts. stalls the pipeline; use
     // for validation/benchmark only, never in the interactive frame loop.
     uint64_t readVisibleCount(osg::GLExtensions* g);
@@ -181,6 +188,7 @@ private:
     FrameStats _stats;
     bool _initialized = false;
     bool _frustumCulling = true;
+    std::vector<uint32_t> _externalTileMask;
 
     // Ring of cull outputs. Slot i holds the counts and draw commands of the
     // frame that used it, plus a fence that tells us when the GPU is done.

@@ -184,7 +184,80 @@ struct InstanceSource
 {
     uint32_t geometryId = 0;
     float t[3] = {0, 0, 0};
+    // Full instance transform (Navisworks-style Flatten parity): rotation
+    // quaternion + uniform scale extracted from the node's
+    // geometry_to_world 3x3 part. The shader already reconstructs
+    // R * (position * scale) + t, so non-translation transforms no longer
+    // collapse to identity. Mirrored bases (negative determinant) cannot be
+    // represented by a quaternion + uniform scale exactly; the code folds
+    // the mirror into a negative scale (point reflection), which preserves
+    // the determinant sign but distorts true plane mirrors - rare in CAD
+    // content and reported through the non-uniform / mirror warnings below.
+    float q[4] = {0, 0, 0, 1};
+    float scale = 1.0f;
 };
+
+// Extract a unit quaternion from a column-major 3x3 rotation matrix
+// (columns already normalized, right-handed) using the standard Shepperd
+// method, and round-trip check it against the source matrix.
+// Column-major indexing: m[3*c + r] = M(r, c).
+bool matrixToQuaternion(const float m[9], float outQ[4], double* maxError)
+{
+    const float m00 = m[0], m11 = m[4], m22 = m[8];
+    const float trace = m00 + m11 + m22;
+    float x = 0.0f, y = 0.0f, z = 0.0f, w = 1.0f;
+    if (trace > 0.0f)
+    {
+        const float s = std::sqrt(trace + 1.0f) * 2.0f;
+        w = 0.25f * s;
+        x = (m[5] - m[7]) / s; // m21 - m12
+        y = (m[6] - m[2]) / s; // m02 - m20
+        z = (m[1] - m[3]) / s; // m10 - m01
+    }
+    else if (m00 > m11 && m00 > m22)
+    {
+        const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
+        w = (m[5] - m[7]) / s;
+        x = 0.25f * s;
+        y = (m[3] + m[1]) / s; // m01 + m10
+        z = (m[6] + m[2]) / s; // m02 + m20
+    }
+    else if (m11 > m22)
+    {
+        const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
+        w = (m[6] - m[2]) / s;
+        x = (m[3] + m[1]) / s;
+        y = 0.25f * s;
+        z = (m[7] + m[5]) / s; // m12 + m21
+    }
+    else
+    {
+        const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
+        w = (m[1] - m[3]) / s;
+        x = (m[6] + m[2]) / s;
+        y = (m[7] + m[5]) / s;
+        z = 0.25f * s;
+    }
+    const float len = std::sqrt(x * x + y * y + z * z + w * w);
+    if (len <= 0.0f) return false;
+    outQ[0] = x / len;
+    outQ[1] = y / len;
+    outQ[2] = z / len;
+    outQ[3] = w / len;
+
+    // Round-trip: rebuild the 3x3 from the quaternion, column-major, matching
+    // the GLSL quatToMat3 layout, and compare.
+    const float qx = outQ[0], qy = outQ[1], qz = outQ[2], qw = outQ[3];
+    const float m2[9] = {
+        1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy + qz * qw), 2 * (qx * qz - qy * qw),
+        2 * (qx * qy - qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz + qx * qw),
+        2 * (qx * qz + qy * qw), 2 * (qy * qz - qx * qw), 1 - 2 * (qx * qx + qy * qy)
+    };
+    double err = 0.0;
+    for (int i = 0; i < 9; ++i) err = std::max(err, static_cast<double>(std::fabs(m[i] - m2[i])));
+    if (maxError) *maxError = err;
+    return true;
+}
 
 } // namespace
 
@@ -291,6 +364,9 @@ int main(int argc, char** argv)
 
     std::vector<InstanceSource> sources;
     size_t nodesWithMesh = 0;
+    size_t rotatedNodes = 0;
+    size_t mirroredNodes = 0;
+    double maxQuatError = 0.0;
     for (size_t n = 0; n < scene->nodes.count; ++n)
     {
         const ufbx_node* node = scene->nodes[n];
@@ -314,10 +390,80 @@ int main(int argc, char** argv)
         src.t[0] = static_cast<float>(node->geometry_to_world.cols[3].x);
         src.t[1] = static_cast<float>(node->geometry_to_world.cols[3].y);
         src.t[2] = static_cast<float>(node->geometry_to_world.cols[3].z);
+
+        // Extract rotation + uniform scale from the 3x3 part. Columns are
+        // the transformed basis vectors; their lengths are the scale along
+        // each original axis.
+        const double cx = std::sqrt(
+            static_cast<double>(node->geometry_to_world.cols[0].x) * node->geometry_to_world.cols[0].x +
+            static_cast<double>(node->geometry_to_world.cols[0].y) * node->geometry_to_world.cols[0].y +
+            static_cast<double>(node->geometry_to_world.cols[0].z) * node->geometry_to_world.cols[0].z);
+        const double cy = std::sqrt(
+            static_cast<double>(node->geometry_to_world.cols[1].x) * node->geometry_to_world.cols[1].x +
+            static_cast<double>(node->geometry_to_world.cols[1].y) * node->geometry_to_world.cols[1].y +
+            static_cast<double>(node->geometry_to_world.cols[1].z) * node->geometry_to_world.cols[1].z);
+        const double cz = std::sqrt(
+            static_cast<double>(node->geometry_to_world.cols[2].x) * node->geometry_to_world.cols[2].x +
+            static_cast<double>(node->geometry_to_world.cols[2].y) * node->geometry_to_world.cols[2].y +
+            static_cast<double>(node->geometry_to_world.cols[2].z) * node->geometry_to_world.cols[2].z);
+        const double avgScale = (cx + cy + cz) / 3.0;
+        const double skew = avgScale > 0.0
+            ? std::max(std::max(std::fabs(cx - avgScale), std::fabs(cy - avgScale)),
+                       std::fabs(cz - avgScale)) / avgScale
+            : 0.0;
+        if (skew > 0.1)
+        {
+            std::fprintf(stderr, "[fbx2fvm] warning: node %zu has non-uniform scale "
+                                 "(%.3f, %.3f, %.3f); rendering as uniform %.4f\n",
+                         n, cx, cy, cz, avgScale);
+        }
+        const double det =
+            static_cast<double>(node->geometry_to_world.cols[0].x) *
+                (static_cast<double>(node->geometry_to_world.cols[1].y) * node->geometry_to_world.cols[2].z -
+                 static_cast<double>(node->geometry_to_world.cols[1].z) * node->geometry_to_world.cols[2].y) -
+            static_cast<double>(node->geometry_to_world.cols[1].x) *
+                (static_cast<double>(node->geometry_to_world.cols[0].y) * node->geometry_to_world.cols[2].z -
+                 static_cast<double>(node->geometry_to_world.cols[0].z) * node->geometry_to_world.cols[2].y) +
+            static_cast<double>(node->geometry_to_world.cols[2].x) *
+                (static_cast<double>(node->geometry_to_world.cols[0].y) * node->geometry_to_world.cols[1].z -
+                 static_cast<double>(node->geometry_to_world.cols[0].z) * node->geometry_to_world.cols[1].y);
+        src.scale = static_cast<float>(avgScale);
+        if (det < 0.0)
+        {
+            ++mirroredNodes;
+            // Fold the mirror into a negative scale (see InstanceSource note).
+            src.scale = -src.scale;
+        }
+
+        // Normalize the columns into a pure rotation matrix, then extract
+        // the quaternion with a round-trip error check.
+        float r[9];
+        if (avgScale > 1e-9)
+        {
+            for (int c = 0; c < 3; ++c)
+            {
+                const ufbx_vec3& col = node->geometry_to_world.cols[c];
+                const float inv = static_cast<float>(1.0 / (c == 0 ? cx : (c == 1 ? cy : cz)));
+                r[c * 3 + 0] = static_cast<float>(col.x) * inv;
+                r[c * 3 + 1] = static_cast<float>(col.y) * inv;
+                r[c * 3 + 2] = static_cast<float>(col.z) * inv;
+            }
+            if (det < 0.0)
+            {
+                // Undo the mirror folded into scale: flip one column so the
+                // basis is right-handed again.
+                r[6] = -r[6]; r[7] = -r[7]; r[8] = -r[8];
+            }
+            double err = 0.0;
+            if (matrixToQuaternion(r, src.q, &err)) maxQuatError = std::max(maxQuatError, err);
+        }
+        if (std::fabs(src.q[3] - 1.0f) > 1e-4f) ++rotatedNodes;
+
         sources.push_back(src);
     }
-    std::printf("[fbx2fvm] nodes with mesh=%zu mapped sources=%zu\n",
-                nodesWithMesh, sources.size());
+    std::printf("[fbx2fvm] nodes with mesh=%zu mapped sources=%zu rotated=%zu mirrored=%zu "
+                "maxQuatError=%.2e\n",
+                nodesWithMesh, sources.size(), rotatedNodes, mirroredNodes, maxQuatError);
     if (sources.empty() && !geometries.empty())
     {
         InstanceSource src{};
@@ -376,6 +522,11 @@ int main(int argc, char** argv)
                     inst.t[0] = src.t[0];
                     inst.t[1] = src.t[1];
                     inst.t[2] = src.t[2];
+                    inst.q[0] = src.q[0];
+                    inst.q[1] = src.q[1];
+                    inst.q[2] = src.q[2];
+                    inst.q[3] = src.q[3];
+                    inst.scale = src.scale;
                     inst.propertyId = static_cast<uint32_t>(i);
                     inst.tileId = static_cast<uint32_t>(i / 4096);
 

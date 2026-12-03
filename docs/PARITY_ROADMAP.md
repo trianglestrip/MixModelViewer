@@ -103,35 +103,50 @@
   目标 fps 旋钮（`--target-fps`）。
 - 这是 "Guarantee Frame Rate" 的直接对应实现。
 
-### 4.3 CPU 软件遮挡剔除（Navisworks 式对照实现）（P1）
+### 4.3 CPU 软件遮挡剔除（Navisworks 式对照实现）——已落地（第 5 轮，2026-12-04）
 
-- 动机：Navisworks 在 CPU 上用软件光栅化的低分辨率深度缓冲做
-  遮挡剔除，并在帧预算压力下降级（跳过遮挡测试只保留视锥测试）。
-  当前管线只有视锥剔除 + 空间 tile，室内/密集场景（如 Sponza 类）
-  中大量 tile 虽在视锥内但被前景遮挡，GPU 仍在浪费 draw 与顶点处理。
-- 实现要点：
-  1. 转换期不变；viewer 新增 CPU 遮挡阶段：用上帧或当前帧的
-     低分辨率深度缓冲（如 256x144，float32，约 147 KB）做
-     软件光栅化，只画每 tile 的 AABB 8 个面（保守）。
-  2. 测试顺序必须从近到远（按 tile 到相机距离排序），一个 tile 的
-     AABB 若被已有深度完全遮挡则跳过其全部实例，否则把该 tile
-     AABB 光栅化进深度缓冲供后续 tile 测试（Navisworks 的
-     级联式做法）。
-  3. 与 GPU tile 剔除串联：CPU 遮挡剔除产出「tile 激活掩码」传入
-     现有 cull.comp 的 uTileActivation，复用既有 phase 2 派发，
-     不新增 GPU 路径。
-  4. 全部可见（相机在包围盒外且场景近景）时短路跳过，开销为 0。
-  5. 帧预算控制：限制参与光栅化的 tile 数上限（如 256 个/帧），
-     超出部分只做视锥测试——对应 Navisworks 的 Guarantee
-     Frame Rate 行为。
-- 验证协议：与现有 A/B 场景同口径（1280x720、8 s、中位数），新增
-  指标 visible-tiles-after-occlusion 与 draw-verts；对比四种组合：
-  视锥 / 视锥+tile / 视锥+CPU 遮挡 / 视锥+tile+CPU 遮挡。
-  验收标准：遮挡场景 draw-verts 显著下降且 p95 帧时间不劣化
-  （CPU 遮挡本身 < 0.5 ms/帧）。
-- 风险：CPU 光栅化在 Iris Xe 机器上与渲染主循环争 CPU；单线程
-  实现先行，若超预算再 Taskflow 并行化（按 tile 行分片）。
-- 非目标：不做 Hi-Z GPU 金字塔（P2 已有单独条目）、不处理半透明。
+- 状态：**已实现并验证机制，但在当前资产上遮挡增益为 0**（结构性限制，
+  见「结论」）。基础设施保留常驻，等待 tile 分桶改进后即可生效。
+- 实现（与原计划的差异按实际落地记录）：
+  1. `src/gpu/occlusion.h/.cpp`：`OcclusionCuller`，低分辨率远深度缓冲
+     默认 **160x90**（float32，约 57 KB；可用 `--occlusion-res WxH` 调整，
+     实测 256x144 与 160x90 剔除数完全一致而成本差 2 倍）。
+  2. 近到远排序（tile 中心到相机距离升序）+ p-vertex 视锥测试（与
+     GPU tile pass 同语义）+ 保守光栅化（每 tile AABB 12 个三角形，
+     边函数膨胀半个像素，保守方向恒偏可见）。
+  3. 单趟「判定即写入」：像素级深度测试与远深度写入合并为一趟，
+     仅在该像素处 tile 盒确实位于最前时写入 zMax（全遮挡 tile 零
+     写入，不污染遮挡数据）；探针模式找到首个未遮挡像素即提前返回。
+  4. 与 GPU 管线的整合走 `Pipeline::setExternalTileMask` → cull() 内
+     `glBufferSubData` 直接覆盖 `tileVisibleSsbo` 并跳过 GPU phase 1
+     （phase 2 照常读掩码），**未改任何 shader**。原计划写的
+     uTileActivation 路线被放弃——掩码语义与 tile 可见性天然对齐，
+     且不占 1024 项 uniform 预算。
+  5. 验证期间发现并修复两个光栅化 bug（单元复现于
+     `tools/occlusion_unit_test.py`，双盒场景后盒被正确剔除）：
+     - **空白像素写入门失效**：`zMax > depth` 在 depth=INF 时恒假，
+       深度缓冲永远为空，遮挡永不触发；修复为
+       `depth==INF || zMax > depth` 时写入。
+     - **四边形条带式拆分漏盖楔形区**：`(f0,f1,f2)+(f1,f2,f3)` 在
+       两对角线间留下未覆盖三角，深度覆盖呈"瑞士奶酪"；修复为
+       扇形拆分 `(f0,f1,f2)+(f0,f2,f3)`。
+  6. 期间还修复了历史遗留的**边函数系数符号反转**（原实现算出的是
+     `-cross(b-a, p-a)`，接受半平面取反，实际光栅化的是三角形外部
+     条带而非内部）。
+- 结论（第 5 轮实测）：机制正确但**当前资产上遮挡增益为 0**——
+  stress_310k（303 tile）与专门构造的分层墙体场景均无 frustum 之外的
+  额外剔除。根因是**转换器的 Morton-chunk tile 分桶**：三轴归一化到
+  21 bit 后 Z-order 对场景长宽比不可见，chunk 边界随机跨越深度层，
+  导致 tile AABB 沿视线深度交错（密集体素场景，盒深 51 > 间距 30）
+  或跨墙（分层场景）。远深度判据要求「后置 tile 的 zMin ≥ 前置盒的
+  zMax」，深度交错的盒在数学上永远无法满足。
+- 后续（P2 前置）：把 tile 分桶从 Morton-chunk 改为**空间网格分桶**
+  （按物理尺寸划分而非归一化 Z-order 分块），使 tile AABB 尊重场景
+  的深度分层——这是遮挡剔除（CPU 或 GPU Hi-Z）产生实际收益的前提。
+  CPU 遮挡器本身无需再改动。
+- CPU 成本实测（160x90）：0.04 ms/帧（6 tile）～ 7 ms/帧（303 tile
+  近景相机，tile 投影大时探针/写入面积增大）；全景远景约 1.2-2.8 ms。
+  优化空间：探针增量边函数已落地（乘法全消），进一步需 Hi-Z 分级。
 
 ### 4.4 遮挡剔除（P2）
 

@@ -1,12 +1,14 @@
 // fvm_viewer - standalone OSG GL 4.6 host for the GPU-driven FVM renderer.
 //
 // The viewer owns its frame loop so that clear / cull / draw / swap ordering is
-// explicit. OSG is used for context creation, window events and GLExtensions.
+// explicit. OSG is used for context creation, window events and GLExtensions;
+// matrix math goes through glm (see viewer_common.h); the HUD is Dear ImGui
+// (Win32 + OpenGL3 backends hooked into the OSG-created window).
 //
 // Usage:
 //   fvm_viewer <model.fvm> [--benchmark <seconds>] [--all-tiles] [--no-frustum]
 //             [--pick-test] [--pick-xy <x> <y>] [--validate]
-//             [--orbit-distance-scale <f>]
+//             [--orbit-distance-scale <f>] [--cpu-occlusion]
 //
 // Controls:
 //   LMB drag   orbit        wheel      zoom
@@ -15,15 +17,31 @@
 //   R          restore all instances
 //   P          print selected instance properties
 //   ESC        quit
+//
+// HUD:
+//   Right-top "Statistics" panel (UE-style): FPS, frame time, game (CPU) time,
+//   draw calls, triangles, cull counters, GL memory, RSS.
+//   Left "Load model" panel: pick an .fvm (mmap-loaded directly) or an .fbx
+//   (converted with fbx2fvm.exe in a child process, then loaded).
 
 #include "fvm_format.h"
+#include "occlusion.h"
 #include "pipeline.h"
+#include "viewer_common.h"
+
+#include <imgui.h>
+#include "backends/imgui_impl_opengl3.h"
+#include "backends/imgui_impl_win32.h"
 
 #include <osg/GraphicsContext>
 #include <osg/Timer>
 #include <osgGA/EventQueue>
 #include <osgGA/GUIEventAdapter>
 #include <osgViewer/GraphicsWindow>
+#include <osgViewer/api/Win32/GraphicsWindowWin32>
+
+#include <windows.h>
+#include <psapi.h>
 
 #include <algorithm>
 #include <chrono>
@@ -31,99 +49,61 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <memory>
 #include <numeric>
 #include <string>
 #include <string_view>
 #include <vector>
 
+// forward declaration from backends/imgui_impl_win32.cpp
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
+    HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
 namespace {
 
-struct Vec3 { float x, y, z; };
+WNDPROC g_prevWndProc = nullptr;
 
-Vec3 normalize(Vec3 v)
+// ImGui gets every message first (so its input state stays current), then the
+// original OSG window procedure keeps driving the OSG event queue as before.
+LRESULT WINAPI viewerWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
-    const float len = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z) + 1e-8f;
-    return {v.x / len, v.y / len, v.z / len};
+    ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
+    return CallWindowProcW(g_prevWndProc, hWnd, msg, wParam, lParam);
 }
 
-Vec3 cross(Vec3 a, Vec3 b)
+double processRssMb()
 {
-    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    static PROCESS_MEMORY_COUNTERS counters = {};
+    counters.cb = sizeof(counters);
+    const HANDLE self = GetCurrentProcess();
+    if (GetProcessMemoryInfo(self, &counters, sizeof(counters)))
+        return counters.WorkingSetSize / (1024.0 * 1024.0);
+    return -1.0;
 }
 
-float dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-
-// Column-major matrices, matching GLSL uniform layout.
-void perspective(float fovy, float aspect, float nearPlane, float farPlane, float m[16])
+uint64_t totalTriangles(const fvm::Model& model)
 {
-    const float f = 1.0f / std::tan(fovy * 0.5f);
-    std::memset(m, 0, sizeof(float) * 16);
-    m[0] = f / aspect;
-    m[5] = f;
-    m[10] = (farPlane + nearPlane) / (nearPlane - farPlane);
-    m[11] = -1.0f;
-    m[14] = 2.0f * farPlane * nearPlane / (nearPlane - farPlane);
+    uint64_t tris = 0;
+    for (size_t g = 0; g < model.geometryCount(); ++g)
+        tris += model.geometry(g).indexCount / 3;
+    return tris;
 }
 
-void lookAt(Vec3 eye, Vec3 center, Vec3 up, float m[16])
+void printProperties(const gpu::PropertyQuery& pq, uint32_t id)
 {
-    const Vec3 f = normalize({center.x - eye.x, center.y - eye.y, center.z - eye.z});
-    const Vec3 s = normalize(cross(f, up));
-    const Vec3 u = cross(s, f);
-    m[0] = s.x; m[1] = u.x; m[2] = -f.x; m[3] = 0.0f;
-    m[4] = s.y; m[5] = u.y; m[6] = -f.y; m[7] = 0.0f;
-    m[8] = s.z; m[9] = u.z; m[10] = -f.z; m[11] = 0.0f;
-    m[12] = -dot(s, eye);
-    m[13] = -dot(u, eye);
-    m[14] = dot(f, eye);
-    m[15] = 1.0f;
-}
-
-void multiply(const float a[16], const float b[16], float out[16])
-{
-    for (int c = 0; c < 4; ++c)
-        for (int r = 0; r < 4; ++r)
-        {
-            float sum = 0.0f;
-            for (int k = 0; k < 4; ++k) sum += a[k * 4 + r] * b[c * 4 + k];
-            out[c * 4 + r] = sum;
-        }
-}
-
-void buildFrustum(const float m[16], float out[24])
-{
-    const float* p = m;
-    const float planes[6][4] = {
-        {p[3] + p[0], p[7] + p[4], p[11] + p[8], p[15] + p[12]},
-        {p[3] - p[0], p[7] - p[4], p[11] - p[8], p[15] - p[12]},
-        {p[3] + p[1], p[7] + p[5], p[11] + p[9], p[15] + p[13]},
-        {p[3] - p[1], p[7] - p[5], p[11] - p[9], p[15] - p[13]},
-        {p[3] + p[2], p[7] + p[6], p[11] + p[10], p[15] + p[14]},
-        {p[3] - p[2], p[7] - p[6], p[11] - p[10], p[15] - p[14]}
-    };
-    for (int f = 0; f < 6; ++f)
-    {
-        const float len = std::sqrt(planes[f][0] * planes[f][0] +
-                                    planes[f][1] * planes[f][1] +
-                                    planes[f][2] * planes[f][2]) + 1e-8f;
-        for (int c = 0; c < 4; ++c) out[f * 4 + c] = planes[f][c] / len;
-    }
-}
-
-void printProperties(const gpu::PropertyQuery& properties, uint32_t id)
-{
-    if (!properties.has(id))
+    if (!pq.has(id))
     {
         std::printf("[pick] no property record for instance %u\n", id);
         return;
     }
-    const std::string_view name = properties.name(id);
+    const std::string_view name = pq.name(id);
     std::printf("[pick] instance %u: %.*s\n", id,
                 static_cast<int>(name.size()), name.data());
-    const size_t count = properties.valueCount(id);
+    const size_t count = pq.valueCount(id);
     for (size_t i = 0; i < count; ++i)
     {
-        const fvm::PropertyStore::Value v = properties.value(id, i);
+        const fvm::PropertyStore::Value v = pq.value(id, i);
         std::printf("       %.*s = %.*s\n",
                     static_cast<int>(v.key.size()), v.key.data(),
                     static_cast<int>(v.value.size()), v.value.data());
@@ -155,6 +135,41 @@ uint32_t countVisibleTiles(const fvm::Model& model, const float frustum[24])
     return visible;
 }
 
+// One loadable entry in the HUD file list.
+struct ModelEntry
+{
+    std::string path;   // absolute path
+    std::string label;  // display name
+    bool isFbx = false;
+};
+
+std::vector<ModelEntry> scanModelDirectory(const std::string& dir, bool fbx)
+{
+    std::vector<ModelEntry> out;
+    std::error_code ec;
+    for (const auto& de : std::filesystem::directory_iterator(dir, ec))
+    {
+        if (!de.is_regular_file()) continue;
+        std::string ext = de.path().extension().string();
+        for (char& c : ext) c = static_cast<char>(std::tolower(c));
+        if (ext != (fbx ? ".fbx" : ".fvm")) continue;
+        out.push_back({de.path().string(), de.path().filename().string(), fbx});
+    }
+    std::sort(out.begin(), out.end(), [](const ModelEntry& a, const ModelEntry& b) {
+        return a.label < b.label;
+    });
+    return out;
+}
+
+// Child-process FBX conversion job, polled from the frame loop so the window
+// stays responsive while fbx2fvm.exe runs.
+struct ConvertJob
+{
+    PROCESS_INFORMATION pi{};
+    std::string outputPath;
+    bool active = false;
+};
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -164,18 +179,22 @@ int main(int argc, char** argv)
         std::fprintf(stderr,
             "Usage: fvm_viewer <model.fvm> [--benchmark <seconds>] "
             "[--all-tiles] [--no-frustum] [--pick-test] [--validate] "
-            "[--orbit-distance-scale <f>]\n");
+            "[--orbit-distance-scale <f>] [--cpu-occlusion] "
+            "[--occlusion-res <WxH>]\n");
         return 1;
     }
 
-    const std::string modelPath = argv[1];
+    std::string modelPath = argv[1];
     const int width = 1280, height = 720;
     double benchmarkSeconds = 0.0;
     bool allTiles = false;
     bool noFrustum = false;
     bool pickTest = false;
     bool validate = false;
+    bool cpuOcclusion = false;
+    int occlusionW = 160, occlusionH = 90;
     float orbitDistanceScale = 1.0f;
+    float orbitPitch = 0.35f;
     int pickX = width / 2, pickY = height / 2;
     for (int i = 2; i < argc; ++i)
     {
@@ -185,14 +204,36 @@ int main(int argc, char** argv)
         else if (arg == "--no-frustum") noFrustum = true;
         else if (arg == "--pick-test") pickTest = true;
         else if (arg == "--validate") validate = true;
+        else if (arg == "--cpu-occlusion") cpuOcclusion = true;
+        else if (arg == "--occlusion-res" && i + 1 < argc)
+        {
+            // Depth-buffer resolution for the CPU occlusion culler, WxH.
+            const std::string res = argv[++i];
+            const size_t x = res.find('x');
+            if (x != std::string::npos)
+            {
+                occlusionW = std::atoi(res.substr(0, x).c_str());
+                occlusionH = std::atoi(res.substr(x + 1).c_str());
+            }
+        }
         else if (arg == "--orbit-distance-scale" && i + 1 < argc)
             orbitDistanceScale = static_cast<float>(std::atof(argv[++i]));
+        else if (arg == "--orbit-pitch" && i + 1 < argc)
+            orbitPitch = static_cast<float>(std::atof(argv[++i]));
         else if (arg == "--pick-xy" && i + 2 < argc)
         {
             pickX = std::atoi(argv[++i]);
             pickY = std::atoi(argv[++i]);
         }
     }
+
+    // Absolute path of the executable dir; models are scanned relative to the
+    // repo layout (build/Release -> ../../assets/...), conversions land in
+    // the exe dir so nothing depends on the current working directory.
+    char exePath[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+    const std::string exeDir = std::filesystem::path(exePath).parent_path().string();
+    const std::string repoAssets = (std::filesystem::path(exeDir) / ".." / ".." / "assets").lexically_normal().string();
 
     // Memory-mapped load: the model stays in the page cache and the GPU
     // buffers are filled straight from the mapped bytes.
@@ -244,13 +285,55 @@ int main(int argc, char** argv)
     std::printf("[fvm_viewer] GL: %s\n",
                 reinterpret_cast<const char*>(::glGetString(GL_VERSION)));
 
+    // --- ImGui: Win32 backend hooked into the OSG-created window -------------
+    HWND hwnd = nullptr;
+    if (osgViewer::GraphicsWindowWin32* win32 =
+            dynamic_cast<osgViewer::GraphicsWindowWin32*>(gc.get()))
+    {
+        hwnd = win32->getHWND();
+    }
+    bool hudReady = false;
+    if (hwnd)
+    {
+        IMGUI_CHECKVERSION();
+        ImGui::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr; // keep the working dir clean
+        const std::string fontPath = exeDir + "/fonts/simsun.ttc";
+        // Chinese glyph ranges so the HUD can display its own labels and file
+        // names in Chinese; the font is the system SimSun copied as an asset.
+        static const ImWchar ranges[] = {
+            0x0020, 0x00FF, // ASCII + Latin-1
+            0x2000, 0x206F, // general punctuation
+            0x3000, 0x30FF, // CJK punctuation + kana (fwd compat)
+            0x4E00, 0x9FFF, // CJK unified ideographs
+            0xFF00, 0xFFEF, // fullwidth forms
+            0,
+        };
+        if (std::filesystem::exists(fontPath))
+            io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 16.0f, nullptr, ranges);
+        else
+            io.Fonts->AddFontDefault();
+        ImGui_ImplWin32_Init(hwnd);
+        ImGui_ImplOpenGL3_Init("#version 460");
+        g_prevWndProc = reinterpret_cast<WNDPROC>(
+            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(viewerWndProc)));
+        hudReady = true;
+        std::printf("[fvm_viewer] ImGui HUD ready (font: %s)\n",
+                    std::filesystem::exists(fontPath) ? "SimSun" : "default");
+    }
+    else
+    {
+        std::printf("[fvm_viewer] not a Win32 window; HUD disabled\n");
+    }
+
     ::glEnable(GL_DEPTH_TEST);
     ::glDepthFunc(GL_LESS);
     // Culling disabled until winding order is verified for generated FBX.
     ::glDisable(GL_CULL_FACE);
 
-    gpu::Pipeline pipeline(model);
-    if (!pipeline.initialize(g, &errorText))
+    auto pipeline = std::make_unique<gpu::Pipeline>(model);
+    if (!pipeline->initialize(g, &errorText))
     {
         std::fprintf(stderr, "[fvm_viewer] pipeline init failed: %s\n",
                      errorText.empty() ? "(no message)" : errorText.c_str());
@@ -264,11 +347,20 @@ int main(int argc, char** argv)
         return 6;
     }
 
-    pipeline.setFrustumCulling(!noFrustum);
-    gpu::ProgressiveScheduler scheduler(model, allTiles ? model.instanceCount() + 1 : 4096);
-    gpu::PropertyQuery properties(model);
+    pipeline->setFrustumCulling(!noFrustum);
+    auto scheduler = std::make_unique<gpu::ProgressiveScheduler>(model, allTiles ? model.instanceCount() + 1 : 4096);
+    auto properties = std::make_unique<gpu::PropertyQuery>(model);
+    std::unique_ptr<gpu::OcclusionCuller> occlusion;
+    if (cpuOcclusion && model.tileCount() > 0)
+    {
+        occlusion = std::make_unique<gpu::OcclusionCuller>(model);
+        occlusion->resize(occlusionW, occlusionH);
+        std::printf("[fvm_viewer] CPU software occlusion culling enabled "
+                    "(%zu tiles, depth buffer %dx%d)\n",
+                    model.tileCount(), occlusionW, occlusionH);
+    }
 
-    const Vec3 center = {
+    const viewer::vec3 center = {
         (model.header().min[0] + model.header().max[0]) * 0.5f,
         (model.header().min[1] + model.header().max[1]) * 0.5f,
         (model.header().min[2] + model.header().max[2]) * 0.5f
@@ -278,13 +370,11 @@ int main(int argc, char** argv)
         (model.header().max[1] - model.header().min[1]) * (model.header().max[1] - model.header().min[1]) +
         (model.header().max[2] - model.header().min[2]) * (model.header().max[2] - model.header().min[2]));
 
-    float orbitYaw = 0.0f;
-    float orbitPitch = 0.35f;
-    // The scale flag zooms the camera in for tile-culling benchmarks: a
-    // fraction of the default framing distance leaves most tiles outside the
-    // frustum, which is the workload the hierarchical cull is built for.
-    float orbitDistance = std::max(radius * 2.5f * orbitDistanceScale, 1.0f);
-    Vec3 focus = center;
+    viewer::OrbitCamera camera;
+    camera.focus = center;
+    camera.pitch = orbitPitch;
+    camera.distance = std::max(radius * 2.5f * orbitDistanceScale, 1.0f);
+    const float minDistance = std::max(radius * 0.01f, 0.001f);
     uint32_t selectedId = 0xffffffffu;
     bool dragging = false;
     bool dragMoved = false;
@@ -300,6 +390,7 @@ int main(int argc, char** argv)
         events->frame(osg::Timer::instance()->time_s());
         osgGA::EventQueue::Events list;
         events->takeEvents(list);
+        const bool hudWantsMouse = hudReady && ImGui::GetIO().WantCaptureMouse;
         for (const osg::ref_ptr<osgGA::Event>& event : list)
         {
             osgGA::GUIEventAdapter* ev = dynamic_cast<osgGA::GUIEventAdapter*>(event.get());
@@ -311,40 +402,38 @@ int main(int argc, char** argv)
                 lastX = ev->getX(); lastY = ev->getY();
                 break;
             case osgGA::GUIEventAdapter::DRAG:
-                if (dragging)
+                if (dragging && !hudWantsMouse)
                 {
                     const float dx = ev->getX() - lastX;
                     const float dy = ev->getY() - lastY;
                     if (std::fabs(dx) + std::fabs(dy) > 1.0f) dragMoved = true;
-                    orbitYaw -= dx * 0.006f;
-                    orbitPitch = std::max(-1.5f, std::min(1.5f, orbitPitch + dy * 0.006f));
+                    camera.orbit(dx, dy);
                     lastX = ev->getX(); lastY = ev->getY();
                 }
                 break;
             case osgGA::GUIEventAdapter::RELEASE:
-                if (dragging && !dragMoved)
+                if (dragging && !dragMoved && !hudWantsMouse)
                 {
                     const int px = static_cast<int>(ev->getX());
                     const int py = static_cast<int>(ev->getY());
                     float pickView[16], pickProj[16], pickVP[16], pickFrustum[24];
-                    const Vec3 eye = {
-                        focus.x + orbitDistance * std::cos(orbitPitch) * std::sin(orbitYaw),
-                        focus.y + orbitDistance * std::cos(orbitPitch) * std::cos(orbitYaw),
-                        focus.z + orbitDistance * std::sin(orbitPitch)
-                    };
-                    lookAt(eye, focus, {0, 0, 1}, pickView);
-                    perspective(0.9f, static_cast<float>(width) / height, 0.1f,
-                                std::max(radius * 20.0f, 100.0f), pickProj);
-                    multiply(pickProj, pickView, pickVP);
-                    buildFrustum(pickVP, pickFrustum);
-                    pipeline.renderPick(g, pickVP, pickFrustum, &eye.x,
-                                        scheduler.update(0), &pickTarget, px, py);
+                    viewer::flatten(viewer::lookAtRH(camera.eye(), camera.focus, viewer::vec3(0, 0, 1)), pickView);
+                    viewer::flatten(viewer::perspectiveZO(0.9f, static_cast<float>(width) / height, 0.1f,
+                                    std::max(radius * 20.0f, 100.0f)), pickProj);
+                    viewer::mat4 vp = viewer::perspectiveZO(0.9f, static_cast<float>(width) / height, 0.1f,
+                                       std::max(radius * 20.0f, 100.0f)) *
+                                       viewer::lookAtRH(camera.eye(), camera.focus, viewer::vec3(0, 0, 1));
+                    viewer::flatten(vp, pickVP);
+                    viewer::buildFrustum(vp, pickFrustum);
+                    const viewer::vec3 eyePos = camera.eye();
+                    pipeline->renderPick(g, pickVP, pickFrustum, &eyePos.x,
+                                        scheduler->update(0), &pickTarget, px, py);
                     const uint32_t encoded = pickTarget.read(g);
                     if (encoded != 0)
                     {
                         selectedId = encoded - 1u;
                         std::printf("[pick] x=%d y=%d -> instance %u\n", px, py, selectedId);
-                        printProperties(properties, selectedId);
+                        printProperties(*properties, selectedId);
                     }
                     else
                     {
@@ -354,29 +443,30 @@ int main(int argc, char** argv)
                 dragging = false;
                 break;
             case osgGA::GUIEventAdapter::SCROLL:
-                if (ev->getScrollingMotion() == osgGA::GUIEventAdapter::SCROLL_UP)
-                    orbitDistance *= 0.88f;
-                else if (ev->getScrollingMotion() == osgGA::GUIEventAdapter::SCROLL_DOWN)
-                    orbitDistance *= 1.14f;
-                orbitDistance = std::max(orbitDistance, radius * 0.01f);
+                if (!hudWantsMouse)
+                {
+                    camera.zoom(ev->getScrollingMotion() == osgGA::GUIEventAdapter::SCROLL_UP ? 0.88f : 1.14f);
+                    camera.distance = std::max(camera.distance, minDistance);
+                }
                 break;
             case osgGA::GUIEventAdapter::KEYDOWN:
+                if (hudReady && ImGui::GetIO().WantCaptureKeyboard) break;
                 switch (ev->getKey())
                 {
                 case 'h': case 'H':
                     if (selectedId != 0xffffffffu)
                     {
-                        pipeline.setVisible(selectedId, false, g);
+                        pipeline->setVisible(selectedId, false, g);
                         std::printf("[input] hid instance %u\n", selectedId);
                     }
                     break;
                 case 'r': case 'R':
                     for (uint32_t i = 0; i < model.instanceCount(); ++i)
-                        pipeline.setVisible(i, true, g);
+                        pipeline->setVisible(i, true, g);
                     std::printf("[input] restored %zu instances\n", model.instanceCount());
                     break;
                 case 'p': case 'P':
-                    if (selectedId != 0xffffffffu) printProperties(properties, selectedId);
+                    if (selectedId != 0xffffffffu) printProperties(*properties, selectedId);
                     break;
                 case osgGA::GUIEventAdapter::KEY_Escape:
                     done = true;
@@ -391,15 +481,101 @@ int main(int argc, char** argv)
         }
     };
 
+    // --- Model reload / conversion (HUD file list) ---------------------------
+    std::vector<ModelEntry> fvmFiles;
+    std::vector<ModelEntry> fbxFiles;
+    auto refreshFileLists = [&]() {
+        fvmFiles.clear();
+        fbxFiles.clear();
+        for (const auto& e : scanModelDirectory(repoAssets + "/models", true)) fbxFiles.push_back(e);
+        for (const auto& e : scanModelDirectory(repoAssets + "/models/external", true)) fbxFiles.push_back(e);
+        for (const auto& e : scanModelDirectory(repoAssets + "/output", false)) fvmFiles.push_back(e);
+        for (const auto& e : scanModelDirectory(exeDir, false))
+            if (e.label.rfind("uigen_", 0) == 0) fvmFiles.push_back(e);
+    };
+    refreshFileLists();
+
+    ConvertJob convertJob;
+    auto startConvert = [&](const ModelEntry& entry) {
+        if (convertJob.active) return;
+        const std::string stem = std::filesystem::path(entry.path).stem().string();
+        const std::string out = exeDir + "/uigen_" + stem + ".fvm";
+        // CreateProcessA may mutate the command line in place, so the buffer
+        // must not be const (LPSTR param).
+        std::string cmdline = "\"" + exeDir + "/fbx2fvm.exe\" \"" + entry.path + "\" \"" + out + "\" --threads 12";
+        STARTUPINFOA si{};
+        si.cb = sizeof(si);
+        if (CreateProcessA(nullptr, cmdline.data(), nullptr, nullptr, FALSE, 0,
+                           nullptr, exeDir.c_str(), &si, &convertJob.pi))
+        {
+            convertJob.active = true;
+            convertJob.outputPath = out;
+            std::printf("[hud] converting %s ...\n", entry.label.c_str());
+        }
+        else
+        {
+            std::printf("[hud] failed to launch fbx2fvm.exe\n");
+        }
+    };
+
+    // Reload the pipeline against a different file. Everything that holds a
+    // model reference is rebuilt in dependency order.
+    auto loadModel = [&](const std::string& path) -> bool {
+        fvm::Model fresh;
+        std::string err;
+        if (!fresh.open(path, &err))
+        {
+            std::printf("[hud] load failed: %s\n", err.c_str());
+            return false;
+        }
+        pipeline->release(g);
+        occlusion.reset();
+        model = std::move(fresh);
+        pipeline = std::make_unique<gpu::Pipeline>(model);
+        if (!pipeline->initialize(g, &err))
+        {
+            std::printf("[hud] pipeline re-init failed: %s\n", err.c_str());
+            return false;
+        }
+        pipeline->setFrustumCulling(!noFrustum);
+        scheduler = std::make_unique<gpu::ProgressiveScheduler>(model, allTiles ? model.instanceCount() + 1 : 4096);
+        properties = std::make_unique<gpu::PropertyQuery>(model);
+        if (cpuOcclusion && model.tileCount() > 0)
+        {
+            occlusion = std::make_unique<gpu::OcclusionCuller>(model);
+            occlusion->resize(occlusionW, occlusionH);
+        }
+        const viewer::vec3 c = {
+            (model.header().min[0] + model.header().max[0]) * 0.5f,
+            (model.header().min[1] + model.header().max[1]) * 0.5f,
+            (model.header().min[2] + model.header().max[2]) * 0.5f
+        };
+        const float r = 0.5f * std::sqrt(
+            (model.header().max[0] - model.header().min[0]) * (model.header().max[0] - model.header().min[0]) +
+            (model.header().max[1] - model.header().min[1]) * (model.header().max[1] - model.header().min[1]) +
+            (model.header().max[2] - model.header().min[2]) * (model.header().max[2] - model.header().min[2]));
+        camera.focus = c;
+        camera.distance = std::max(r * 2.5f, 1.0f);
+        selectedId = 0xffffffffu;
+        modelPath = path;
+        std::printf("[hud] loaded %s (instances=%zu tiles=%zu)\n",
+                    std::filesystem::path(path).filename().string().c_str(),
+                    model.instanceCount(), model.tileCount());
+        return true;
+    };
+
+    const uint64_t modelTriangles = totalTriangles(model);
+
     const auto benchStart = std::chrono::high_resolution_clock::now();
     std::vector<double> frameTimes;
     size_t frameIndex = 0;
     uint32_t lastFrameVisible = 0;
+    uint32_t lastOcclTiles = 0;
     double hudAccum = 0.0;
     // Hoisted out of the frame loop so the validation pass can replay the
     // last camera setup.
     float view[16], proj[16], viewProj[16], frustum[24];
-    Vec3 eye = center;
+    viewer::vec3 eyePos = center;
 
     while (!done)
     {
@@ -407,25 +583,114 @@ int main(int argc, char** argv)
         processEvents();
         gc->makeCurrent();
 
-        eye = {
-            focus.x + orbitDistance * std::cos(orbitPitch) * std::sin(orbitYaw),
-            focus.y + orbitDistance * std::cos(orbitPitch) * std::cos(orbitYaw),
-            focus.z + orbitDistance * std::sin(orbitPitch)
-        };
-        lookAt(eye, focus, {0, 0, 1}, view);
-        perspective(0.9f, static_cast<float>(width) / height, 0.1f,
-                    std::max(radius * 20.0f, 100.0f), proj);
-        multiply(proj, view, viewProj);
-        buildFrustum(viewProj, frustum);
-        const std::vector<uint8_t>& activation = scheduler.update(0);
+        eyePos = camera.eye();
+        const viewer::mat4 viewM = viewer::lookAtRH(eyePos, camera.focus, viewer::vec3(0, 0, 1));
+        const viewer::mat4 projM = viewer::perspectiveZO(0.9f, static_cast<float>(width) / height, 0.1f,
+                                   std::max(radius * 20.0f, 100.0f));
+        const viewer::mat4 vp = projM * viewM;
+        viewer::flatten(viewM, view);
+        viewer::flatten(projM, proj);
+        viewer::flatten(vp, viewProj);
+        viewer::buildFrustum(vp, frustum);
+        const std::vector<uint8_t>& activation = scheduler->update(0);
 
         ::glViewport(0, 0, width, height);
         ::glClearColor(0.055f, 0.065f, 0.085f, 1.0f);
         ::glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-        pipeline.render(g, viewProj, frustum, &eye.x, activation, selectedId);
-        pipeline.pollGpuCullMs(g);
-        pipeline.pollInstanceCullMs(g);
+        if (occlusion)
+        {
+            const viewer::vec3 e = camera.eye();
+            lastOcclTiles = occlusion->compute(viewProj, frustum, &e.x);
+            pipeline->setExternalTileMask(occlusion->mask());
+        }
+        pipeline->render(g, viewProj, frustum, &eyePos.x, activation, selectedId);
+        pipeline->pollGpuCullMs(g);
+        pipeline->pollInstanceCullMs(g);
+
+        // --- HUD -------------------------------------------------------------
+        if (hudReady)
+        {
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui_ImplWin32_NewFrame();
+            ImGui::NewFrame();
+
+            // UE-style statistics, top-right.
+            if (frameTimes.size() > 2)
+            {
+                std::vector<double> intervals;
+                intervals.reserve(frameTimes.size() - 1);
+                for (size_t i = 1; i < frameTimes.size(); ++i)
+                    intervals.push_back(frameTimes[i] - frameTimes[i - 1]);
+                std::sort(intervals.begin(), intervals.end());
+                const double p50 = intervals[intervals.size() / 2];
+                const double fps = 1000.0 / p50;
+                ImGui::SetNextWindowPos(ImVec2(static_cast<float>(width) - 300.0f, 10.0f), ImGuiCond_FirstUseEver);
+                ImGui::SetNextWindowSize(ImVec2(290, 300), ImGuiCond_FirstUseEver);
+                ImGui::Begin("Statistics", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+                ImGui::Text("FPS            %.1f", fps);
+                ImGui::Text("Frame time     %.3f ms", p50);
+                ImGui::Text("Game (CPU)     %.3f ms", pipeline->stats().cullMs + pipeline->stats().drawMs);
+                ImGui::Text("Draw submit    %.3f ms", pipeline->stats().drawMs);
+                ImGui::Separator();
+                ImGui::Text("Triangles      %llu", static_cast<unsigned long long>(modelTriangles));
+                ImGui::Text("Instances      %u / %zu visible", lastFrameVisible, model.instanceCount());
+                if (model.tileCount() > 0)
+                {
+                    if (occlusion)
+                        ImGui::Text("Tiles          %u / %zu (occlusion)", lastOcclTiles, model.tileCount());
+                    else
+                        ImGui::Text("Tiles          %u / %zu (frustum)",
+                                    countVisibleTiles(model, frustum), model.tileCount());
+                }
+                ImGui::Text("Draw calls     %u", pipeline->stats().drawCalls);
+                ImGui::Text("Cull (GPU)     %.3f ms", pipeline->stats().avgGpuCullMs());
+                ImGui::Text("Cull p2 (GPU)  %.3f ms", pipeline->stats().avgGpuInstanceCullMs());
+                ImGui::Separator();
+                ImGui::Text("GL memory      %.1f MB",
+                            pipeline->buffers().glBufferBytes / (1024.0 * 1024.0));
+                ImGui::Text("RSS            %.1f MB", processRssMb());
+                ImGui::End();
+            }
+
+            // File loading panel, top-left.
+            ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
+            ImGui::SetNextWindowSize(ImVec2(300, 380), ImGuiCond_FirstUseEver);
+            ImGui::Begin("Load model", nullptr, ImGuiWindowFlags_None);
+            if (convertJob.active)
+            {
+                ImGui::Text("转换中（fbx2fvm）...");
+                if (WaitForSingleObject(convertJob.pi.hProcess, 0) == WAIT_OBJECT_0)
+                {
+                    CloseHandle(convertJob.pi.hProcess);
+                    CloseHandle(convertJob.pi.hThread);
+                    convertJob.active = false;
+                    refreshFileLists();
+                    loadModel(convertJob.outputPath);
+                }
+            }
+            if (ImGui::CollapsingHeader("FVM (直接加载)", ImGuiTreeNodeFlags_DefaultOpen))
+            {
+                for (const ModelEntry& e : fvmFiles)
+                {
+                    if (ImGui::Selectable(e.label.c_str(), false) && !convertJob.active)
+                        loadModel(e.path);
+                }
+            }
+            if (ImGui::CollapsingHeader("FBX (转换后加载)"))
+            {
+                for (const ModelEntry& e : fbxFiles)
+                {
+                    if (ImGui::Selectable(e.label.c_str(), false) && !convertJob.active)
+                        startConvert(e);
+                }
+            }
+            ImGui::End();
+
+            ImGui::Render();
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        }
+
         gc->swapBuffers();
 
         const double frameMs = std::chrono::duration<double, std::milli>(
@@ -440,12 +705,12 @@ int main(int argc, char** argv)
             // Non-blocking readback: the fence tells us which ring slot has
             // already finished on the GPU, so the HUD never stalls the loop.
             uint64_t visible = 0;
-            if (pipeline.pollVisibleCount(g, &visible))
+            if (pipeline->pollVisibleCount(g, &visible))
                 lastFrameVisible = static_cast<uint32_t>(visible);
             std::printf("[hud] fps=%.1f cull=%.3fms draw=%.3fms active=%zu/%zu visible=%u selected=%s\n",
                         1000.0 / (hudAccum / static_cast<double>(frameIndex)),
-                        pipeline.stats().cullMs, pipeline.stats().drawMs,
-                        scheduler.activeInstanceCount(), model.instanceCount(),
+                        pipeline->stats().cullMs, pipeline->stats().drawMs,
+                        scheduler->activeInstanceCount(), model.instanceCount(),
                         lastFrameVisible,
                         selectedId == 0xffffffffu ? "-" : std::to_string(selectedId).c_str());
             hudAccum = 0.0;
@@ -475,18 +740,18 @@ int main(int argc, char** argv)
                     std::sqrt(var / intervals.size()));
         std::printf("[fvm_viewer] cull=%.3f ms draw=%.3f ms drawCalls=%u gpu-cull=%.3f ms "
                     "gpu-cull-p2=%.3f ms (n=%u/%u)\n",
-                    pipeline.stats().cullMs, pipeline.stats().drawMs,
-                    pipeline.stats().drawCalls,
-                    pipeline.stats().avgGpuCullMs(),
-                    pipeline.stats().avgGpuInstanceCullMs(),
-                    pipeline.stats().gpuCullSamples,
-                    pipeline.stats().gpuInstanceCullSamples);
+                    pipeline->stats().cullMs, pipeline->stats().drawMs,
+                    pipeline->stats().drawCalls,
+                    pipeline->stats().avgGpuCullMs(),
+                    pipeline->stats().avgGpuInstanceCullMs(),
+                    pipeline->stats().gpuCullSamples,
+                    pipeline->stats().gpuInstanceCullSamples);
         std::printf("[fvm_viewer] active instances=%zu/%zu tiles=%zu visible(last)=%u\n",
-                    scheduler.activeInstanceCount(), model.instanceCount(),
-                    scheduler.update(0).size(),
-                    static_cast<uint32_t>(pipeline.readVisibleCount(g)));
+                    scheduler->activeInstanceCount(), model.instanceCount(),
+                    scheduler->update(0).size(),
+                    static_cast<uint32_t>(pipeline->readVisibleCount(g)));
         std::printf("[fvm_viewer] gl-buffer=%.1f MB (VBO/EBO compressed + SSBOs + commands)\n",
-                    static_cast<double>(pipeline.buffers().glBufferBytes) / (1024.0 * 1024.0));
+                    static_cast<double>(pipeline->buffers().glBufferBytes) / (1024.0 * 1024.0));
         const gpu::GpuMemoryInfo vram = gpu::probeGpuMemory(g);
         if (vram.available && vram.usedMb >= 0.0)
             std::printf("[fvm_viewer] vram: %s used=%.1f MB free=%.1f MB\n",
@@ -497,6 +762,9 @@ int main(int argc, char** argv)
         else
             std::printf("[fvm_viewer] vram: unavailable (shared-memory iGPU); "
                         "gl-buffer bytes are the memory metric\n");
+        if (occlusion)
+            std::printf("[fvm_viewer] cpu-occlusion: %u/%zu tiles passed (avg %.3f ms/frame)\n",
+                        lastOcclTiles, model.tileCount(), occlusion->lastCpuMs());
         if (model.tileCount() > 0)
             std::printf("[fvm_viewer] tiles visible (last frustum)=%u/%zu\n",
                         countVisibleTiles(model, frustum), model.tileCount());
@@ -506,18 +774,19 @@ int main(int argc, char** argv)
     {
         // The camera is the one the last frame used, so the same matrices
         // apply and only the cursor pixel has to be resolved.
-        float pickView[16], pickProj[16], pickVP[16], pickFrustum[24];
-        lookAt(eye, focus, {0, 0, 1}, pickView);
-        perspective(0.9f, static_cast<float>(width) / height, 0.1f,
-                    std::max(radius * 20.0f, 100.0f), pickProj);
-        multiply(pickProj, pickView, pickVP);
-        buildFrustum(pickVP, pickFrustum);
-        pipeline.renderPick(g, pickVP, pickFrustum, &eye.x, scheduler.update(0),
+        const viewer::mat4 vp = viewer::perspectiveZO(0.9f, static_cast<float>(width) / height, 0.1f,
+                           std::max(radius * 20.0f, 100.0f)) *
+                           viewer::lookAtRH(camera.eye(), camera.focus, viewer::vec3(0, 0, 1));
+        float pickVP[16], pickFrustum[24];
+        viewer::flatten(vp, pickVP);
+        viewer::buildFrustum(vp, pickFrustum);
+        const viewer::vec3 eyeNow = camera.eye();
+        pipeline->renderPick(g, pickVP, pickFrustum, &eyeNow.x, scheduler->update(0),
                             &pickTarget, pickX, pickY);
         const uint32_t encoded = pickTarget.read(g);
         std::printf("[pick-test] x=%d y=%d encoded=%u instance=%u\n",
                     pickX, pickY, encoded, encoded ? encoded - 1u : 0xffffffffu);
-        if (encoded) printProperties(properties, encoded - 1u);
+        if (encoded) printProperties(*properties, encoded - 1u);
     }
 
     if (validate)
@@ -528,7 +797,7 @@ int main(int argc, char** argv)
         uint64_t visibleTotal = 0;
         uint64_t submittedTotal = 0;
         std::string validationError;
-        const bool ok = pipeline.validateVisibleCounts(g, &validationError,
+        const bool ok = pipeline->validateVisibleCounts(g, &validationError,
                                                        &visibleTotal, &submittedTotal);
         std::printf("[validate] cull-outputs %s visible=%llu submitted=%llu geometries=%zu\n",
                     ok ? "PASS" : "FAIL",
@@ -543,11 +812,11 @@ int main(int argc, char** argv)
         if (ok && model.instanceCount() > 0)
         {
             const uint32_t victim = static_cast<uint32_t>(model.instanceCount() / 2);
-            pipeline.setVisible(victim, false, g);
-            pipeline.render(g, viewProj, frustum, &eye.x, scheduler.update(0), selectedId);
+            pipeline->setVisible(victim, false, g);
+            pipeline->render(g, viewProj, frustum, &eyePos.x, scheduler->update(0), selectedId);
             uint64_t afterHide = 0;
             uint64_t afterHideSubmitted = 0;
-            const bool hideOk = pipeline.validateVisibleCounts(g, &validationError,
+            const bool hideOk = pipeline->validateVisibleCounts(g, &validationError,
                                                                &afterHide, &afterHideSubmitted);
             const bool dropped = hideOk && afterHide + 1 == visibleTotal;
             std::printf("[validate] hide-instance %s visible=%llu submitted=%llu (expected %llu)\n",
@@ -558,11 +827,25 @@ int main(int argc, char** argv)
             if (!dropped)
                 std::printf("[validate] hiding instance %u did not change the visible count: %s\n",
                             victim, validationError.c_str());
-            pipeline.setVisible(victim, true, g);
+            pipeline->setVisible(victim, true, g);
         }
     }
 
+    if (hudReady)
+    {
+        ImGui_ImplOpenGL3_Shutdown();
+        ImGui_ImplWin32_Shutdown();
+        ImGui::DestroyContext();
+        if (g_prevWndProc && hwnd)
+            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_prevWndProc));
+    }
     pickTarget.destroy(g);
-    pipeline.release(g);
+    pipeline->release(g);
+    if (convertJob.active)
+    {
+        TerminateProcess(convertJob.pi.hProcess, 1);
+        CloseHandle(convertJob.pi.hProcess);
+        CloseHandle(convertJob.pi.hThread);
+    }
     return 0;
 }

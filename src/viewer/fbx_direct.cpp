@@ -19,6 +19,7 @@
 //              [--instances <count>]
 
 #include "gl_core.h"
+#include "viewer_common.h"
 
 #include <osg/GraphicsContext>
 #include <osg/Timer>
@@ -50,58 +51,6 @@ struct DrawArraysIndirectCommand
     uint32_t baseInstance;
 };
 static_assert(sizeof(DrawArraysIndirectCommand) == 16);
-
-struct Vec3 { float x, y, z; };
-
-Vec3 normalize(Vec3 v)
-{
-    const float len = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z) + 1e-8f;
-    return {v.x / len, v.y / len, v.z / len};
-}
-
-Vec3 cross(Vec3 a, Vec3 b)
-{
-    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
-}
-
-float dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-
-// Column-major matrices, matching GLSL uniform layout.
-void perspective(float fovy, float aspect, float nearPlane, float farPlane, float m[16])
-{
-    const float f = 1.0f / std::tan(fovy * 0.5f);
-    std::memset(m, 0, sizeof(float) * 16);
-    m[0] = f / aspect;
-    m[5] = f;
-    m[10] = (farPlane + nearPlane) / (nearPlane - farPlane);
-    m[11] = -1.0f;
-    m[14] = 2.0f * farPlane * nearPlane / (nearPlane - farPlane);
-}
-
-void lookAt(Vec3 eye, Vec3 center, Vec3 up, float m[16])
-{
-    const Vec3 f = normalize({center.x - eye.x, center.y - eye.y, center.z - eye.z});
-    const Vec3 s = normalize(cross(f, up));
-    const Vec3 u = cross(s, f);
-    m[0] = s.x; m[1] = u.x; m[2] = -f.x; m[3] = 0.0f;
-    m[4] = s.y; m[5] = u.y; m[6] = -f.y; m[7] = 0.0f;
-    m[8] = s.z; m[9] = u.z; m[10] = -f.z; m[11] = 0.0f;
-    m[12] = -dot(s, eye);
-    m[13] = -dot(u, eye);
-    m[14] = dot(f, eye);
-    m[15] = 1.0f;
-}
-
-void multiply(const float a[16], const float b[16], float out[16])
-{
-    for (int c = 0; c < 4; ++c)
-        for (int r = 0; r < 4; ++r)
-        {
-            float sum = 0.0f;
-            for (int k = 0; k < 4; ++k) sum += a[k * 4 + r] * b[c * 4 + k];
-            out[c * 4 + r] = sum;
-        }
-}
 
 // The mesh-reading helpers below mirror the converter's
 // (src/converter/main.cpp) - including the index-space semantics: ufbx
@@ -425,9 +374,10 @@ int main(int argc, char** argv)
     const uint64_t glBufferBytes =
         static_cast<uint64_t>(vboBytes) + static_cast<uint64_t>(cmdBytes);
 
-    // Camera framing: identical formulas to fvm_viewer (header AABB center,
-    // half-diagonal radius, 2.5x default distance, 0.9 rad vertical fov).
-    const Vec3 center = {
+    // Camera framing: identical formulas to fvm_viewer (translation-only
+    // scene AABB center, half-diagonal radius, 2.5x default distance, 0.9 rad
+    // vertical fov), now expressed with the shared glm helpers.
+    const viewer::vec3 center = {
         (boundsMin[0] + boundsMax[0]) * 0.5f,
         (boundsMin[1] + boundsMax[1]) * 0.5f,
         (boundsMin[2] + boundsMax[2]) * 0.5f
@@ -437,10 +387,12 @@ int main(int argc, char** argv)
         (boundsMax[1] - boundsMin[1]) * (boundsMax[1] - boundsMin[1]) +
         (boundsMax[2] - boundsMin[2]) * (boundsMax[2] - boundsMin[2]));
 
-    float orbitYaw = 0.0f;
-    float orbitPitch = 0.35f;
-    float orbitDistance = std::max(radius * 2.5f * orbitDistanceScale, 1.0f);
-    Vec3 focus = center;
+    viewer::OrbitCamera camera;
+    camera.focus = center;
+    camera.yaw = 0.0f;
+    camera.pitch = 0.35f;
+    camera.distance = std::max(radius * 2.5f * orbitDistanceScale, 1.0f);
+    const float minDistance = std::max(radius * 0.01f, 0.001f);
     bool dragging = false;
     bool dragMoved = false;
     float lastX = 0.0f, lastY = 0.0f;
@@ -471,8 +423,7 @@ int main(int argc, char** argv)
                     const float dx = ev->getX() - lastX;
                     const float dy = ev->getY() - lastY;
                     if (std::fabs(dx) + std::fabs(dy) > 1.0f) dragMoved = true;
-                    orbitYaw -= dx * 0.006f;
-                    orbitPitch = std::max(-1.5f, std::min(1.5f, orbitPitch + dy * 0.006f));
+                    camera.orbit(dx, dy);
                     lastX = ev->getX(); lastY = ev->getY();
                 }
                 break;
@@ -482,10 +433,10 @@ int main(int argc, char** argv)
                 break;
             case osgGA::GUIEventAdapter::SCROLL:
                 if (ev->getScrollingMotion() == osgGA::GUIEventAdapter::SCROLL_UP)
-                    orbitDistance *= 0.88f;
+                    camera.zoom(0.88f);
                 else if (ev->getScrollingMotion() == osgGA::GUIEventAdapter::SCROLL_DOWN)
-                    orbitDistance *= 1.14f;
-                orbitDistance = std::max(orbitDistance, radius * 0.01f);
+                    camera.zoom(1.14f);
+                camera.distance = std::max(camera.distance, minDistance);
                 break;
             case osgGA::GUIEventAdapter::KEYDOWN:
                 if (ev->getKey() == osgGA::GUIEventAdapter::KEY_Escape) done = true;
@@ -529,8 +480,6 @@ int main(int argc, char** argv)
     double hudAccum = 0.0;
     double drawAccum = 0.0;
     double totalDrawMs = 0.0;
-    float view[16], proj[16], viewProj[16];
-    Vec3 eye = center;
 
     while (!done)
     {
@@ -538,15 +487,14 @@ int main(int argc, char** argv)
         processEvents();
         gc->makeCurrent();
 
-        eye = {
-            focus.x + orbitDistance * std::cos(orbitPitch) * std::sin(orbitYaw),
-            focus.y + orbitDistance * std::cos(orbitPitch) * std::cos(orbitYaw),
-            focus.z + orbitDistance * std::sin(orbitPitch)
-        };
-        lookAt(eye, focus, {0, 0, 1}, view);
-        perspective(0.9f, static_cast<float>(width) / height, 0.1f,
-                    std::max(radius * 20.0f, 100.0f), proj);
-        multiply(proj, view, viewProj);
+        const viewer::vec3 eyePos = camera.eye();
+        const viewer::mat4 viewM = viewer::lookAtRH(
+            eyePos, camera.focus, viewer::vec3(0.0f, 0.0f, 1.0f));
+        const viewer::mat4 projM = viewer::perspectiveZO(
+            0.9f, static_cast<float>(width) / height, 0.1f,
+            std::max(radius * 20.0f, 100.0f));
+        float viewProj[16];
+        viewer::flatten(projM * viewM, viewProj);
 
         ::glViewport(0, 0, width, height);
         ::glClearColor(0.055f, 0.065f, 0.085f, 1.0f);
@@ -557,7 +505,7 @@ int main(int argc, char** argv)
         g->glUniformMatrix4fv(g->glGetUniformLocation(program, "uViewProj"),
                               1, GL_FALSE, viewProj);
         g->glUniform3f(g->glGetUniformLocation(program, "uCameraPos"),
-                       eye.x, eye.y, eye.z);
+                       eyePos.x, eyePos.y, eyePos.z);
         g->glUniform1ui(g->glGetUniformLocation(program, "uSelectedId"), 0xffffffffu);
         g->glBindVertexArray(vao);
         g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf);

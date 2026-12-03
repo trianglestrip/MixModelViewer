@@ -89,7 +89,43 @@ use the Visual Studio generator.
 - No git push without explicit approval.
 - Record durable decisions in this file and in `.workbuddy/memory/`.
 
-## 6. 当前状态（2026-12-03，第 4 轮，端到端验证）
+## 6. 当前状态（2026-12-04，第 5 轮，glm/ImGui/遮挡剔除）
+
+### 6.1 第 5 轮新增（glm + 解耦 + ImGui HUD + CPU 遮挡剔除）
+
+- **glm 引入与数学解耦**：新建 `src/viewer/viewer_common.h`（共享
+  perspectiveZO/lookAtRH/flatten/buildFrustum/OrbitCamera，glm 列主序，
+  等价性经手算验证）；fvm_viewer 与 fbx_direct 的全部手写矩阵/向量代码
+  删除，统一走 glm（vcpkg）。相机构造、事件处理、uniform 上传全量替换。
+- **fvm_viewer 生命周期改 unique_ptr**：Pipeline/ProgressiveScheduler/
+  PropertyQuery 含 `const fvm::Model&` 引用成员（拷贝/移动赋值被隐式删除），
+  HUD 文件加载的模型重建改为 `make_unique` 重建。
+- **ImGui HUD**（vendored `third_party/imgui` v1.91.8 core + win32/opengl3
+  backends）：Win32 WndProc 子类化（ImGui 先吃输入再转发 OSG，互不干扰），
+  `io.WantCaptureMouse/Keyboard` 时跳过 orbit/pick/键控；SimSun 字体
+  （`assets/fonts/simsun.ttc` 拷贝至 exe 目录 fonts/，自定义 CJK glyph
+  ranges）；右上 UE 风格 Statistics 面板（FPS/p50/Game CPU/Draw submit/
+  Triangles/Tiles occlusion or frustum/Draw calls/Cull GPU/GL memory/RSS）；
+  左上 Load model 面板（扫描 repoAssets/models、models/external、output 与
+  exe 目录 uigen_*.fvm；fbx 条目经 CreateProcessA 起同目录 fbx2fvm 转换、
+  帧循环 poll 完成后自动 loadModel；退出时 TerminateProcess 未完成转换）。
+- **CPU 软件遮挡剔除落地**（`src/gpu/occlusion.h/.cpp` + `Pipeline::
+  setExternalTileMask` + `--cpu-occlusion` / `--occlusion-res WxH` /
+  `--orbit-pitch` CLI）：160x90 远深度缓冲、近到远级联、单趟判定即写入、
+  掩码直写 tileVisibleSsbo 跳过 GPU phase 1（shader 零改动）。验证期修复
+  三个光栅化 bug（空白像素写入门、四边形条带拆分漏盖楔形区、边函数符号
+  反转），算法由 `tools/occlusion_unit_test.py` 双盒场景验证。**实测当前
+  资产遮挡增益为 0**——根因是 Morton-chunk tile 分桶使 tile AABB 沿深度
+  交错/跨层（详见 BENCHMARK 第 11 节与 PARITY_ROADMAP 4.3 落地记录）；
+  空间网格分桶列为分桶改进前置项。
+- 新工具：`tools/dump_tiles.py`（FVM tile 表 dump/布局分析）、
+  `tools/gen_occlusion_scene.py`（分层墙体场景生成）、
+  `tools/occlusion_unit_test.py`（遮挡算法 Python 精确副本单元测试）。
+- CMake：gpu_core 增 occlusion.cpp；fvm_viewer 增 imgui 源 + third_party/
+  imgui include + dwmapi/psapi 链接 + SimSun 字体 POST_BUILD 拷贝；gpu_core
+  PUBLIC include vcpkg 根（glm 与 OSG 同树）。
+
+### 6.2 第 4 轮（2026-12-03）遗留记录
 
 - FVM v3 格式（含空间 tile 表 section）、FBX->FVM 转换器（ufbx + Taskflow +
   Morton tiling）、两阶段 GPU 剔除（tile AABB 预处理 + 子块化实例 pass）、
@@ -111,8 +147,7 @@ use the Visual Studio generator.
   修复后 cube 水密（18 条几何边全 2 次）、有向体积 8.000、multigeom 逐几何
   缩放体积吻合；`tools/check_triangles.py` 作为拓扑回归闸门。
 - 四份技术文档（BENCHMARK / ARCHITECTURE / NAVISWORKS_PIPELINE /
-  PARITY_ROADMAP）已全部中文化；PARITY_ROADMAP 新增 4.3「CPU 软件遮挡剔除
-  （Navisworks 式对照实现）」P1 工作项。
+  PARITY_ROADMAP）已全部中文化。
 - 310k 实例合成 FBX（59.9 MB）约 1.8 s 转换为约 40.6 MB FVM；100% 节点映射
   为实例。ufbx 解析约占 85%。
 - viewer 通过 mmap 0.2-0.7 ms 加载 FVM，自持
@@ -129,6 +164,10 @@ use the Visual Studio generator.
   回归在两个合成场景运行。
 - 真实资产：六个外部 FBX（车辆、Mixamo 角色、头部扫描；见
   `assets/models/external/SOURCES.md`）全部转换渲染；ferrari 全闸门通过。
+- **第 5 轮补齐**：实例变换完整烘焙已落地——转换器从 `geometry_to_world`
+  的 3x3 提取均匀 scale（列长）+ 四元数（列主序 Shepperd 法，round-trip
+  误差 2.22e-07），det<0 折叠为负 scale；`--instances` 复刻转换器实例循环。
+  fbx_direct 同步 corner 索引修复。
 - 已知限制：
   - GL 上下文运行在 Intel iGPU；目标 GPU 数据须在 RTX 2060 / Quadro RTX 6000
     实测——尤其是 tile 剔除结论（BENCHMARK 9.6），Intel 驱动表现出 legacy
@@ -136,12 +175,12 @@ use the Visual Studio generator.
   - `nvidia-smi` 的 GPU 利用率/显存描述的是 MX550 而非实际渲染设备，报告为
     不可用；Intel 驱动的 GL_ATI_meminfo 对 VBO 分配不敏感，以精确 GL 缓冲
     字节为权威指标。
-  - 实例变换仅取平移：节点旋转/缩放未进入 `InstanceRecord.q/scale`
-    （ferrari 类部件带旋转的模型会错位），蒙皮按 bind pose。
+  - 非均匀缩放（含 shear）未支持：实例记录只有均匀 scale + 四元数，det<0
+    折叠为镜像负 scale；蒙皮按 bind pose。
   - 尚无材质支持（bindless 材质表在 backlog）。
   - iGPU 单次基准方差 ±10-15%；采用 BENCHMARK 9.3 的交错 3 次取中位数协议。
-  - 转换器 mesh conditioning / 几何去重（PARITY_ROADMAP 3.2/3.3）与 CPU
-    软件遮挡剔除（4.3）是下一个 P1 项。
+  - 后续 P1/P2：mesh conditioning / 几何去重（PARITY_ROADMAP 3.2/3.3）、
+    空间网格 tile 分桶（遮挡剔除收益前置）、GPU Hi-Z（4.4）。
 
 ## 7. Git workflow
 

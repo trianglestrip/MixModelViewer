@@ -291,6 +291,11 @@ void Pipeline::resetSlot(osg::GLExtensions* g, unsigned int countBuffer, unsigne
     g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
 }
 
+void Pipeline::setExternalTileMask(std::vector<uint32_t> mask)
+{
+    _externalTileMask = std::move(mask);
+}
+
 void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
                     const float frustum[24], const std::vector<uint8_t>& tileActivation,
                     unsigned int countBuffer, unsigned int commandBuffer)
@@ -305,7 +310,20 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
     {
         allVisible = true;
     }
-    if (_buffers.tileCount > 0 && !allVisible)
+    if (!_externalTileMask.empty() && _buffers.tileCount > 0)
+    {
+        // CPU-computed mask (frustum + software occlusion, see
+        // OcclusionCuller): overwrite what the reset pass cleared and skip
+        // the GPU tile dispatch entirely. Phase 2 must read the mask, so
+        // allVisible is forced off.
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.tileVisibleSsbo);
+        g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                           static_cast<GLsizeiptr>(std::min(_externalTileMask.size(), _buffers.tileCount) * sizeof(uint32_t)),
+                           _externalTileMask.data());
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        allVisible = false;
+    }
+    else if (_buffers.tileCount > 0 && !allVisible)
     {
         g->glUseProgram(_tileCullProgram);
         g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.tileSsbo);
@@ -320,6 +338,7 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
         // compute dispatch.
         g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     }
+    _externalTileMask.clear();
 
     // --- Phase 2: per-tile instance pass ------------------------------------
     if (_timerActive) g->glQueryCounter(_tsA[_tsSlot], GL_TIMESTAMP);

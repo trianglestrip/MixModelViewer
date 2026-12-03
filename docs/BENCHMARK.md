@@ -406,3 +406,59 @@ mmap 打开。FVM 的转换成本为一次性：外部模型 15-90 ms，stress 3
 为四组合对比：视锥 / 视锥+tile / 视锥+CPU 遮挡 / 视锥+tile+CPU 遮挡，
 新增指标 `visible-tiles-after-occlusion` 与 `draw-verts`。详见
 `docs/PARITY_ROADMAP.md`。
+
+## 11. CPU 软件遮挡剔除（第 5 轮，2026-12-04）
+
+Navisworks 式 CPU 软件遮挡剔除已落地（`src/gpu/occlusion.h/.cpp`，160x90
+float32 远深度缓冲，近到远级联，保守光栅化 tile AABB，掩码经
+`Pipeline::setExternalTileMask` 直写 `tileVisibleSsbo`，shader 零改动）。
+实现期发现并修复了三个光栅化 bug（空白像素写入门失效、四边形条带拆分
+漏盖楔形区、边函数系数符号反转），算法级正确性由
+`tools/occlusion_unit_test.py` 的双盒场景验证（前盒可见、后盒被剔除）。
+详见 `docs/PARITY_ROADMAP.md` 4.3 的落地记录。
+
+### 11.1 实测结果
+
+| 场景 / 相机 | 遮挡 | 通过 tile | 可见实例 | 遮挡 CPU | 备注 |
+|---|---|---|---|---|---|
+| stress_310k 全景（2.5x 半径） | 关 | 303/303 | 310000 | - | 基线 |
+| stress_310k 全景 | 开 | 303/303 | 310000 | 2.8 ms/帧 | 无增益（正确：全景无遮挡） |
+| stress_310k 近景（0.35x） | 关 | 265/303 | 208120 | - | 视锥单独剔除 38 tile |
+| stress_310k 近景 | 开 | 265/303 | 208120 | 6.3 ms/帧 | **无增益**：遮挡器找到的 38 tile 与视锥重合 |
+| stress_310k 相机距离扫描 1.0→0.05x | 开 | 303/301/216/148/110 | - | 1.2-6.8 ms/帧 | 全部与视锥计数一致 |
+| occlusion_walls（6 面墙 6 tile） | 开 | 118/118→6/6 | 6144 | 0.043 ms/帧 | 无增益 |
+| occlusion_walls 近水平相机 | 开 | 117/118 | 118976 | 1.3 ms/帧 | 仅 1 tile |
+
+`occlusion_walls`（`tools/gen_occlusion_scene.py`，6 面墙 × 1024 实例、
+墙间距 240 ≫ tile 盒深 10）是为遮挡剔除专门构造的**无深度交错**场景——
+即便如此仍无增益，见 11.2 的根因分析。所有场景 validate PASS
+（cull-outputs / hide-instance），剔除掩码与 GPU phase 2 一致。
+
+### 11.2 结论：零增益的根因是 tile 分桶，不是遮挡器
+
+远深度判据（tile 被剔除 ⇔ 其 AABB 的 zMin 在**全部**覆盖像素上 ≥ 已记录
+zMax）要求前后 tile 的盒在深度上可分离且屏幕投影嵌套。当前转换器用
+Morton-chunk 分桶：三轴各自归一化到 21 bit 后 Z-order 对场景长宽比完全
+不可见——
+
+1. **密集体素场景（stress_310k）**：chunk ≈ 51 单位立方、间距 30，
+   相邻 tile 盒沿视线深度交错 21 单位；后置 tile 的 zMin 永远小于前置盒
+   的 zMax，判据数学上不可满足。
+2. **分层场景（occlusion_walls）**：Morton 排序把不同墙的实例混入同一
+   chunk（tile 盒 y 跨度实测 63-1200 单位，横跨 2-6 面墙），前后墙的
+   tile 划分不对齐，屏幕覆盖不嵌套。
+
+因此第 5 轮的落地结论是：**遮挡器机制正确、成本可控，但产生实际收益的
+前置条件是 tile 分桶尊重场景的空间结构**（空间网格分桶替代 Morton-chunk，
+见 PARITY_ROADMAP 4.3 的后续项）。遮挡器代码保留常驻，分桶改进后
+无需再改遮挡器即可生效。
+
+### 11.3 遮挡器成本画像（160x90 默认）
+
+- tile 数与投影面积主导成本：6 tile 全景 0.043 ms/帧；303 tile 近景
+  （tile 投影占满屏幕）6-7 ms/帧；全景远景 1.2-2.8 ms/帧。
+- `--occlusion-res` 实测：256x144 与 160x90 的剔除集合完全一致，
+  成本差约 2 倍（14.4 → 6.3 ms/帧 @ 303 tile 近景）；128x72 无进一步
+  收益（成本 ~6.3 ms 持平，剩余成本在近景大 tile 的整屏写入）。
+- 优化已落地：探针增量边函数（内环纯加法）+「判定即写入」单趟合并
+  （省一次全量光栅化）。进一步优化需 CPU Hi-Z 分级（列入 P2）。

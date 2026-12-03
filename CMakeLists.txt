@@ -79,13 +79,14 @@ add_library(gpu_core STATIC
     src/gpu/gl_core.cpp
     src/gpu/gpu_resources.cpp
     src/gpu/pipeline.cpp
+    src/gpu/occlusion.cpp
 )
 target_include_directories(gpu_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/taskflow"
-)
+    "${OSG_INCLUDE_DIR}")  # glm ships next to OSG in the vcpkg tree
 # The shaders are loaded at runtime. Bake in the build directory so the
 # viewer does not depend on the current working directory.
 target_compile_definitions(gpu_core PUBLIC
@@ -94,10 +95,32 @@ target_compile_definitions(gpu_core PUBLIC
 target_link_libraries(gpu_core PUBLIC osg_bundle fvm_core)
 
 # -----------------------------------------------------------------------------
-# fvm_viewer: OSG viewer for .fvm with benchmark HUD.
+# fvm_viewer: OSG viewer for .fvm with the ImGui HUD (font panel + UE-style
+# statistics overlay). ImGui is vendored under third_party/imgui (core +
+# win32/opengl3 backends); the UI font (SimSun) is copied next to the exe.
 # -----------------------------------------------------------------------------
-add_executable(fvm_viewer src/viewer/main.cpp)
-target_link_libraries(fvm_viewer PRIVATE gpu_core)
+add_executable(fvm_viewer
+    src/viewer/main.cpp
+    third_party/imgui/imgui.cpp
+    third_party/imgui/imgui_demo.cpp
+    third_party/imgui/imgui_draw.cpp
+    third_party/imgui/imgui_tables.cpp
+    third_party/imgui/imgui_widgets.cpp
+    third_party/imgui/backends/imgui_impl_opengl3.cpp
+    third_party/imgui/backends/imgui_impl_win32.cpp
+)
+target_include_directories(fvm_viewer PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui")
+target_link_libraries(fvm_viewer PRIVATE gpu_core dwmapi psapi)
+# SimSun for the HUD: CJK labels need it, and it is a system font we ship
+# as a project asset so the exe does not depend on C:\Windows\Fonts lookup.
+add_custom_command(TARGET fvm_viewer POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:fvm_viewer>/fonts"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/simsun.ttc"
+        "$<TARGET_FILE_DIR:fvm_viewer>/fonts/simsun.ttc"
+    COMMENT "Copying SimSun font for fvm_viewer"
+)
 
 # -----------------------------------------------------------------------------
 # fbx_direct: naive "FBX as loaded" baseline renderer. Loads an .fbx straight
