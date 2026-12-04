@@ -48,6 +48,7 @@ benchmark_*.json
 *.glb
 *.gltf
 *.fbx
+*.ifc
 !assets/models/README.md
 
 # ---------------------------------------------------------------------------

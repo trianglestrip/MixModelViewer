@@ -43,3 +43,25 @@ f00e5b65fface7d30beeb96b7469f129809810020b694af53c7e25affcb6762c  warrior.fbx
 - quaternius.com (CC0 packs with FBX): TLS connection blocked in this
   environment (curl exit 35). Not downloaded.
 - Autodesk FBX SDK sample downloads: require developer login. Not used.
+
+## IFC BIM sources (DigitalHub, RWTH Aachen)
+
+Real-world building services models (not FBX; consumed via `tools/ifc2fvm.py`,
+which tessellates with ifcopenshell 0.9 and chains the repo's `fbx2fvm.exe`).
+Fetched from `raw.githubusercontent.com` (repo: RWTH-E3D/DigitalHub, master).
+
+| File | Size (bytes) | Content |
+|---|---|---|
+| DigitalHub_FM-SAN_v2.ifc | 25,178,864 | Sanitary / drainage system of the RWTH DigitalHub building |
+| DigitalHub_FM-HZG_v2.ifc | 20,890,415 | Heating / HVAC system of the RWTH DigitalHub building |
+
+License: RWTH-E3D/DigitalHub publishes the models for research and education
+(see the repo README). Not committed to this repo (large files; `.gitignore`
+covers `*.ifc`) - re-download or point `ifc2fvm.py` at any other IFC.
+
+## SHA-256
+
+```
+0b1d6b0abd8d4cc3f5f798c7581bed2b39b40110ba6348d5470bbef646cfed79  DigitalHub_FM-SAN_v2.ifc
+a5603e8f6aa4cbf63aece92f92f503e9a578702d8fe96a6d4661490f1843710d  DigitalHub_FM-HZG_v2.ifc
+```
