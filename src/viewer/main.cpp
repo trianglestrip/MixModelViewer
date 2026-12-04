@@ -45,6 +45,7 @@
 #include <osgViewer/api/Win32/GraphicsWindowWin32>
 
 #include <windows.h>
+#include <conio.h>
 #include <psapi.h>
 
 #include <algorithm>
@@ -176,17 +177,31 @@ struct ConvertJob
 
 } // namespace
 
+// Keep the console window open long enough to read the usage/error message
+// when the exe is started by double click or drag & drop: the console dies
+// with the process, so a bare "return 1" looks like a crash. "pause" reads a
+// line from stdin, so script callers can redirect stdin from NUL to continue
+// immediately.
+static void pauseIfInteractive()
+{
+    std::system("pause");
+}
+
 int main(int argc, char** argv)
 {
-    if (argc < 2)
+    if (argc < 2 || (argc == 2 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0)))
     {
         std::fprintf(stderr,
-            "Usage: fvm_viewer <model.fvm> [--benchmark <seconds>] "
+            "Usage: fvm_viewer <model.fvm | model.fbx> [--benchmark <seconds>] "
             "[--all-tiles] [--no-frustum] [--pick-test] [--validate] "
             "[--orbit-distance-scale <f>] [--cpu-occlusion] "
             "[--occlusion-res <WxH>] [--profile-log <path.csv>] "
-            "[--no-backface] [--target-fps <fps>]\n");
-        return 1;
+            "[--no-backface] [--target-fps <fps>]\n"
+            "A .fbx path is converted with fbx2fvm.exe automatically before "
+            "opening (output lands next to this exe as uicli_<name>.fvm).\n");
+        if (argc < 2)
+            pauseIfInteractive();
+        return argc < 2 ? 1 : 0;
     }
 
     std::string modelPath = argv[1];
@@ -245,12 +260,67 @@ int main(int argc, char** argv)
     }
 
     // Absolute path of the executable dir; models are scanned relative to the
-    // repo layout (build/Release -> ../../assets/...), conversions land in
-    // the exe dir so nothing depends on the current working directory.
+    // executable location, so nothing depends on the current working
+    // directory. Asset root candidates cover every output layout: bin/
+    // (shipped runtime, exe two levels below the repo root is one level
+    // above it), build/Release (in-tree run), and a portable exeDir/assets.
     char exePath[MAX_PATH] = {};
     GetModuleFileNameA(nullptr, exePath, MAX_PATH);
     const std::string exeDir = std::filesystem::path(exePath).parent_path().string();
-    const std::string repoAssets = (std::filesystem::path(exeDir) / ".." / ".." / "assets").lexically_normal().string();
+    std::string repoAssets;
+    {
+        const std::filesystem::path exe = std::filesystem::path(exeDir);
+        const std::string candidates[] = {
+            (exe / ".." / "assets").lexically_normal().string(),
+            (exe / ".." / ".." / "assets").lexically_normal().string(),
+            (exe / "assets").lexically_normal().string(),
+        };
+        for (const std::string& c : candidates)
+            if (std::filesystem::exists(c)) { repoAssets = c; break; }
+        if (repoAssets.empty())
+            repoAssets = candidates[0];
+        std::printf("[fvm_viewer] assets root: %s\n", repoAssets.c_str());
+    }
+
+    // A command-line .fbx is converted first, mirroring what the HUD file
+    // panel does with its background job - dragging an FBX onto the exe
+    // therefore works end to end instead of failing the FVM header check.
+    if (_stricmp(std::filesystem::path(modelPath).extension().string().c_str(), ".fbx") == 0)
+    {
+        // The child converter runs with cwd = exeDir, so a relative input
+        // path would resolve against bin/ and fail; make it absolute first.
+        const std::string absInput = std::filesystem::absolute(modelPath).lexically_normal().string();
+        const std::string stem = std::filesystem::path(modelPath).stem().string();
+        const std::string converted = exeDir + "/uicli_" + stem + ".fvm";
+        // CreateProcessA may mutate the command line in place (LPSTR param),
+        // so the buffer must stay mutable.
+        std::string cmdline = "\"" + exeDir + "/fbx2fvm.exe\" \"" + absInput
+                            + "\" \"" + converted + "\" --threads 12";
+        std::printf("[fvm_viewer] input is FBX, converting with fbx2fvm...\n");
+        STARTUPINFOA si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessA(nullptr, cmdline.data(), nullptr, nullptr, FALSE, 0,
+                            nullptr, exeDir.c_str(), &si, &pi))
+        {
+            std::fprintf(stderr, "[fvm_viewer] failed to launch %s/fbx2fvm.exe\n", exeDir.c_str());
+            pauseIfInteractive();
+            return 2;
+        }
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        DWORD exitCode = 0;
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+        if (exitCode != 0)
+        {
+            std::fprintf(stderr, "[fvm_viewer] fbx2fvm conversion failed (exit %lu)\n",
+                         static_cast<unsigned long>(exitCode));
+            pauseIfInteractive();
+            return 2;
+        }
+        modelPath = converted;
+    }
 
     // Memory-mapped load: the model stays in the page cache and the GPU
     // buffers are filled straight from the mapped bytes.
@@ -260,6 +330,7 @@ int main(int argc, char** argv)
     if (!model.open(modelPath, &errorText))
     {
         std::fprintf(stderr, "[fvm_viewer] load failed: %s\n", errorText.c_str());
+        pauseIfInteractive();
         return 2;
     }
     const double loadMs = std::chrono::duration<double, std::milli>(
@@ -287,16 +358,22 @@ int main(int argc, char** argv)
     if (!gc.valid())
     {
         std::fprintf(stderr, "[fvm_viewer] failed to create OpenGL 4.6 context\n");
+        pauseIfInteractive();
         return 3;
     }
     gc->realize();
     gc->makeCurrent();
-    if (!gc->getState()) return 4;
+    if (!gc->getState())
+    {
+        pauseIfInteractive();
+        return 4;
+    }
     osg::RenderInfo ri(gc->getState(), nullptr);
     osg::GLExtensions* g = gpu::gl(ri);
     if (!g || !g->glMultiDrawElementsIndirect || !g->glDispatchCompute)
     {
         std::fprintf(stderr, "[fvm_viewer] GL 4.6 entry points unavailable\n");
+        pauseIfInteractive();
         return 4;
     }
     std::printf("[fvm_viewer] GL: %s\n",
@@ -375,6 +452,7 @@ int main(int argc, char** argv)
     {
         std::fprintf(stderr, "[fvm_viewer] pipeline init failed: %s\n",
                      errorText.empty() ? "(no message)" : errorText.c_str());
+        pauseIfInteractive();
         return 5;
     }
 
@@ -382,6 +460,7 @@ int main(int argc, char** argv)
     if (!pickTarget.initialize(g, width, height, &errorText))
     {
         std::fprintf(stderr, "[fvm_viewer] pick target failed: %s\n", errorText.c_str());
+        pauseIfInteractive();
         return 6;
     }
 
