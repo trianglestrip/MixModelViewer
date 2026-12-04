@@ -71,11 +71,41 @@ namespace {
 
 WNDPROC g_prevWndProc = nullptr;
 
-// ImGui gets every message first (so its input state stays current), then the
-// original OSG window procedure keeps driving the OSG event queue as before.
+// ImGui gets every message first (so its input state stays current). When a
+// HUD window owns the mouse/keyboard, the message must NOT also reach OSG:
+// otherwise clicking a file entry in the picker also fires OSG's PUSH/RELEASE,
+// and on RELEASE the scene pick runs a synchronous glReadPixels that freezes
+// the window. Forward only input that ImGui did not consume.
 LRESULT WINAPI viewerWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
+    const ImGuiIO* io = ImGui::GetCurrentContext() ? &ImGui::GetIO() : nullptr;
+    if (io)
+    {
+        switch (msg)
+        {
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONUP:
+        case WM_LBUTTONDBLCLK:
+        case WM_RBUTTONDOWN:
+        case WM_RBUTTONUP:
+        case WM_MBUTTONDOWN:
+        case WM_MBUTTONUP:
+        case WM_MOUSEMOVE:
+        case WM_MOUSEWHEEL:
+            if (io->WantCaptureMouse)
+                return 0;
+            break;
+        case WM_KEYDOWN:
+        case WM_KEYUP:
+        case WM_CHAR:
+            if (io->WantCaptureKeyboard)
+                return 0;
+            break;
+        default:
+            break;
+        }
+    }
     return CallWindowProcW(g_prevWndProc, hWnd, msg, wParam, lParam);
 }
 
@@ -205,6 +235,10 @@ static void printUsage()
 
 int main(int argc, char** argv)
 {
+    // Diagnostics are printed to stdout while the GUI runs; force unbuffered
+    // so redirected logs (or a console) show events immediately instead of
+    // being lost when the process is killed.
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc == 2 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0))
     {
         printUsage();
@@ -222,7 +256,7 @@ int main(int argc, char** argv)
     int occlusionW = 160, occlusionH = 90;
     float orbitDistanceScale = 1.0f;
     float orbitPitch = 0.35f;
-    float hudFontSize = 12.0f; // HUD text size in px (16 was too large)
+    float hudFontSize = 16.0f; // HUD text size in px (restored default)
     int pickX = width / 2, pickY = height / 2;
     std::string profileLogPath;
     bool cliNoBackface = false;
