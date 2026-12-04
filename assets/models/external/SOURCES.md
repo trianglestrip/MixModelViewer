@@ -65,3 +65,16 @@ covers `*.ifc`) - re-download or point `ifc2fvm.py` at any other IFC.
 0b1d6b0abd8d4cc3f5f798c7581bed2b39b40110ba6348d5470bbef646cfed79  DigitalHub_FM-SAN_v2.ifc
 a5603e8f6aa4cbf63aece92f92f503e9a578702d8fe96a6d4661490f1843710d  DigitalHub_FM-HZG_v2.ifc
 ```
+## IFC BIM sources
+
+| File | Size | Source | License | Content |
+|---|---|---|---|---|
+| HITOS_070308.ifc | 64,095,402 | RWTH Aachen DigitalHub | CC attribution per hub release | HITOS hospital building, 298x98x43 m, 2593 products |
+| DigitalHub_FM-HZG_v2.ifc | 20,890,415 | RWTH Aachen DigitalHub | CC attribution per hub release | DigitalHub facility management HZG, 69.8x34.2x17.3 m |
+| DigitalHub_FM-SAN_v2.ifc | 25,178,864 | RWTH Aachen DigitalHub | CC attribution per hub release | DigitalHub facility management SAN, 56.6x25.4x10.2 m |
+| S1_architectural.ifc | 342,657,851 | https://github.com/flinker-app/ifc-sample-files/releases/download/s1-v1/S1-01-O-S1-BWK-BIM-architectural---BIM-bouwkundig.zip | CC BY 4.0 (S1/Sixty5 by Stam + De Koning Bouw, published through buildingSMART) | S1/Sixty5 tower, architectural discipline, 16650 products |
+
+S1_Combined (1.59 GB IFC, all 42 disciplines merged) was evaluated and
+rejected for this 16 GB workstation: ifcopenshell reached 5.3 GB RSS with
+870 MB system memory free and the conversion was killed. The per-discipline
+S1-01 zip (62 MB) converts in 102 s with the streaming parallel iterator.
