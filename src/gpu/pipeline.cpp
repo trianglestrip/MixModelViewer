@@ -874,7 +874,6 @@ ProgressiveScheduler::ProgressiveScheduler(const fvm::Model& model, size_t budge
     for (size_t i = 0; i < count; ++i) maxTile = std::max(maxTile, instances[i].tileId);
     const size_t bucketCount = maxTile + 1;
     _tileActivation.assign(bucketCount, 0);
-    _renderActivation.assign(bucketCount, 0);
     _tileOrder.resize(bucketCount);
     _tileInstanceCount.assign(bucketCount, 0);
     _tileCenter.assign(bucketCount * 3, 0.0f);
@@ -981,7 +980,9 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
 
     // Activation is monotonic and order changes never reset already-active
     // tiles; the cursor walks the (re-sorted) order and budget only limits
-    // how many NEW instances this call may activate.
+    // how many NEW instances this call may activate. The full active set is
+    // always returned - interaction throttles the budget upstream (frame
+    // loop), it never hides geometry.
     size_t activated = 0;
     while (_cursor < _tileOrder.size() && activated < _budget)
     {
@@ -991,28 +992,6 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         activated += _tileInstanceCount[tile];
         _activeInstances += _tileInstanceCount[tile];
     }
-
-    // Interactive cap: render an eye-nearest subset of the full state while
-    // the user drags. The monotonic full activation is preserved, so ending
-    // the interaction restores every tile with no re-activation cost.
-    if (_interactiveCap > 0 && _activeInstances > _interactiveCap)
-    {
-        _renderActivation = _tileActivation;
-        size_t counted = 0;
-        for (uint32_t tile : _tileOrder)
-        {
-            if (!_renderActivation[tile]) continue;
-            if (counted + _tileInstanceCount[tile] > _interactiveCap)
-            {
-                _renderActivation[tile] = 0;
-                continue;
-            }
-            counted += _tileInstanceCount[tile];
-        }
-        _renderedInstances = counted;
-        return _renderActivation;
-    }
-    _renderedInstances = _activeInstances;
     return _tileActivation;
 }
 

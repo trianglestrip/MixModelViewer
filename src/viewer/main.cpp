@@ -685,19 +685,19 @@ int main(int argc, char** argv)
     constexpr size_t kMinSchedBudget = 256;
     constexpr size_t kMaxSchedBudget = 500000;
 
-    // Interactive degradation (Navisworks feel): every non-MOVE input marks
-    // lastInputTime; while the mark is fresh the rendered set is capped to
-    // an eye-nearest subset (ProgressiveScheduler::setInteractiveCap) and
-    // the cap itself is AIMD-tuned. After kInteractiveMs of stillness the
-    // cap lifts and the full progressive state is rendered again. Small
-    // models never degrade - the threshold keeps a 10-instance scene from
-    // flickering.
+    // Navisworks-aligned interaction: every non-MOVE input marks
+    // lastInputTime, and while the mark is fresh the streaming budget (how
+    // many NEW instances may activate per frame) is clamped to
+    // kInteractiveBudget. Geometry that is already active NEVER disappears -
+    // the scheduler's monotonic mask is always rendered in full - so
+    // orbiting a huge scene stays responsive without the "parts vanish from
+    // some viewpoints" artifact of hiding far tiles. After kInteractiveMs of
+    // stillness the clamp lifts and the AIMD loop converges to the full
+    // state at full speed.
     std::chrono::steady_clock::time_point lastInputTime =
         std::chrono::steady_clock::now();
     constexpr int kInteractiveMs = 300;
-    constexpr size_t kInteractiveMinInstances = 8192;
-    size_t interactiveCap = 0;
-    bool interactiveMode = true;
+    constexpr size_t kInteractiveBudget = 1024;
 
     // UI-facing events: producers (pick, HUD reload, conversion poll) emit
     // and slots wired further down react. Single-threaded by design; the
@@ -1274,45 +1274,20 @@ int main(int argc, char** argv)
         // fast frame cannot spike the next one. frameMs is the instantaneous
         // last-frame cost, which is what the deadline protects.
         //
-        // Interactive degradation (Navisworks feel): with fresh input the
-        // AIMD loop steers the interactive cap instead - the render shows an
-        // eye-nearest subset (ProgressiveScheduler::setInteractiveCap) while
-        // the full progressive state keeps advancing underneath; 300 ms of
-        // stillness lifts the cap and the same AIMD loop resumes on the full
-        // budget. The headless benchmark never receives input, so its
-        // numbers measure the undegraded path.
+        // Navisworks-aligned interaction: fresh input NEVER hides geometry.
+        // The scheduler's monotonic activation mask is rendered in full every
+        // frame; interaction only clamps the streaming budget (new instances
+        // per frame) to kInteractiveBudget, so navigation stays responsive on
+        // huge scenes while everything already visible stays visible. The
+        // clamp applies to the effective budget only - schedBudget keeps its
+        // AIMD trajectory, and after kInteractiveMs of stillness the clamp
+        // lifts and the full state converges at full speed.
         const auto sinceInputMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - lastInputTime).count();
-        const bool interacting = interactiveMode &&
-                                 sinceInputMs < kInteractiveMs &&
-                                 scheduler != nullptr &&
-                                 model.instanceCount() > kInteractiveMinInstances;
-        if (interacting)
+        const bool interacting = sinceInputMs < kInteractiveMs && scheduler != nullptr;
+        if (scheduler)
         {
-            // Enter the interactive regime at a quarter of the scene (the
-            // AIMD controller then tunes the cap against the same deadline).
-            if (interactiveCap == 0)
-                interactiveCap = std::max<size_t>(kMinSchedBudget,
-                                                  model.instanceCount() / 4);
-            if (targetFps > 0.0 && pipeline)
-            {
-                const double deadlineMs = 1000.0 / targetFps;
-                if (frameMs > deadlineMs * 1.10)
-                    interactiveCap = std::max<size_t>(kMinSchedBudget,
-                        static_cast<size_t>(static_cast<double>(interactiveCap) * 0.8));
-                else if (frameMs < deadlineMs * 0.75)
-                    interactiveCap = std::min<size_t>(
-                        std::max<size_t>(scheduler->activeInstanceCount(), kMinSchedBudget),
-                        static_cast<size_t>(static_cast<double>(interactiveCap) * 1.25) + 1);
-            }
-            scheduler->setInteractiveCap(interactiveCap);
-        }
-        else
-        {
-            interactiveCap = 0;
-            if (scheduler)
-                scheduler->setInteractiveCap(0);
-            if (targetFps > 0.0 && pipeline && !scheduler->complete())
+            if (targetFps > 0.0 && !scheduler->complete())
             {
                 const double deadlineMs = 1000.0 / targetFps;
                 if (frameMs > deadlineMs * 1.10)
@@ -1321,8 +1296,10 @@ int main(int argc, char** argv)
                 else if (frameMs < deadlineMs * 0.75)
                     schedBudget = std::min<size_t>(kMaxSchedBudget,
                         static_cast<size_t>(static_cast<double>(schedBudget) * 1.25) + 1);
-                scheduler->setBudget(schedBudget);
             }
+            scheduler->setBudget(interacting
+                                     ? std::min<size_t>(schedBudget, kInteractiveBudget)
+                                     : schedBudget);
         }
 
         // Close the per-frame profile snapshot now that every zone of this
