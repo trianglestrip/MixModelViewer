@@ -660,6 +660,25 @@ int main(int argc, char** argv)
 
     auto processEvents = [&]() {
         if (!events) return;
+        // Pump the Win32 message queue explicitly. The custom render loop
+        // never enters a GetMessage/PeekMessage pump (osgViewer::run() would,
+        // but this viewer owns its frame loop), so without this the queue
+        // backs up: WndProc never runs, ImGui/OSG never see mouse input and
+        // Windows ghosts the window as "not responding" while the render
+        // loop keeps spinning. Everything below - ImGui input state and the
+        // OSG event conversion in the window proc - only executes because
+        // DispatchMessageW drives it.
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+            if (msg.message == WM_QUIT)
+            {
+                done = true;
+                return;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
         events->frame(osg::Timer::instance()->time_s());
         osgGA::EventQueue::Events list;
         events->takeEvents(list);
