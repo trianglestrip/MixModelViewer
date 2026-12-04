@@ -82,10 +82,14 @@ struct OrbitCamera
             std::sin(pitch));
     }
 
+    // Drag-the-camera turntable (Navisworks feel): dragging right turns the
+    // camera right (scene flows left), dragging up tilts the camera down.
+    // User-verified sign convention; flipped once from the content-follows
+    // cursor feel that felt inverted in practice.
     void orbit(float dxPixels, float dyPixels)
     {
-        yaw -= dxPixels * 0.006f;
-        pitch = std::max(-1.5f, std::min(1.5f, pitch + dyPixels * 0.006f));
+        yaw += dxPixels * 0.006f;
+        pitch = std::max(-1.5f, std::min(1.5f, pitch - dyPixels * 0.006f));
     }
 
     // Multiplicative zoom; the caller clamps distance to its scene radius.

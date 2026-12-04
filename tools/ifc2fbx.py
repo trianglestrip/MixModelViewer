@@ -16,6 +16,7 @@ Requires Python 3.12 (ifcopenshell wheels): run with
 import argparse
 import hashlib
 import math
+import os
 import time
 from pathlib import Path
 
@@ -95,8 +96,14 @@ def decompose_trs(r3):
     return deg, scale
 
 
-def build_fbx(input_path, output_path, max_products=0, skip=0):
-    """Tessellate an IFC file and write an ASCII FBX. Returns (geoms, models)."""
+def build_fbx(input_path, output_path, max_products=0, skip=0, threads=0):
+    """Tessellate an IFC file and write an ASCII FBX. Returns (geoms, models).
+
+    Uses ifcopenshell's streaming iterator with num_threads workers: element
+    tessellations run in parallel C++ threads while only the current shape
+    lives in Python, so peak memory stays near one product's geometry instead
+    of the whole building.
+    """
     settings = ifcopenshell.geom.settings()
     try:
         settings.set("use-world-coords", False)
@@ -117,22 +124,34 @@ def build_fbx(input_path, output_path, max_products=0, skip=0):
         products = products[:max_products]
     print(f"[ifc2fbx] {total} products with representation, processing {len(products)}")
 
+    if threads <= 0:
+        threads = os.cpu_count() or 8
+
     geometries = []          # (verts_text, faces_text, vert_count)
     geo_index = {}           # md5 -> geometry id (1-based)
     models = []              # (label, geometry_id, shape)
 
     started = time.time()
     ok = failed = 0
-    for i, product in enumerate(products):
+    it = ifcopenshell.geom.iterator(settings, model, num_threads=threads,
+                                    include=products)
+    if not it.initialize():
+        print("[ifc2fbx] iterator failed to initialize")
+        return 0, 0
+    while True:
+        shape = it.get()
         try:
-            shape = ifcopenshell.geom.create_shape(settings, product)
+            verts = list(shape.geometry.verts)
+            faces = list(shape.geometry.faces)
         except Exception:
             failed += 1
+            if not it.next():
+                break
             continue
-        verts = list(shape.geometry.verts)
-        faces = list(shape.geometry.faces)
         if not verts or not faces:
             failed += 1
+            if not it.next():
+                break
             continue
         ok += 1
 
@@ -150,16 +169,23 @@ def build_fbx(input_path, output_path, max_products=0, skip=0):
             gid = len(geometries)
             geo_index[key] = gid
 
+        # The iterator shape carries the product's GlobalId, not the entity;
+        # resolve it once for the Model label (products are cached by
+        # ifcopenshell so this is a dict hit, not a file re-parse).
+        product = model.by_guid(shape.guid)
         models.append((f"{product.is_a()}_{product.id()}", gid, shape))
 
-        if (i + 1) % 2000 == 0:
-            done = i + 1
+        done = ok + failed
+        if done % 2000 == 0:
             rate = done / max(time.time() - started, 1e-9)
             print(f"[ifc2fbx] {done}/{len(products)} ({rate:.0f}/s) "
                   f"unique-geom={len(geometries)} ok={ok} failed={failed}")
 
+        if not it.next():
+            break
+
     print(f"[ifc2fbx] shapes ok={ok} failed={failed} unique-geometries={len(geometries)} "
-          f"in {time.time() - started:.1f}s")
+          f"in {time.time() - started:.1f}s (threads={threads})")
 
     geo_count = len(geometries)
     model_id_base = geo_count + 1
@@ -233,8 +259,10 @@ def main():
     parser.add_argument("--max-products", type=int, default=0,
                         help="limit products for a quick pipeline check")
     parser.add_argument("--skip", type=int, default=0)
+    parser.add_argument("--threads", type=int, default=0,
+                        help="tessellation worker threads (0 = all cores)")
     args = parser.parse_args()
-    build_fbx(args.input, args.output, args.max_products, args.skip)
+    build_fbx(args.input, args.output, args.max_products, args.skip, args.threads)
     return 0
 
 

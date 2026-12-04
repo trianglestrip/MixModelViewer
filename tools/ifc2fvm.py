@@ -48,7 +48,7 @@ def main():
 
     fbx = out.with_suffix(".fbx")
     t0 = time.time()
-    geoms, models = build_fbx(src, fbx, args.max_products, args.skip)
+    geoms, models = build_fbx(src, fbx, args.max_products, args.skip, args.threads)
     t1 = time.time()
     print(f"[ifc2fvm] tessellation {t1 - t0:.1f}s -> {fbx.name} "
           f"({fbx.stat().st_size / 1e6:.1f} MB)")

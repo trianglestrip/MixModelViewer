@@ -14,6 +14,7 @@
 //                   [--no-colors]
 
 #include "fvm_format.h"
+#include "mapped_file.h"
 #include "profile.h"
 #include "taskflow/taskflow.hpp"
 // The vendored Taskflow is trimmed: taskflow.hpp does not pull in the
@@ -423,13 +424,28 @@ int main(int argc, char** argv)
         // Fine-grained zone: the old summary line lumped parse into t0..t1
         // only; the profile table splits it from the node collection below.
         FVM_SCOPED_TIMER("parse");
-        scene = ufbx_load_file(input.c_str(), &opts, &error);
-    }
-    if (!scene)
-    {
-        std::fprintf(stderr, "[fbx2fvm] FBX load failed: %s\n",
-                     error.description.data ? error.description.data : "unknown");
-        return 2;
+        // Feed ufbx from a read-only file mapping instead of ufbx_load_file's
+        // full-heap read: the ASCII arrays are scanned straight from the
+        // mapped pages, so a multi-hundred-MB intermediate FBX never gets
+        // copied into the heap first.
+        fvm::MappedFile mapped;
+        std::string mmapError;
+        if (mapped.open(input, &mmapError))
+        {
+            scene = ufbx_load_memory(mapped.data(), mapped.size(), &opts, &error);
+            if (!scene)
+            {
+                std::fprintf(stderr, "[fbx2fvm] FBX load failed: %s\n",
+                             error.description.data ? error.description.data : "unknown");
+                return 2;
+            }
+        }
+        else
+        {
+            std::fprintf(stderr, "[fbx2fvm] mmap failed (%s), falling back to stdio\n",
+                         mmapError.c_str());
+            scene = ufbx_load_file(input.c_str(), &opts, &error);
+        }
     }
     std::printf("[fbx2fvm] scene: meshes=%zu nodes=%zu threads=%u ufbx_threads=%d\n",
                 scene->meshes.count, scene->nodes.count, threadCount, ufbxThreads);

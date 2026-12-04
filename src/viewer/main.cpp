@@ -838,7 +838,9 @@ int main(int argc, char** argv)
             case osgGA::GUIEventAdapter::SCROLL:
                 if (!hudWantsMouse)
                 {
-                    camera.zoom(ev->getScrollingMotion() == osgGA::GUIEventAdapter::SCROLL_UP ? 0.88f : 1.14f);
+                    // Wheel up = zoom out, wheel down = zoom in (user's
+                    // felt direction; the previous mapping felt inverted).
+                    camera.zoom(ev->getScrollingMotion() == osgGA::GUIEventAdapter::SCROLL_UP ? 1.14f : 0.88f);
                     camera.distance = std::max(camera.distance, minDistance);
                 }
                 break;
