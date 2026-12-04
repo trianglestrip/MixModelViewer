@@ -942,8 +942,22 @@ ProgressiveScheduler::ProgressiveScheduler(const fvm::Model& model, size_t budge
         }
     }
 
+    // Priority term A (NAVISWORKS_PIPELINE 4.1, P = f(D, A, V)): the tile
+    // AABB half-diagonal. Combined with the clamped eye distance it
+    // approximates the on-screen angular size that decides which tiles the
+    // streaming budget lands on first. Legacy index-bucket files have no
+    // half extents (0) and fall back to distance order in the comparator.
+    _tileHalfDiag.assign(bucketCount, 0.0f);
+    for (size_t t = 0; t < bucketCount; ++t)
+    {
+        const float hx = _tileHalf[t * 3 + 0];
+        const float hy = _tileHalf[t * 3 + 1];
+        const float hz = _tileHalf[t * 3 + 2];
+        _tileHalfDiag[t] = std::sqrt(hx * hx + hy * hy + hz * hz);
+    }
+
     // Re-sort when the eye moves beyond 5% of the scene diagonal: below that
-    // threshold the nearest-first order barely changes and skipping the
+    // threshold the priority order barely changes and skipping the
     // O(T log T) sort keeps the per-frame cost flat.
     _resortRadiusSq = 0.05f * 0.05f * sceneDiag2;
     if (_resortRadiusSq <= 0.0f) _resortRadiusSq = 1e-6f;
@@ -959,9 +973,15 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         _lastEye[0] = eye[0];
         _lastEye[1] = eye[1];
         _lastEye[2] = eye[2];
-        // Nearest-first by clamped-point distance to the bucket AABB (0 when
-        // the eye is inside). The tie-break on the bucket id keeps the order
-        // deterministic across frames with the same eye.
+        // Highest-priority first, matching the Navisworks priority traversal
+        // (NAVISWORKS_PIPELINE 4.1, P = f(D, A, V)): priority approximates
+        // the tile's on-screen angular size, half-diagonal over the clamped
+        // eye distance - big, near tiles stream in first and "the per-frame
+        // budget is spent on the highest-priority content". Compared
+        // cross-multiplied (ha * db > hb * da) to avoid division; interior
+        // tiles (distance 0) rank first, both-zero legacy buckets fall back
+        // to the old nearest-first distance order, and the id tie-break
+        // keeps the order deterministic across frames with the same eye.
         std::sort(_tileOrder.begin(), _tileOrder.end(), [this, &eye](uint32_t a, uint32_t b) {
             float da2 = 0.0f;
             float db2 = 0.0f;
@@ -972,7 +992,18 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                 da2 += va * va;
                 db2 += vb * vb;
             }
-            if (da2 != db2) return da2 < db2;
+            const float ha = _tileHalfDiag[a];
+            const float hb = _tileHalfDiag[b];
+            if (ha > 0.0f || hb > 0.0f)
+            {
+                const float pa = ha * std::sqrt(db2);
+                const float pb = hb * std::sqrt(da2);
+                if (pa != pb) return pa > pb;
+            }
+            else if (da2 != db2)
+            {
+                return da2 < db2;
+            }
             return a < b;
         });
         _orderValid = true;

@@ -308,11 +308,15 @@ private:
     std::vector<uint8_t> _tileActivation;
     std::vector<uint32_t> _tileOrder;
     std::vector<uint32_t> _tileInstanceCount;
-    // Per-bucket center + half-extent (3 floats each) for eye-distance
-    // sorting. Tile-record AABBs when the file has a tile table; bucket
-    // centroids (half 0) for legacy index-bucket files.
+    // Per-bucket center + half-extent (3 floats each) for priority sorting.
+    // Tile-record AABBs when the file has a tile table; bucket centroids
+    // (half 0) for legacy index-bucket files.
     std::vector<float> _tileCenter;
     std::vector<float> _tileHalf;
+    // Per-bucket AABB half-diagonal: the "A" term of the Navisworks priority
+    // P = f(D, A, V) - half-diagonal over clamped eye distance approximates
+    // the on-screen angular size that steers the streaming budget.
+    std::vector<float> _tileHalfDiag;
     float _lastEye[3] = {0, 0, 0};
     float _resortRadiusSq = 0.0f;
     bool _orderValid = false;
