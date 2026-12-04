@@ -141,6 +141,10 @@ use the Visual Studio generator.
   仅 FVM_ALLOW_CPU_OCCL=1 可复现。
 - **验证协议**：A/B 正确性用 `--frame-hash` 打印的深度哈希对比，
   不依赖截图（同配置截图有 0.5%~5% 捕获噪声，哈希连跑一致）。
+- 模拟操作遥测（第 16 轮）：`--motion-test` 固定时间轴（settle/orbit/
+  pitch/zoom/teleport），每 15 帧输出 `[sched]`（active/visible/eff/burst）；
+  `tools/analyze_sched_log.py` 做阶段统计与不变量断言。瞬移触发 60 帧
+  突发预算（32768/帧），10M 新视角填充快 8.5 倍（BENCHMARK §23）。
 - `--tile-size auto`（第 12 轮）：按 ~8192 tile 目标取 2 的幂（[16,4096]）；
   墙体场景自动 16（7500 tile）、S1 16.6k→16（1041 tile）、10M→1024。
   见 BENCHMARK §19。

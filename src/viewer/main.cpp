@@ -302,6 +302,7 @@ static void printUsage()
         "Usage: fvm_viewer <model.fvm | model.fbx> [--benchmark <seconds>] "
         "[--all-tiles] [--no-frustum] [--pick-test] [--validate] "
         "[--orbit-distance-scale <f>] [--gpu-hiz|--no-hiz] [--no-hud] [--frame-hash] "
+        "[--motion-test] "
         "[--occlusion-res <WxH>] [--occlusion-budget-ms <f>] [--profile-log <path.csv>] "
         "[--no-backface] [--target-fps <fps>] [--hud-font-size <px>] "
         "[--switch-to <model> --after <seconds>]\n"
@@ -341,6 +342,8 @@ int main(int argc, char** argv)
     bool gpuHiz = true; // Hi-Z is safe + ~0.02 ms; --no-hiz disables
     bool showHud = true;
     bool frameHash = false;
+    bool motionTest = false;
+    bool jumpBurstEnabled = true;
     int occlusionW = 160, occlusionH = 90;
     double occlusionBudgetMsArg = 3.0;
     float orbitDistanceScale = 1.0f;
@@ -375,6 +378,8 @@ int main(int argc, char** argv)
         else if (arg == "--no-hiz") gpuHiz = false;
         else if (arg == "--no-hud") showHud = false;
         else if (arg == "--frame-hash") frameHash = true;
+        else if (arg == "--motion-test") motionTest = true;
+        else if (arg == "--no-jump-burst") jumpBurstEnabled = false;
         else if (arg == "--no-backface") cliNoBackface = true;
         else if (arg == "--pbr-rough" && i + 1 < argc)
             pbrRoughness = std::clamp(std::atof(argv[++i]), 0.0, 1.0);
@@ -1065,6 +1070,22 @@ int main(int argc, char** argv)
     const auto benchStart = std::chrono::high_resolution_clock::now();
     std::vector<double> frameTimes;
     size_t frameIndex = 0;
+
+    // Scripted camera motion (--motion-test): deterministic phases so the
+    // scheduling log can be compared across runs. Timings, in seconds from
+    // the first frame: settle 0-2, orbit 2-6 (180 deg), idle 6-8, pitch 8-10,
+    // idle 10-12, zoom 12-16, backfill 16+.
+    double motionStart = -1.0;
+    double motionT = 0.0;
+    const char* motionPhase = "static";
+    float motionBaseYaw = 0.0f, motionBasePitch = 0.0f, motionBaseDist = 1.0f;
+    bool motionTeleported = false;
+    // Jump-burst budget: detected on a camera teleport, spent on the
+    // first ~60 frames so the new view fills at 32k instances/frame.
+    float jumpPrevEye[3] = {0, 0, 0};
+    bool jumpPrevValid = false;
+    int jumpBurstFrames = 0;
+    size_t jumpBurstBudget = 32768;
     uint32_t lastFrameVisible = 0;
     uint32_t lastOcclTiles = 0;
     // Navisworks' escape hatch (NAVISWORKS_PIPELINE 4.2): when the culler
@@ -1196,6 +1217,66 @@ int main(int argc, char** argv)
             }
         }
 
+        if (motionTest)
+        {
+            const double nowS = std::chrono::duration<double>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            if (motionStart < 0.0)
+            {
+                motionStart = nowS;
+                motionBaseYaw = camera.yaw;
+                motionBasePitch = camera.pitch;
+                motionBaseDist = camera.distance;
+            }
+            motionT = nowS - motionStart;
+            bool moving = false;
+            if (motionT >= 2.0 && motionT < 6.0)
+            {
+                camera.yaw = motionBaseYaw +
+                             3.14159265f * static_cast<float>((motionT - 2.0) / 4.0);
+                motionPhase = "orbit";
+                moving = true;
+            }
+            else if (motionT >= 6.0 && motionT < 8.0)
+                motionPhase = "idle1";
+            else if (motionT >= 8.0 && motionT < 10.0)
+            {
+                camera.pitch = motionBasePitch -
+                               0.7f * static_cast<float>((motionT - 8.0) / 2.0);
+                motionPhase = "pitch";
+                moving = true;
+            }
+            else if (motionT >= 10.0 && motionT < 12.0)
+                motionPhase = "idle2";
+            else if (motionT >= 12.0 && motionT < 16.0)
+            {
+                camera.distance = motionBaseDist *
+                                  (1.0f - 0.65f * static_cast<float>((motionT - 12.0) / 4.0));
+                motionPhase = "zoom";
+                moving = true;
+            }
+            else if (motionT >= 16.0)
+            {
+                if (!motionTeleported)
+                {
+                    // Instant 180-degree jump: exercises the re-sort path
+                    // without the gradual orbit continuously re-prioritising.
+                    camera.yaw += 3.14159265f; // jump relative to the orbit end
+                    camera.distance = motionBaseDist; // undo the zoom so the new view has content
+                    motionTeleported = true;
+                    lastInputTime = std::chrono::steady_clock::now();
+                }
+                motionPhase = (motionT < 16.3) ? "teleport" : "backfill";
+            }
+            else
+                motionPhase = (motionT < 2.0) ? "settle" : "idle";
+            // Scripted motion must count as user input, otherwise the
+            // interaction budget clamp and the idle-backfill switch would
+            // never be exercised.
+            if (moving)
+                lastInputTime = std::chrono::steady_clock::now();
+        }
+
         {
             FVM_SCOPED_TIMER("camera");
             eyePos = camera.eye();
@@ -1217,6 +1298,19 @@ int main(int argc, char** argv)
             viewer::buildFrustum(vp, frustum);
         }
         const float eyeArr[3] = {eyePos.x, eyePos.y, eyePos.z};
+        if (pipeline && scheduler && radius > 0.0f)
+        {
+            const float dx = eyePos.x - jumpPrevEye[0];
+            const float dy = eyePos.y - jumpPrevEye[1];
+            const float dz = eyePos.z - jumpPrevEye[2];
+            if (jumpBurstEnabled && jumpPrevValid &&
+                dx * dx + dy * dy + dz * dz > radius * radius * 0.25f)
+                jumpBurstFrames = 60;
+            jumpPrevEye[0] = eyePos.x;
+            jumpPrevEye[1] = eyePos.y;
+            jumpPrevEye[2] = eyePos.z;
+            jumpPrevValid = true;
+        }
         // Streaming priority is the tile's projected area in pixels, so the
         // scheduler needs the exact matrix and viewport used for the draw.
         // While the user navigates only on-screen tiles may consume budget;
@@ -1243,6 +1337,28 @@ int main(int argc, char** argv)
             scheduler->setVisibleTileMask(
                 (occlusion && occlusionBypassFrames == 0) ? &occlusion->mask() : nullptr);
             const std::vector<uint8_t>& activation = scheduler->update(eyeArr);
+
+            // Scheduling telemetry for --motion-test: 4 Hz snapshots so the
+            // log shows how active/visible evolve during motion and after it.
+            if (motionTest && (frameIndex % 15) == 0)
+            {
+                static uint64_t lastVisibleTelemetry = 0;
+                uint64_t visibleNow = 0;
+                if (pipeline->pollVisibleCount(g, &visibleNow))
+                    lastVisibleTelemetry = visibleNow;
+                const auto idleMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - lastInputTime).count();
+                const bool interacting = idleMs < kInteractiveMs;
+                const size_t effBudget = interacting
+                    ? std::min<size_t>(schedBudget, kInteractiveBudget) : schedBudget;
+                std::printf("[sched] t=%.2f phase=%s active=%zu visible=%llu total=%zu "
+                            "budget=%zu eff=%zu burst=%d interacting=%d\n",
+                            motionT, motionPhase,
+                            scheduler->activeInstanceCount(),
+                            static_cast<unsigned long long>(lastVisibleTelemetry),
+                            model.instanceCount(), schedBudget, effBudget, jumpBurstFrames,
+                            interacting ? 1 : 0);
+            }
 
             if (occlusion)
             {
@@ -1482,9 +1598,21 @@ int main(int argc, char** argv)
                     schedBudget = std::min<size_t>(kMaxSchedBudget,
                         static_cast<size_t>(static_cast<double>(schedBudget) * 1.25) + 1);
             }
-            scheduler->setBudget(interacting
-                                     ? std::min<size_t>(schedBudget, kInteractiveBudget)
-                                     : schedBudget);
+            // Camera jumps make the frame cheap (the new view is mostly
+            // unloaded), so a short burst can fill it without hurting frame
+            // time. Without this, a 180-degree teleport on stress_10m took
+            // ~4 s of 1024-instance frames to refill (BENCHMARK 23).
+            if (jumpBurstFrames > 0)
+            {
+                scheduler->setBudget(std::max<size_t>(
+                    interacting ? std::min<size_t>(schedBudget, kInteractiveBudget) : schedBudget,
+                    jumpBurstBudget));
+                --jumpBurstFrames;
+            }
+            else
+                scheduler->setBudget(interacting
+                                         ? std::min<size_t>(schedBudget, kInteractiveBudget)
+                                         : schedBudget);
         }
 
         // Close the per-frame profile snapshot now that every zone of this

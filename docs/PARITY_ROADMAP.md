@@ -182,6 +182,10 @@
   "交互中"永不结束、预算长期被钳在 1024/帧（10M 实例实测 18k/s）；
   改为只认 PUSH/RELEASE/DRAG/SCROLL/DOUBLECLICK/KEY 事件后，静止时
   恢复到 4096/帧（10M 实测 74k/s，快 4 倍）。
+- **模拟操作遥测（第 16 轮）**：`--motion-test` 固定时间轴 + `[sched]` 4 Hz
+  日志 + `tools/analyze_sched_log.py`；实测运动阶段 eff=1024、
+  visible/active 0.90–0.96，静止恢复 4096；瞬移突发 60 帧使新视角
+  填充快 8.5 倍（BENCHMARK §23）。
 - **激活掩码 1024 上限（第 11 轮修复）**：`tileActivationSsbo` 长期固定
   1024 项且着色器只对 `tile < 1024` 门控，tile 数超过 1024 的模型
   （所有大场景）**完全没有渐进式流式**——10M 档激活 17.7 万却绘制 862 万。
