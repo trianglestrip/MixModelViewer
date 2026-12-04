@@ -92,10 +92,17 @@ public:
     static bool warmupShaders(osg::GLExtensions* g, std::string* error);
 
     // Main visible pass. Assumes the default framebuffer is bound and cleared.
+    // PBR shading: GGX specular + ACES tone mapping in the fragment shader.
+    struct PbrStyle
+    {
+        float roughness = 0.45f;   // 0 = mirror, 1 = fully diffuse
+        float metalness = 0.05f;   // 0 = dielectric, 1 = metallic
+    };
     void render(osg::GLExtensions* g, const float viewProj[16],
                 const float frustum[24], const float cameraPos[3],
                 const std::vector<uint8_t>& tileActivation,
-                uint32_t selectedId = 0xffffffffu);
+                uint32_t selectedId = 0xffffffffu,
+                const PbrStyle& pbr = {});
 
     // Offscreen pass; writes instanceId+1 into the R32UI target (0 = miss).
     // The target is 1x1, so pickX/pickY select the pixel under the cursor
@@ -164,6 +171,7 @@ private:
         int uActiveTiles = -1;
         int uViewProjDraw = -1, uViewProjPick = -1, uCameraPos = -1, uSelectedId = -1;
         int uHasColors = -1, uHasColorsPick = -1;
+        int uRoughness = -1, uMetalness = -1;
         bool ready = false;
     };
     static SharedPrograms& sharedPrograms();
@@ -212,6 +220,8 @@ private:
     // Draw-path vertex-color gate (uHasColors). Resolved on every program
     // that links the instance vertex shader; set explicitly per frame.
     int _uHasColors = -1;
+    int _uRoughness = -1;
+    int _uMetalness = -1;
     int _uHasColorsPick = -1;
     FrameStats _stats;
     bool _initialized = false;

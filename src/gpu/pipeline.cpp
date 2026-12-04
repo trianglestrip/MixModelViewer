@@ -193,6 +193,8 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uSelectedId = uniformLocation(g, s.draw, "uSelectedId");
     s.uHasColors = uniformLocation(g, s.draw, "uHasColors");
     s.uHasColorsPick = uniformLocation(g, s.pick, "uHasColors");
+    s.uRoughness = uniformLocation(g, s.draw, "uRoughness");
+    s.uMetalness = uniformLocation(g, s.draw, "uMetalness");
     s.ready = true;
     return true;
 }
@@ -235,6 +237,8 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _uCameraPos = s.uCameraPos;
         _uSelectedId = s.uSelectedId;
         _uHasColors = s.uHasColors;
+        _uRoughness = s.uRoughness;
+        _uMetalness = s.uMetalness;
         _uHasColorsPick = s.uHasColorsPick;
     }
 
@@ -442,7 +446,7 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
 void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
                       const float frustum[24], const float cameraPos[3],
                       const std::vector<uint8_t>& tileActivation,
-                      uint32_t selectedId)
+                      uint32_t selectedId, const PbrStyle& pbr)
 {
     if (!_initialized) return;
 
@@ -481,6 +485,8 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     if (_uCameraPos >= 0) g->glUniform3fv(_uCameraPos, 1, cameraPos);
     if (_uSelectedId >= 0) g->glUniform1ui(_uSelectedId, selectedId);
     if (_uHasColors >= 0) g->glUniform1i(_uHasColors, _buffers.hasColors ? 1 : 0);
+    if (_uRoughness >= 0) g->glUniform1f(_uRoughness, pbr.roughness);
+    if (_uMetalness >= 0) g->glUniform1f(_uMetalness, pbr.metalness);
 
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.instanceSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.compactSsbo);

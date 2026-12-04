@@ -7,8 +7,60 @@ flat in vec4 vColor;
 
 uniform vec3 uCameraPos;
 uniform uint uSelectedId;
+// Physically based shading parameters (GGX specular + ACES tone mapping).
+uniform float uRoughness;
+uniform float uMetalness;
 
 out vec4 fragColor;
+
+// Schlick Fresnel. Dielectric F0 is 4% reflectance; metals take their
+// base color as F0.
+vec3 fresnelSchlick(float cosTheta, vec3 F0)
+{
+    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+// GGX/Trowbridge-Reitz normal distribution.
+float distributionGGX(vec3 N, vec3 H, float rough)
+{
+    float a = rough * rough;
+    float a2 = a * a;
+    float ndh = max(dot(N, H), 0.0);
+    float d = ndh * ndh * (a2 - 1.0) + 1.0;
+    return a2 / (3.14159265 * d * d + 1e-7);
+}
+
+// Smith geometry term with Schlick-GGX (k = rough^2 / 2, IBL-free direct light).
+float geometrySchlickGGX(float ndv, float k)
+{
+    return ndv / (ndv * (1.0 - k) + k);
+}
+
+float geometrySmith(vec3 N, vec3 V, vec3 L, float rough)
+{
+    float ndv = max(dot(N, V), 0.0);
+    float ndl = max(dot(N, L), 0.0);
+    float k = rough * rough * 0.5;
+    return geometrySchlickGGX(ndv, k) * geometrySchlickGGX(ndl, k);
+}
+
+// ACES filmic tone mapping (Narkowicz approximation). Maps linear HDR to
+// display-referred linear.
+vec3 acesTonemap(vec3 x)
+{
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+// Exact linear -> sRGB (IEC 61966-2-1). The default framebuffer is not
+// sRGB-capable and ImGui draws display-referred values, so the scene must
+// encode gamma itself to match.
+vec3 linearToSrgb(vec3 c)
+{
+    bvec3 cutoff = lessThanEqual(c, vec3(0.0031308));
+    vec3 lower = c * 12.92;
+    vec3 higher = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+    return mix(higher, lower, vec3(cutoff));
+}
 
 void main()
 {
@@ -20,12 +72,35 @@ void main()
     if (!gl_FrontFacing) N = -N;
     vec3 L = normalize(vec3(0.45, 0.8, 0.35));
     vec3 V = normalize(uCameraPos - vWorldPos);
+    vec3 H = normalize(V + L);
 
-    float diffuse = max(dot(N, L), 0.0);
-    float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-    float hemi = 0.5 + 0.5 * N.z;
+    vec3 albedo = max(vColor.rgb, vec3(0.02));
 
-    vec3 color = vColor.rgb * (0.35 + 0.35 * hemi + 0.45 * diffuse) + vec3(0.18, 0.24, 0.32) * rim;
+    // Cook-Torrance direct light, single key directional light.
+    vec3 lightColor = vec3(1.0, 0.97, 0.92) * 2.6;
+    vec3 F0 = mix(vec3(0.04), albedo, uMetalness);
+    float ndl = max(dot(N, L), 0.0);
+
+    float D = distributionGGX(N, H, uRoughness);
+    float G = geometrySmith(N, V, L, uRoughness);
+    vec3 F = fresnelSchlick(max(dot(H, V), 0.0), F0);
+    vec3 specular = (D * G * F) / max(4.0 * max(dot(N, V), 1e-4) * max(ndl, 1e-4), 1e-4);
+    vec3 kD = (1.0 - F) * (1.0 - uMetalness);
+
+    // Hemisphere ambient: cool sky above, warm bounce below, scaled to
+    // roughly preserve the legacy brightness under tone mapping.
+    vec3 sky = vec3(0.42, 0.50, 0.62);
+    vec3 ground = vec3(0.24, 0.22, 0.20);
+    vec3 ambient = mix(ground, sky, 0.5 + 0.5 * N.z) * albedo * (1.0 - uMetalness * 0.5) * 1.35;
+
+    // Fresnel-driven rim keeps silhouette readability on dark parts.
+    float rim = pow(1.0 - max(dot(N, V), 0.0), 3.5);
+    ambient += vec3(0.20, 0.28, 0.38) * rim * (0.35 + 0.65 * F0.b);
+
+    vec3 linear = (kD * albedo / 3.14159265 + specular) * lightColor * ndl + ambient;
+
+    // Tone map and encode gamma; alpha stays authored sRGB.
+    vec3 color = linearToSrgb(acesTonemap(linear));
 
     if (vInstanceId == uSelectedId) {
         color = mix(color, vec3(1.0, 0.65, 0.15), 0.65);

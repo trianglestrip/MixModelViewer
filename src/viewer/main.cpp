@@ -238,6 +238,9 @@ static void printUsage()
         "[--occlusion-res <WxH>] [--profile-log <path.csv>] "
         "[--no-backface] [--target-fps <fps>] [--hud-font-size <px>] "
         "[--switch-to <model> --after <seconds>]\n"
+        "[--pbr-rough <0-1>] [--pbr-metal <0-1>]\n"
+        "PBR shading (GGX specular + ACES tone mapping + gamma-correct output) "
+        "is always on; --pbr-rough/--pbr-metal tune the material response.\n"
         "A .fbx path is converted with fbx2fvm.exe automatically before "
         "opening (output lands next to this exe as uicli_<name>.fvm).\n"
         "Without a model argument the viewer starts empty with a file picker; "
@@ -274,6 +277,10 @@ int main(int argc, char** argv)
     std::string profileLogPath;
     bool cliNoBackface = false;
     double targetFps = 0.0; // 0 = off (static budget)
+    // PBR display shading (GGX + ACES + gamma-correct output in the fragment
+    // shader). Roughness/metalness are global material overrides.
+    float pbrRoughness = 0.45f;
+    float pbrMetalness = 0.05f;
     // Test hook: drive the exact same deferred HUD-click load path with a
     // real mouse omitted. After `--after` seconds the frame loop queues
     // `--switch-to <path>` through requestModelLoad(), so a headless/CI run
@@ -292,6 +299,10 @@ int main(int argc, char** argv)
         else if (arg == "--validate") validate = true;
         else if (arg == "--cpu-occlusion") cpuOcclusion = true;
         else if (arg == "--no-backface") cliNoBackface = true;
+        else if (arg == "--pbr-rough" && i + 1 < argc)
+            pbrRoughness = std::clamp(std::atof(argv[++i]), 0.0, 1.0);
+        else if (arg == "--pbr-metal" && i + 1 < argc)
+            pbrMetalness = std::clamp(std::atof(argv[++i]), 0.0, 1.0);
         else if (arg == "--target-fps" && i + 1 < argc)
             targetFps = std::atof(argv[++i]);
         else if (arg == "--occlusion-res" && i + 1 < argc)
@@ -1030,7 +1041,8 @@ int main(int argc, char** argv)
             }
             {
                 FVM_SCOPED_TIMER("render");
-                pipeline->render(g, viewProj, frustum, &eyePos.x, activation, selectedId);
+                const gpu::Pipeline::PbrStyle pbr{pbrRoughness, pbrMetalness};
+                pipeline->render(g, viewProj, frustum, &eyePos.x, activation, selectedId, pbr);
             }
             {
                 FVM_SCOPED_TIMER("cull_poll");
@@ -1096,6 +1108,8 @@ int main(int argc, char** argv)
                 // the progressive scheduler's activation progress.
                 ImGui::Text("Colors         %s", model.hasColors() ? "on" : "off");
                 ImGui::Text("Backface       %s", backfaceCulling ? "on" : "off");
+                ImGui::Text("Shading        PBR (GGX+ACES)");
+                ImGui::Text("PBR            rough=%.2f metal=%.2f", pbrRoughness, pbrMetalness);
                 if (scheduler)
                     ImGui::Text("Sched          %llu / %llu active",
                                 static_cast<unsigned long long>(scheduler->activeInstanceCount()),
@@ -1320,7 +1334,8 @@ int main(int argc, char** argv)
             const float validateEye[3] = {eyePos.x, eyePos.y, eyePos.z};
             const uint32_t victim = static_cast<uint32_t>(model.instanceCount() / 2);
             pipeline->setVisible(victim, false, g);
-            pipeline->render(g, viewProj, frustum, &eyePos.x, scheduler->update(validateEye), selectedId);
+            const gpu::Pipeline::PbrStyle pbr{pbrRoughness, pbrMetalness};
+            pipeline->render(g, viewProj, frustum, &eyePos.x, scheduler->update(validateEye), selectedId, pbr);
             uint64_t afterHide = 0;
             uint64_t afterHideSubmitted = 0;
             const bool hideOk = pipeline->validateVisibleCounts(g, &validationError,
