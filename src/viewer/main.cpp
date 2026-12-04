@@ -1285,6 +1285,7 @@ int main(int argc, char** argv)
             std::chrono::steady_clock::now() - lastInputTime).count();
         const bool interacting = interactiveMode &&
                                  sinceInputMs < kInteractiveMs &&
+                                 scheduler != nullptr &&
                                  model.instanceCount() > kInteractiveMinInstances;
         if (interacting)
         {
@@ -1309,7 +1310,8 @@ int main(int argc, char** argv)
         else
         {
             interactiveCap = 0;
-            scheduler->setInteractiveCap(0);
+            if (scheduler)
+                scheduler->setInteractiveCap(0);
             if (targetFps > 0.0 && pipeline && !scheduler->complete())
             {
                 const double deadlineMs = 1000.0 / targetFps;
