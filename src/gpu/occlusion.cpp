@@ -207,6 +207,9 @@ uint32_t OcclusionCuller::compute(const float viewProj[16], const float frustum[
     std::fill(_depth.begin(), _depth.end(), kInf);
     uint32_t visibleTiles = 0;
     ProjectedTile proj;
+    // Optional per-tile dump for diagnosing over-culling (FVM_OCCL_DEBUG).
+    const bool dump = std::getenv("FVM_OCCL_DEBUG") != nullptr;
+    static bool dumpOnce = true;
     for (uint32_t t : _order)
     {
         const fvm::TileRecord& tile = tiles[t];
@@ -243,8 +246,31 @@ uint32_t OcclusionCuller::compute(const float viewProj[16], const float frustum[
             ++visibleTiles;
             _mask[t] = 1;
         }
+        if (dump)
+        {
+            static FILE* csv = nullptr;
+            if (!csv)
+            {
+                csv = std::fopen("build/verify/occl_dump.csv", "w");
+                if (csv)
+                    std::fprintf(csv,
+                                 "tile,cx,cy,cz,zmin,zmax,minx,miny,maxx,maxy,visible\n");
+            }
+            if (csv && dumpOnce)
+            {
+                const fvm::TileRecord& rec = tiles[t];
+                std::fprintf(csv, "%u,%.2f,%.2f,%.2f,%.6f,%.6f,%d,%d,%d,%d,%d\n",
+                             t,
+                             0.5 * (rec.minAabb[0] + rec.maxAabb[0]),
+                             0.5 * (rec.minAabb[1] + rec.maxAabb[1]),
+                             0.5 * (rec.minAabb[2] + rec.maxAabb[2]),
+                             proj.zMin, proj.zMax, proj.minX, proj.minY,
+                             proj.maxX, proj.maxY, visible ? 1 : 0);
+            }
+        }
     }
 
+    if (dump) dumpOnce = false;
     const auto t1 = std::chrono::high_resolution_clock::now();
     _lastCpuMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
     return visibleTiles;

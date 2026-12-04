@@ -8,7 +8,7 @@
 // Usage:
 //   fvm_viewer <model.fvm> [--benchmark <seconds>] [--all-tiles] [--no-frustum]
 //             [--pick-test] [--pick-xy <x> <y>] [--validate]
-//             [--orbit-distance-scale <f>] [--cpu-occlusion] [--gpu-hiz]
+//             [--orbit-distance-scale <f>] [--gpu-hiz|--no-hiz]
 //             [--occlusion-res <WxH>] [--occlusion-budget-ms <f>]
 //             [--profile-log <path.csv>]
 //             [--no-backface] [--target-fps <fps>]
@@ -301,7 +301,7 @@ static void printUsage()
     std::fprintf(stderr,
         "Usage: fvm_viewer <model.fvm | model.fbx> [--benchmark <seconds>] "
         "[--all-tiles] [--no-frustum] [--pick-test] [--validate] "
-        "[--orbit-distance-scale <f>] [--cpu-occlusion] [--gpu-hiz] [--no-hud] "
+        "[--orbit-distance-scale <f>] [--gpu-hiz|--no-hiz] [--no-hud] [--frame-hash] "
         "[--occlusion-res <WxH>] [--occlusion-budget-ms <f>] [--profile-log <path.csv>] "
         "[--no-backface] [--target-fps <fps>] [--hud-font-size <px>] "
         "[--switch-to <model> --after <seconds>]\n"
@@ -338,8 +338,9 @@ int main(int argc, char** argv)
     bool pickTest = false;
     bool validate = false;
     bool cpuOcclusion = false;
-    bool gpuHiz = false;
+    bool gpuHiz = true; // Hi-Z is safe + ~0.02 ms; --no-hiz disables
     bool showHud = true;
+    bool frameHash = false;
     int occlusionW = 160, occlusionH = 90;
     double occlusionBudgetMsArg = 3.0;
     float orbitDistanceScale = 1.0f;
@@ -371,7 +372,9 @@ int main(int argc, char** argv)
         else if (arg == "--validate") validate = true;
         else if (arg == "--cpu-occlusion") cpuOcclusion = true;
         else if (arg == "--gpu-hiz") gpuHiz = true;
+        else if (arg == "--no-hiz") gpuHiz = false;
         else if (arg == "--no-hud") showHud = false;
+        else if (arg == "--frame-hash") frameHash = true;
         else if (arg == "--no-backface") cliNoBackface = true;
         else if (arg == "--pbr-rough" && i + 1 < argc)
             pbrRoughness = std::clamp(std::atof(argv[++i]), 0.0, 1.0);
@@ -416,6 +419,17 @@ int main(int argc, char** argv)
             // Positional: the model file (first one wins).
             if (modelPath.empty()) modelPath = arg;
         }
+    }
+
+    if (cpuOcclusion && std::getenv("FVM_ALLOW_CPU_OCCL") == nullptr)
+    {
+        // The software culler over-culls on sparse scenes: depth-hash A/B
+        // logs show missing geometry (BENCHMARK 20.3/22.3). It stays behind
+        // the flag plus an explicit env override for reproducible
+        // experiments, but never runs by default.
+        std::printf("[occlusion] --cpu-occlusion disabled: known over-culling "
+                    "(set FVM_ALLOW_CPU_OCCL=1 to reproduce, see BENCHMARK 20.3)\n");
+        cpuOcclusion = false;
     }
 
     // Absolute path of the executable dir; models are scanned relative to the
@@ -1501,6 +1515,28 @@ int main(int argc, char** argv)
         }
 
         if (benchmarkSeconds > 0.0 && frameTimes.back() >= benchmarkSeconds * 1000.0) break;
+    }
+
+    // Numeric A/B evidence: hash the depth buffer of the final frame. Two
+    // configurations that produce the same geometry hash are visually
+    // identical without needing screenshots; a culler that drops geometry
+    // changes the hash. Deterministic as long as the camera and activation
+    // state are (both are fixed by the flags used for the comparison).
+    if (frameHash && pipeline && width > 0 && height > 0)
+    {
+        std::vector<float> depth(static_cast<size_t>(width) * height, 0.0f);
+        ::glReadPixels(0, 0, width, height, GL_DEPTH_COMPONENT, GL_FLOAT, depth.data());
+        uint64_t hash = 1469598103934665603ull;
+        const uint8_t* bytes = reinterpret_cast<const uint8_t*>(depth.data());
+        for (size_t i = 0; i < depth.size() * sizeof(float); ++i)
+        {
+            hash ^= bytes[i];
+            hash *= 1099511628211ull;
+        }
+        float lo = 1e30f, hi = -1e30f;
+        for (float d : depth) { lo = std::min(lo, d); hi = std::max(hi, d); }
+        std::printf("[verify] depth-hash=0x%016llx samples=%zu min=%.6f max=%.6f\n",
+                    static_cast<unsigned long long>(hash), depth.size(), lo, hi);
     }
 
     if (frameTimes.size() > 2)

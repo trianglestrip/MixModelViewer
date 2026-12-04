@@ -137,8 +137,10 @@ use the Visual Studio generator.
 - per-tile 遮挡代理（第 13 轮）：FVM 可选 section 12，每 tile 8 个
   ProxyBox（2x2x2 划分）；Hi-Z 逐代理测试，近景墙体 −9% 可见 tile；
   旧文件自动回退 tile AABB。BENCHMARK §20。
-- CPU 遮挡（--cpu-occlusion）在墙体场景过度剔除、会丢几何（隐藏 HUD
-  截面对比 9.1% 像素差异），标记 experimental、默认关闭。
+- CPU 遮挡（--cpu-occlusion）在墙体场景过度剔除、会丢几何；已默认禁用，
+  仅 FVM_ALLOW_CPU_OCCL=1 可复现。
+- **验证协议**：A/B 正确性用 `--frame-hash` 打印的深度哈希对比，
+  不依赖截图（同配置截图有 0.5%~5% 捕获噪声，哈希连跑一致）。
 - `--tile-size auto`（第 12 轮）：按 ~8192 tile 目标取 2 的幂（[16,4096]）；
   墙体场景自动 16（7500 tile）、S1 16.6k→16（1041 tile）、10M→1024。
   见 BENCHMARK §19。
