@@ -332,44 +332,8 @@ int main(int argc, char** argv)
     };
 
     // No positional model argument (double click on the exe, or flags only):
-    // pick a model automatically so the window opens with content and the
-    // HUD file panel instead of a usage blip. Converted FVM output first,
-    // then any FVM next to the exe, then FBX sources converted on demand -
-    // each FBX candidate in turn, skipping ones ufbx cannot read.
-    if (modelPath.empty())
-    {
-        const std::vector<ModelEntry> fvmList = scanModelDirectory(repoAssets + "/output", false);
-        const std::vector<ModelEntry> exeList = scanModelDirectory(exeDir, false);
-        std::vector<ModelEntry> fbxList;
-        for (const auto& e : scanModelDirectory(repoAssets + "/models", true)) fbxList.push_back(e);
-        for (const auto& e : scanModelDirectory(repoAssets + "/models/external", true)) fbxList.push_back(e);
-        if (!fvmList.empty())
-            modelPath = fvmList.front().path;
-        else if (!exeList.empty())
-            modelPath = exeList.front().path;
-        else
-        {
-            bool converted = false;
-            for (const auto& e : fbxList)
-            {
-                std::printf("[fvm_viewer] no model argument; converting %s ...\n", e.label.c_str());
-                const std::string absInput = std::filesystem::absolute(e.path).lexically_normal().string();
-                modelPath = convertFbx(absInput);
-                if (!modelPath.empty()) { converted = true; break; }
-            }
-            if (!converted)
-            {
-                std::fprintf(stderr, "[fvm_viewer] no loadable model found under %s - pass one explicitly.\n",
-                             repoAssets.c_str());
-                printUsage();
-                pauseIfInteractive();
-                return 1;
-            }
-        }
-        if (!fbxList.empty() || !fvmList.empty() || !exeList.empty())
-            std::printf("[fvm_viewer] no model argument; auto-loading %s (switch files in the HUD panel)\n",
-                        std::filesystem::path(modelPath).filename().string().c_str());
-    }
+    // start with an empty scene and let the user choose from the Files panel
+    // (FVM list first, FBX sources converted on demand). Nothing auto-loads.
 
     // A command-line .fbx is converted first, mirroring what the HUD file
     // panel does with its background job - dragging an FBX onto the exe
@@ -388,22 +352,35 @@ int main(int argc, char** argv)
     }
 
     // Memory-mapped load: the model stays in the page cache and the GPU
-    // buffers are filled straight from the mapped bytes.
+    // buffers are filled straight from the mapped bytes. With no model
+    // argument the viewer starts empty and the Files panel drives the first
+    // load (see loadModel below, which rebuilds everything lazily).
     const auto tLoad0 = std::chrono::high_resolution_clock::now();
     fvm::Model model;
     std::string errorText;
-    if (!model.open(modelPath, &errorText))
+    if (!modelPath.empty() && !model.open(modelPath, &errorText))
     {
         std::fprintf(stderr, "[fvm_viewer] load failed: %s\n", errorText.c_str());
         pauseIfInteractive();
         return 2;
     }
+    if (model.instanceCount() == 0)
+    {
+        std::printf("[fvm_viewer] started without a model - pick one in the Files panel\n");
+        if (benchmarkSeconds > 0.0 || validate || pickTest)
+        {
+            std::fprintf(stderr, "[fvm_viewer] --benchmark/--validate/--pick-test need a model argument\n");
+            pauseIfInteractive();
+            return 2;
+        }
+    }
     const double loadMs = std::chrono::duration<double, std::milli>(
         std::chrono::high_resolution_clock::now() - tLoad0).count();
-    std::printf("[fvm_viewer] mmap loaded: geometries=%zu instances=%zu properties=%zu "
-                "file=%.1f MB in %.1f ms\n",
-                model.geometryCount(), model.instanceCount(), model.propertyCount(),
-                model.fileSize() / (1024.0 * 1024.0), loadMs);
+    if (model.instanceCount() > 0)
+        std::printf("[fvm_viewer] mmap loaded: geometries=%zu instances=%zu properties=%zu "
+                    "file=%.1f MB in %.1f ms\n",
+                    model.geometryCount(), model.instanceCount(), model.propertyCount(),
+                    model.fileSize() / (1024.0 * 1024.0), loadMs);
 
     osg::ref_ptr<osg::GraphicsContext::Traits> traits = new osg::GraphicsContext::Traits;
     traits->x = 60;
@@ -510,36 +487,46 @@ int main(int argc, char** argv)
         std::printf("[fvm_viewer] backface culling: %s (%s)\n",
                     backfaceCulling ? "on" : "off", reason);
     };
-    updateCullState(model);
+    // Lazy model-linked objects: with no model at startup they stay null and
+    // the Files panel drives the first loadModel(), which builds everything.
+    if (model.instanceCount() > 0)
+        updateCullState(model);
 
-    auto pipeline = std::make_unique<gpu::Pipeline>(model);
-    if (!pipeline->initialize(g, &errorText))
+    std::unique_ptr<gpu::Pipeline> pipeline;
+    std::unique_ptr<gpu::ProgressiveScheduler> scheduler;
+    std::unique_ptr<gpu::PropertyQuery> properties;
+    std::unique_ptr<gpu::OcclusionCuller> occlusion;
+    if (model.instanceCount() > 0)
     {
-        std::fprintf(stderr, "[fvm_viewer] pipeline init failed: %s\n",
-                     errorText.empty() ? "(no message)" : errorText.c_str());
-        pauseIfInteractive();
-        return 5;
+        pipeline = std::make_unique<gpu::Pipeline>(model);
+        if (!pipeline->initialize(g, &errorText))
+        {
+            std::fprintf(stderr, "[fvm_viewer] pipeline init failed: %s\n",
+                         errorText.empty() ? "(no message)" : errorText.c_str());
+            pauseIfInteractive();
+            return 5;
+        }
+        pipeline->setFrustumCulling(!noFrustum);
+        scheduler = std::make_unique<gpu::ProgressiveScheduler>(model, allTiles ? model.instanceCount() + 1 : 4096);
+        properties = std::make_unique<gpu::PropertyQuery>(model);
+        if (cpuOcclusion && model.tileCount() > 0)
+        {
+            occlusion = std::make_unique<gpu::OcclusionCuller>(model);
+            occlusion->resize(occlusionW, occlusionH);
+            std::printf("[fvm_viewer] CPU software occlusion culling enabled "
+                        "(%zu tiles, depth buffer %dx%d)\n",
+                        model.tileCount(), occlusionW, occlusionH);
+        }
     }
 
+    // Pick target is model-independent (an FBO), so it is created up front
+    // even for an empty start.
     gpu::PickTarget pickTarget;
     if (!pickTarget.initialize(g, width, height, &errorText))
     {
         std::fprintf(stderr, "[fvm_viewer] pick target failed: %s\n", errorText.c_str());
         pauseIfInteractive();
         return 6;
-    }
-
-    pipeline->setFrustumCulling(!noFrustum);
-    auto scheduler = std::make_unique<gpu::ProgressiveScheduler>(model, allTiles ? model.instanceCount() + 1 : 4096);
-    auto properties = std::make_unique<gpu::PropertyQuery>(model);
-    std::unique_ptr<gpu::OcclusionCuller> occlusion;
-    if (cpuOcclusion && model.tileCount() > 0)
-    {
-        occlusion = std::make_unique<gpu::OcclusionCuller>(model);
-        occlusion->resize(occlusionW, occlusionH);
-        std::printf("[fvm_viewer] CPU software occlusion culling enabled "
-                    "(%zu tiles, depth buffer %dx%d)\n",
-                    model.tileCount(), occlusionW, occlusionH);
     }
 
     const viewer::vec3 center = {
@@ -555,7 +542,11 @@ int main(int argc, char** argv)
     viewer::OrbitCamera camera;
     camera.focus = center;
     camera.pitch = orbitPitch;
-    camera.distance = std::max(radius * 2.5f * orbitDistanceScale, 1.0f);
+    // An empty start has no bounds; park the camera at a sane distance until
+    // loadModel() refocuses it on the chosen model.
+    camera.distance = radius > 0.0f
+        ? std::max(radius * 2.5f * orbitDistanceScale, 1.0f)
+        : 10.0f;
     const float minDistance = std::max(radius * 0.01f, 0.001f);
     uint32_t selectedId = 0xffffffffu;
     bool dragging = false;
@@ -611,7 +602,7 @@ int main(int argc, char** argv)
                 }
                 break;
             case osgGA::GUIEventAdapter::RELEASE:
-                if (dragging && !dragMoved && !hudWantsMouse)
+                if (dragging && !dragMoved && !hudWantsMouse && pipeline && scheduler)
                 {
                     const int px = static_cast<int>(ev->getX());
                     const int py = static_cast<int>(ev->getY());
@@ -654,19 +645,23 @@ int main(int argc, char** argv)
                 switch (ev->getKey())
                 {
                 case 'h': case 'H':
-                    if (selectedId != 0xffffffffu)
+                    if (selectedId != 0xffffffffu && pipeline)
                     {
                         pipeline->setVisible(selectedId, false, g);
                         std::printf("[input] hid instance %u\n", selectedId);
                     }
                     break;
                 case 'r': case 'R':
-                    for (uint32_t i = 0; i < model.instanceCount(); ++i)
-                        pipeline->setVisible(i, true, g);
-                    std::printf("[input] restored %zu instances\n", model.instanceCount());
+                    if (pipeline)
+                    {
+                        for (uint32_t i = 0; i < model.instanceCount(); ++i)
+                            pipeline->setVisible(i, true, g);
+                        std::printf("[input] restored %zu instances\n", model.instanceCount());
+                    }
                     break;
                 case 'p': case 'P':
-                    if (selectedId != 0xffffffffu) printProperties(*properties, selectedId);
+                    if (selectedId != 0xffffffffu && properties)
+                        printProperties(*properties, selectedId);
                     break;
                 case osgGA::GUIEventAdapter::KEY_Escape:
                     done = true;
@@ -690,8 +685,10 @@ int main(int argc, char** argv)
         for (const auto& e : scanModelDirectory(repoAssets + "/models", true)) fbxFiles.push_back(e);
         for (const auto& e : scanModelDirectory(repoAssets + "/models/external", true)) fbxFiles.push_back(e);
         for (const auto& e : scanModelDirectory(repoAssets + "/output", false)) fvmFiles.push_back(e);
-        for (const auto& e : scanModelDirectory(exeDir, false))
-            if (e.label.rfind("uigen_", 0) == 0) fvmFiles.push_back(e);
+        // Everything next to the exe (uigen_/uicli_ conversion products and
+        // any FVM the user dropped there) is directly loadable too.
+        for (const auto& e : scanModelDirectory(exeDir, false)) fvmFiles.push_back(e);
+        std::printf("[fvm_viewer] file list: %zu FVM, %zu FBX\n", fvmFiles.size(), fbxFiles.size());
     };
     refreshFileLists();
 
@@ -728,7 +725,7 @@ int main(int argc, char** argv)
             std::printf("[hud] load failed: %s\n", err.c_str());
             return false;
         }
-        pipeline->release(g);
+        if (pipeline) pipeline->release(g);   // null on the first empty-start load
         occlusion.reset();
         model = std::move(fresh);
         pipeline = std::make_unique<gpu::Pipeline>(model);
@@ -830,27 +827,31 @@ int main(int argc, char** argv)
             viewer::buildFrustum(vp, frustum);
         }
         const float eyeArr[3] = {eyePos.x, eyePos.y, eyePos.z};
-        const std::vector<uint8_t>& activation = scheduler->update(eyeArr);
 
         ::glViewport(0, 0, width, height);
         ::glClearColor(0.055f, 0.065f, 0.085f, 1.0f);
         ::glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-        if (occlusion)
+        if (pipeline && scheduler)
         {
-            FVM_SCOPED_TIMER("occlusion");
-            const viewer::vec3 e = camera.eye();
-            lastOcclTiles = occlusion->compute(viewProj, frustum, &e.x);
-            pipeline->setExternalTileMask(occlusion->mask());
-        }
-        {
-            FVM_SCOPED_TIMER("render");
-            pipeline->render(g, viewProj, frustum, &eyePos.x, activation, selectedId);
-        }
-        {
-            FVM_SCOPED_TIMER("cull_poll");
-            pipeline->pollGpuCullMs(g);
-            pipeline->pollInstanceCullMs(g);
+            const std::vector<uint8_t>& activation = scheduler->update(eyeArr);
+
+            if (occlusion)
+            {
+                FVM_SCOPED_TIMER("occlusion");
+                const viewer::vec3 e = camera.eye();
+                lastOcclTiles = occlusion->compute(viewProj, frustum, &e.x);
+                pipeline->setExternalTileMask(occlusion->mask());
+            }
+            {
+                FVM_SCOPED_TIMER("render");
+                pipeline->render(g, viewProj, frustum, &eyePos.x, activation, selectedId);
+            }
+            {
+                FVM_SCOPED_TIMER("cull_poll");
+                pipeline->pollGpuCullMs(g);
+                pipeline->pollInstanceCullMs(g);
+            }
         }
 
         // --- HUD -------------------------------------------------------------
@@ -876,8 +877,13 @@ int main(int argc, char** argv)
                 ImGui::Begin("Statistics", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
                 ImGui::Text("FPS            %.1f", fps);
                 ImGui::Text("Frame time     %.3f ms", p50);
-                ImGui::Text("Game (CPU)     %.3f ms", pipeline->stats().cullMs + pipeline->stats().drawMs);
-                ImGui::Text("Draw submit    %.3f ms", pipeline->stats().drawMs);
+                if (pipeline && scheduler)
+                {
+                    ImGui::Text("Game (CPU)     %.3f ms", pipeline->stats().cullMs + pipeline->stats().drawMs);
+                    ImGui::Text("Draw submit    %.3f ms", pipeline->stats().drawMs);
+                }
+                else
+                    ImGui::Text("No model loaded");
                 ImGui::Separator();
                 ImGui::Text("Triangles      %llu", static_cast<unsigned long long>(modelTriangles));
                 ImGui::Text("Instances      %u / %zu visible", lastFrameVisible, model.instanceCount());
@@ -889,9 +895,12 @@ int main(int argc, char** argv)
                         ImGui::Text("Tiles          %u / %zu (frustum)",
                                     countVisibleTiles(model, frustum), model.tileCount());
                 }
-                ImGui::Text("Draw calls     %u", pipeline->stats().drawCalls);
-                ImGui::Text("Cull (GPU)     %.3f ms", pipeline->stats().avgGpuCullMs());
-                ImGui::Text("Cull p2 (GPU)  %.3f ms", pipeline->stats().avgGpuInstanceCullMs());
+                if (pipeline && scheduler)
+                {
+                    ImGui::Text("Draw calls     %u", pipeline->stats().drawCalls);
+                    ImGui::Text("Cull (GPU)     %.3f ms", pipeline->stats().avgGpuCullMs());
+                    ImGui::Text("Cull p2 (GPU)  %.3f ms", pipeline->stats().avgGpuInstanceCullMs());
+                }
                 ImGui::Separator();
                 // Live per-zone CPU costs of the previous frame; zone names
                 // are fixed string literals, safe to print.
@@ -902,14 +911,16 @@ int main(int argc, char** argv)
                 // the progressive scheduler's activation progress.
                 ImGui::Text("Colors         %s", model.hasColors() ? "on" : "off");
                 ImGui::Text("Backface       %s", backfaceCulling ? "on" : "off");
-                ImGui::Text("Sched          %llu / %llu active",
-                            static_cast<unsigned long long>(scheduler->activeInstanceCount()),
-                            static_cast<unsigned long long>(model.instanceCount()));
+                if (scheduler)
+                    ImGui::Text("Sched          %llu / %llu active",
+                                static_cast<unsigned long long>(scheduler->activeInstanceCount()),
+                                static_cast<unsigned long long>(model.instanceCount()));
                 if (targetFps > 0.0)
                     ImGui::Text("Budget         %zu @ %.0f fps", schedBudget, targetFps);
                 ImGui::Separator();
-                ImGui::Text("GL memory      %.1f MB",
-                            pipeline->buffers().glBufferBytes / (1024.0 * 1024.0));
+                if (pipeline)
+                    ImGui::Text("GL memory      %.1f MB",
+                                pipeline->buffers().glBufferBytes / (1024.0 * 1024.0));
                 ImGui::Text("RSS            %.1f MB", processRssMb());
                 ImGui::End();
             }
@@ -933,6 +944,8 @@ int main(int argc, char** argv)
             }
             if (ImGui::CollapsingHeader("FVM (直接加载)", ImGuiTreeNodeFlags_DefaultOpen))
             {
+                if (fvmFiles.empty())
+                    ImGui::TextDisabled("(none) - convert an FBX below, or drop a .fvm next to this exe");
                 for (const ModelEntry& e : fvmFiles)
                 {
                     if (ImGui::Selectable(e.label.c_str(), false) && !convertJob.active)
@@ -971,7 +984,7 @@ int main(int argc, char** argv)
         // the scheduler still has work -> additive growth, bounded so one
         // fast frame cannot spike the next one. frameMs is the instantaneous
         // last-frame cost, which is what the deadline protects.
-        if (targetFps > 0.0 && !scheduler->complete())
+        if (targetFps > 0.0 && pipeline && !scheduler->complete())
         {
             const double deadlineMs = 1000.0 / targetFps;
             if (frameMs > deadlineMs * 1.10)
@@ -992,15 +1005,20 @@ int main(int argc, char** argv)
         {
             // Non-blocking readback: the fence tells us which ring slot has
             // already finished on the GPU, so the HUD never stalls the loop.
+            // With an empty scene there is no pipeline/scheduler yet - only
+            // print the FPS line once a model has been loaded.
             uint64_t visible = 0;
-            if (pipeline->pollVisibleCount(g, &visible))
-                lastFrameVisible = static_cast<uint32_t>(visible);
-            std::printf("[hud] fps=%.1f cull=%.3fms draw=%.3fms active=%zu/%zu visible=%u selected=%s\n",
-                        1000.0 / (hudAccum / static_cast<double>(frameIndex)),
-                        pipeline->stats().cullMs, pipeline->stats().drawMs,
-                        scheduler->activeInstanceCount(), model.instanceCount(),
-                        lastFrameVisible,
-                        selectedId == 0xffffffffu ? "-" : std::to_string(selectedId).c_str());
+            if (pipeline && scheduler)
+            {
+                if (pipeline->pollVisibleCount(g, &visible))
+                    lastFrameVisible = static_cast<uint32_t>(visible);
+                std::printf("[hud] fps=%.1f cull=%.3fms draw=%.3fms active=%zu/%zu visible=%u selected=%s\n",
+                            1000.0 / (hudAccum / static_cast<double>(frameIndex)),
+                            pipeline->stats().cullMs, pipeline->stats().drawMs,
+                            scheduler->activeInstanceCount(), model.instanceCount(),
+                            lastFrameVisible,
+                            selectedId == 0xffffffffu ? "-" : std::to_string(selectedId).c_str());
+            }
             hudAccum = 0.0;
             frameIndex = 0;
         }
@@ -1142,7 +1160,7 @@ int main(int argc, char** argv)
             SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_prevWndProc));
     }
     pickTarget.destroy(g);
-    pipeline->release(g);
+    if (pipeline) pipeline->release(g);   // null when no model was ever loaded
     if (convertJob.active)
     {
         TerminateProcess(convertJob.pi.hProcess, 1);

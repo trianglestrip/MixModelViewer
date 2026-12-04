@@ -143,8 +143,14 @@ use the Visual Studio generator.
   ranges）；右上 UE 风格 Statistics 面板（FPS/p50/Game CPU/Draw submit/
   Triangles/Tiles occlusion or frustum/Draw calls/Cull GPU/GL memory/RSS）；
   左上 Load model 面板（扫描 repoAssets/models、models/external、output 与
-  exe 目录 uigen_*.fvm；fbx 条目经 CreateProcessA 起同目录 fbx2fvm 转换、
+  exe 目录全部 .fvm；fbx 条目经 CreateProcessA 起同目录 fbx2fvm 转换、
   帧循环 poll 完成后自动 loadModel；退出时 TerminateProcess 未完成转换）。
+  **无参数启动 = 空场景 + 文件面板选模型**（不自动加载）：Pipeline /
+  ProgressiveScheduler / PropertyQuery / OcclusionCuller 全部惰性构造，
+  loadModel 切换时按依赖顺序重建并把相机重聚焦到新模型；操作器
+  （LMB orbit / 滚轮 zoom / 点击 pick / H 隐藏 / R 恢复 / P 属性）在空场景
+  下安全 no-op，加载后正常。CLI 拖入 .fbx 仍自动转换打开；`--benchmark`
+  等需模型的旗标在无模型时提前报错。
 - **CPU 软件遮挡剔除落地**（`src/gpu/occlusion.h/.cpp` + `Pipeline::
   setExternalTileMask` + `--cpu-occlusion` / `--occlusion-res WxH` /
   `--orbit-pitch` CLI）：160x90 远深度缓冲、近到远级联、单趟判定即写入、
