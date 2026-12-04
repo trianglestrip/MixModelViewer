@@ -800,6 +800,15 @@ uint32_t PickTarget::read(osg::GLExtensions* g)
     return value;
 }
 
+float PickTarget::readDepth(osg::GLExtensions* g)
+{
+    g->glBindFramebuffer(GL_FRAMEBUFFER, _fbo);
+    float depth = 1.0f;
+    ::glReadPixels(0, 0, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &depth);
+    g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return depth;
+}
+
 void PickTarget::destroy(osg::GLExtensions* g)
 {
     if (_fbo) g->glDeleteFramebuffers(1, &_fbo);

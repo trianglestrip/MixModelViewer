@@ -20,6 +20,7 @@ namespace viewer {
 
 using glm::mat4;
 using glm::vec3;
+using glm::vec4;
 
 // D3D-style projection (depth range [0, 1]), matching the hand-written
 // perspective() it replaces and the depth semantics of the cull shaders.
@@ -89,6 +90,22 @@ struct OrbitCamera
 
     // Multiplicative zoom; the caller clamps distance to its scene radius.
     void zoom(float factor) { distance *= factor; }
+
+    // Re-seat the orbit pivot on a picked world-space point without moving
+    // the eye: distance/yaw/pitch are re-derived so eye() is unchanged and
+    // the view does not jump, but subsequent orbit/zoom rotate around the
+    // picked point (Navisworks-style focus-on-pick). Pitch keeps the same
+    // +-1.5 clamp as orbit(); only extreme near-vertical views deform.
+    void setPivot(const vec3& p)
+    {
+        const vec3 d = eye() - p;
+        const float len = std::max(glm::length(d), 1e-5f);
+        const vec3 dir = d / len;
+        distance = len;
+        pitch = std::max(-1.5f, std::min(1.5f, std::asin(dir.z)));
+        yaw = std::atan2(dir.x, dir.y);
+        focus = p;
+    }
 
     // Camera basis vectors (world-up constrained, consistent with eye()).
     vec3 forward() const { return glm::normalize(focus - eye()); }

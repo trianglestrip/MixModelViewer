@@ -59,6 +59,9 @@ public:
     void bind(osg::GLExtensions* g);
     void unbind(osg::GLExtensions* g);
     uint32_t read(osg::GLExtensions* g);
+    // Depth [0,1] at the pick texel (GL_DEPTH_COMPONENT24 attachment), used
+    // to unproject the picked point to world space. 1.0 = background.
+    float readDepth(osg::GLExtensions* g);
     void destroy(osg::GLExtensions* g);
     // Window size, used to derive the pick projection.
     int width() const { return _width; }
