@@ -57,7 +57,16 @@ uniform uint uTileCount;       // number of tiles in the table
 uniform uint uTileSize;        // instances per tile (fixed-size chunks)
 uniform uint uInstanceCount;   // total instances, bounds the last partial tile
 uniform uint uActiveTileCount;
-uniform uint uTileActivation[1024];
+
+// Tile activation flags. This used to be `uniform uint uTileActivation[1024]`,
+// but NVIDIA's GLSL->HLSL translator caps constant registers at 1024: the
+// array alone overflowed and the compute program failed to link with C6020
+// on GeForce MX550 (it only worked on Intel, which has no such cap). An SSBO
+// carries the same flags with no constant-register footprint and avoids a
+// 4 KB glUniform1uiv upload every frame.
+layout(std430, binding = 8) readonly buffer TileActivation {
+    uint tileActivation[];
+};
 
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 
@@ -114,7 +123,7 @@ void main()
         // full-view case where every tile passes anyway.
         if (uAllVisible == 0u && tileVisible[tile] == 0u) return;
         if (tile >= uActiveTileCount) return;
-        if (tile < 1024u && uTileActivation[tile] == 0u) return;
+        if (tile < 1024u && tileActivation[tile] == 0u) return;
 
         const uint first = tile * uTileSize + chunk * 128u;
         const uint idx = first + gl_LocalInvocationID.x;
@@ -130,7 +139,7 @@ void main()
             const InstanceRecord inst = instances[i];
             if (inst.visible == 0u) return;
             if (inst.tileId >= uActiveTileCount) return;
-            if (inst.tileId < 1024u && uTileActivation[inst.tileId] == 0u) return;
+            if (inst.tileId < 1024u && tileActivation[inst.tileId] == 0u) return;
             appendVisible(inst, i);
         }
     }

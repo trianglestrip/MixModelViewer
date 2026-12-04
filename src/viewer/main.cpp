@@ -11,6 +11,7 @@
 //             [--orbit-distance-scale <f>] [--cpu-occlusion]
 //             [--occlusion-res <WxH>] [--profile-log <path.csv>]
 //             [--no-backface] [--target-fps <fps>]
+//             [--switch-to <model> --after <seconds>]   (headless HUD-click test)
 //
 // Controls:
 //   LMB drag   orbit        wheel      zoom
@@ -66,6 +67,15 @@
 // forward declaration from backends/imgui_impl_win32.cpp
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
     HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+// Hybrid (Optimus/PowerXpress) laptops default to the integrated GPU for
+// ordinary EXEs. These exported symbols are the documented way to ask the
+// NVIDIA/AMD driver to prefer the discrete GPU (e.g. GeForce MX550) for this
+// process. Print GL_RENDERER at startup so the choice is verifiable.
+extern "C" {
+    __declspec(dllexport) DWORD NvOptimusEnablement = 0x00000001;
+    __declspec(dllexport) DWORD AmdPowerXpressRequestHighPerformance = 0x00000001;
+}
 
 namespace {
 
@@ -226,11 +236,14 @@ static void printUsage()
         "[--all-tiles] [--no-frustum] [--pick-test] [--validate] "
         "[--orbit-distance-scale <f>] [--cpu-occlusion] "
         "[--occlusion-res <WxH>] [--profile-log <path.csv>] "
-        "[--no-backface] [--target-fps <fps>] [--hud-font-size <px>]\n"
+        "[--no-backface] [--target-fps <fps>] [--hud-font-size <px>] "
+        "[--switch-to <model> --after <seconds>]\n"
         "A .fbx path is converted with fbx2fvm.exe automatically before "
         "opening (output lands next to this exe as uicli_<name>.fvm).\n"
         "Without a model argument the viewer starts empty with a file picker; "
-        "select an FVM in the HUD panel (FBX entries are converted on demand).\n");
+        "select an FVM in the HUD panel (FBX entries are converted on demand).\n"
+        "--switch-to drives that same HUD-click load path headlessly after a "
+        "delay, for CI/verification without GUI input.\n");
 }
 
 int main(int argc, char** argv)
@@ -261,6 +274,12 @@ int main(int argc, char** argv)
     std::string profileLogPath;
     bool cliNoBackface = false;
     double targetFps = 0.0; // 0 = off (static budget)
+    // Test hook: drive the exact same deferred HUD-click load path with a
+    // real mouse omitted. After `--after` seconds the frame loop queues
+    // `--switch-to <path>` through requestModelLoad(), so a headless/CI run
+    // exercises click-to-load without depending on GUI input injection.
+    std::string switchToPath;
+    double switchAfterSec = -1.0;
     // Flags may appear anywhere; the first non-flag argument is the model
     // path. With no positional argument the model is auto-picked below.
     for (int i = 1; i < argc; ++i)
@@ -303,6 +322,8 @@ int main(int argc, char** argv)
             // CSV to this path when the viewer exits.
             profileLogPath = argv[++i];
         }
+        else if (arg == "--switch-to" && i + 1 < argc) switchToPath = argv[++i];
+        else if (arg == "--after" && i + 1 < argc) switchAfterSec = std::atof(argv[++i]);
         else if (!arg.empty() && arg[0] != '-')
         {
             // Positional: the model file (first one wins).
@@ -405,7 +426,9 @@ int main(int argc, char** argv)
     if (model.instanceCount() == 0)
     {
         std::printf("[fvm_viewer] started without a model - pick one in the Files panel\n");
-        if (benchmarkSeconds > 0.0 || validate || pickTest)
+        // --switch-to is allowed to start empty: the deferred load below
+        // supplies the model from inside the frame loop.
+        if ((benchmarkSeconds > 0.0 || validate || pickTest) && switchToPath.empty())
         {
             std::fprintf(stderr, "[fvm_viewer] --benchmark/--validate/--pick-test need a model argument\n");
             pauseIfInteractive();
@@ -458,6 +481,9 @@ int main(int argc, char** argv)
     }
     std::printf("[fvm_viewer] GL: %s\n",
                 reinterpret_cast<const char*>(::glGetString(GL_VERSION)));
+    std::printf("[fvm_viewer] GPU: vendor=%s renderer=%s\n",
+                reinterpret_cast<const char*>(::glGetString(GL_VENDOR)),
+                reinterpret_cast<const char*>(::glGetString(GL_RENDERER)));
 
     // Compile the shared shader programs now, while the window is starting
     // up, instead of on the first HUD click (~27 ms stall). Idempotent; if
@@ -587,7 +613,11 @@ int main(int argc, char** argv)
         (model.header().min[1] + model.header().max[1]) * 0.5f,
         (model.header().min[2] + model.header().max[2]) * 0.5f
     };
-    const float radius = 0.5f * std::sqrt(
+    // Mutable: an empty start has radius 0, and loadModel() (HUD click)
+    // refocuses the camera and recomputes these so the far plane covers the
+    // newly loaded model. Keeping them const left far=100 and culled it away
+    // (visible=0 after a click, while a command-line load showed everything).
+    float radius = 0.5f * std::sqrt(
         (model.header().max[0] - model.header().min[0]) * (model.header().max[0] - model.header().min[0]) +
         (model.header().max[1] - model.header().min[1]) * (model.header().max[1] - model.header().min[1]) +
         (model.header().max[2] - model.header().min[2]) * (model.header().max[2] - model.header().min[2]));
@@ -600,7 +630,7 @@ int main(int argc, char** argv)
     camera.distance = radius > 0.0f
         ? std::max(radius * 2.5f * orbitDistanceScale, 1.0f)
         : 10.0f;
-    const float minDistance = std::max(radius * 0.01f, 0.001f);
+    float minDistance = std::max(radius * 0.01f, 0.001f);
     uint32_t selectedId = 0xffffffffu;
     bool dragging = false;
     bool dragMoved = false;
@@ -805,12 +835,13 @@ int main(int argc, char** argv)
             (model.header().min[1] + model.header().max[1]) * 0.5f,
             (model.header().min[2] + model.header().max[2]) * 0.5f
         };
-        const float r = 0.5f * std::sqrt(
+        radius = 0.5f * std::sqrt(
             (model.header().max[0] - model.header().min[0]) * (model.header().max[0] - model.header().min[0]) +
             (model.header().max[1] - model.header().min[1]) * (model.header().max[1] - model.header().min[1]) +
             (model.header().max[2] - model.header().min[2]) * (model.header().max[2] - model.header().min[2]));
+        minDistance = std::max(radius * 0.01f, 0.001f);
         camera.focus = c;
-        camera.distance = std::max(r * 2.5f, 1.0f);
+        camera.distance = std::max(radius * 2.5f * orbitDistanceScale, 1.0f);
         selectedId = 0xffffffffu;
         modelPath = path;
         const double loadTotalMs = std::chrono::duration<double, std::milli>(
@@ -888,9 +919,27 @@ int main(int argc, char** argv)
     if (!profileLogPath.empty())
         fvm::profile::enableFrameLog(true);
 
+    // --switch-to test hook: after the delay, queue the model through the
+    // exact same path the HUD Selectable click uses (requestModelLoad), so a
+    // headless run validates click-to-load timing without GUI input.
+    bool switchTriggered = false;
+    const auto loopStart = std::chrono::high_resolution_clock::now();
+
     while (!done)
     {
         fvm::profile::beginFrame();
+        if (!switchTriggered && !switchToPath.empty() && switchAfterSec >= 0.0)
+        {
+            const double elapsed = std::chrono::duration<double>(
+                std::chrono::high_resolution_clock::now() - loopStart).count();
+            if (elapsed >= switchAfterSec)
+            {
+                switchTriggered = true;
+                std::printf("[switch-to] t=%.2fs queueing %s (infinite budget for load)\n",
+                            elapsed, switchToPath.c_str());
+                requestModelLoad(switchToPath);
+            }
+        }
         const auto frameStart = std::chrono::high_resolution_clock::now();
         {
             FVM_SCOPED_TIMER("events");

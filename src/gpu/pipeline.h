@@ -161,7 +161,7 @@ private:
         int uFrustumTile = -1, uDisableFrustumTile = -1;
         int uHasTiles = -1, uAllVisible = -1, uGroupsPerTile = -1;
         int uTileCount = -1, uTileSize = -1, uInstanceCount = -1;
-        int uActiveTiles = -1, uTileActivation = -1;
+        int uActiveTiles = -1;
         int uViewProjDraw = -1, uViewProjPick = -1, uCameraPos = -1, uSelectedId = -1;
         int uHasColors = -1, uHasColorsPick = -1;
         bool ready = false;
@@ -205,7 +205,6 @@ private:
     float _sceneMax[3] = {0, 0, 0};
     bool _sceneBoxValid = false;
     int _uActiveTiles = -1;
-    int _uTileActivation = -1;
     int _uViewProjDraw = -1;
     int _uViewProjPick = -1;
     int _uCameraPos = -1;

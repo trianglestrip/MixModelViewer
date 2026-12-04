@@ -93,6 +93,10 @@ struct UploadedBuffers
     // shader then falls back to thread-per-instance behaviour.
     unsigned int tileSsbo = 0;
     unsigned int tileVisibleSsbo = 0;
+    // Tile activation flags (1024 uints), uploaded every frame. An SSBO
+    // instead of a uniform array avoids NVIDIA's 1024 constant-register
+    // limit (C6020) that fails the compute program on GeForce GPUs.
+    unsigned int tileActivationSsbo = 0;
     size_t tileCount = 0;
     // Instances per tile (from the first tile record; the last tile may be
     // smaller). Drives the sub-chunked dispatch of the instance pass.

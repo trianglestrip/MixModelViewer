@@ -12,7 +12,7 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
                                     colorSsbo,
                                     pickCountSsbo, pickCommandSsbo,
                                     geometrySsbo, geomOffsetSsbo,
-                                    tileSsbo, tileVisibleSsbo};
+                                    tileSsbo, tileVisibleSsbo, tileActivationSsbo};
     for (unsigned int b : buffers)
     {
         if (b) g->glDeleteBuffers(1, &b);
@@ -31,7 +31,7 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
     colorSsbo = 0;
     hasColors = false;
     pickCountSsbo = pickCommandSsbo = geometrySsbo = geomOffsetSsbo = 0;
-    tileSsbo = tileVisibleSsbo = 0;
+    tileSsbo = tileVisibleSsbo = tileActivationSsbo = 0;
     tileCount = 0;
     initialCommands.clear();
 }
@@ -202,6 +202,11 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
                                           tileEntries * sizeof(uint32_t),
                                           nullptr, GL_DYNAMIC_DRAW);
     }
+    // Activation flags: 1024 uints, zero-initialized. Written every frame
+    // with glBufferSubData and read by the cull shader through binding 8.
+    out->tileActivationSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                         1024 * sizeof(uint32_t),
+                                         nullptr, GL_DYNAMIC_DRAW);
 
     // Exact accounting of every byte we asked the driver to allocate. This
     // is the authoritative device-memory metric on iGPUs (no NVX/ATI
@@ -215,7 +220,8 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
             (out->countSlotBytes + commands.size() * sizeof(DrawElementsIndirectCommand)) +
         geomRecords.size() * sizeof(GeometryRecord) +
         geomOffsets.size() * sizeof(uint32_t) +
-        std::max<size_t>(1, out->tileCount) * (sizeof(fvm::TileRecord) + sizeof(uint32_t));
+        std::max<size_t>(1, out->tileCount) * (sizeof(fvm::TileRecord) + sizeof(uint32_t)) +
+        1024 * sizeof(uint32_t); // tileActivationSsbo
 
     if (error) error->clear();
     return true;

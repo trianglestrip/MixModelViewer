@@ -178,7 +178,7 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uFrustum = uniformLocation(g, s.cull, "uFrustum");
     s.uDisableFrustum = uniformLocation(g, s.cull, "uDisableFrustum");
     s.uActiveTiles = uniformLocation(g, s.cull, "uActiveTileCount");
-    s.uTileActivation = uniformLocation(g, s.cull, "uTileActivation[0]");
+    // uTileActivation is now an SSBO (binding 8), not a uniform array.
     s.uFrustumTile = uniformLocation(g, s.tileCull, "uFrustum");
     s.uDisableFrustumTile = uniformLocation(g, s.tileCull, "uDisableFrustum");
     s.uHasTiles = uniformLocation(g, s.cull, "uHasTiles");
@@ -222,7 +222,6 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _uFrustum = s.uFrustum;
         _uDisableFrustum = s.uDisableFrustum;
         _uActiveTiles = s.uActiveTiles;
-        _uTileActivation = s.uTileActivation;
         _uFrustumTile = s.uFrustumTile;
         _uDisableFrustumTile = s.uDisableFrustumTile;
         _uHasTiles = s.uHasTiles;
@@ -381,6 +380,7 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
     // reference real buffers regardless of the file's tile table.
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.tileSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, _buffers.tileVisibleSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, _buffers.tileActivationSsbo);
 
     if (_uFrustum >= 0) g->glUniform4fv(_uFrustum, 6, frustum);
     if (_uDisableFrustum >= 0) g->glUniform1ui(_uDisableFrustum, _frustumCulling ? 0u : 1u);
@@ -398,15 +398,22 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
             (_buffers.tileSize + 127) / 128);
         g->glUniform1ui(_uGroupsPerTile, std::max<uint32_t>(groupsPerTile, 1u));
     }
-    if (_uTileActivation >= 0 && !tileActivation.empty())
+    if (!tileActivation.empty())
     {
-        // The staging array lives on the pipeline so the frame loop does not
-        // hit the allocator 100 times per second.
+        // Activation flags go through an SSBO (binding 8) instead of a
+        // 1024-element uniform array: NVIDIA's GLSL->HLSL translator caps
+        // constant registers at 1024 and failed to link the compute program
+        // on GeForce MX550 with C6020. The staging array lives on the
+        // pipeline so the frame loop does not hit the allocator 100x/second.
         _tileUniform.assign(1024, 0);
         std::copy(tileActivation.begin(),
                   tileActivation.begin() + std::min<size_t>(1024, tileActivation.size()),
                   _tileUniform.begin());
-        g->glUniform1uiv(_uTileActivation, 1024, _tileUniform.data());
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.tileActivationSsbo);
+        g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                           static_cast<GLsizeiptr>(1024 * sizeof(uint32_t)),
+                           _tileUniform.data());
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     }
 
     if (_buffers.tileCount > 0)
