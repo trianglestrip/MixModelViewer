@@ -5,6 +5,17 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Runtime artifacts (exe/dll/shaders/fonts) land in <repo>/bin so that folder
+# is directly shippable; build/ keeps intermediates only (obj/lib/pdb).
+# Per-config overrides are required with the VS generator: setting only the
+# base variable makes MSVC append a Release/ subdirectory. Debug output
+# stays in build/ so debug binaries never overwrite release ones.
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_SOURCE_DIR}/build")
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/bin")
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_SOURCE_DIR}/bin")
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_SOURCE_DIR}/bin")
+
 if (MSVC)
     add_compile_options(/W3 /EHsc /utf-8)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX)
@@ -149,7 +160,20 @@ foreach (exe gl_probe fbx2fvm fvm_viewer fbx_direct)
     )
 endforeach()
 
-file(GLOB OSG_DLLS "${OSG_BIN_DIR}/osg*.dll" "${OSG_BIN_DIR}/OpenThreads.dll")
+# Minimal OSG runtime: exactly the DLLs the executables actually load
+# (verified with ldd) plus zlib1 (osgDB dependency). The remaining osg*
+# modules (osgShadow/osgAnimation/osgTerrain/...) are linked as import libs
+# but never loaded at runtime, so they are not shipped.
+set(OSG_DLLS
+    "${OSG_BIN_DIR}/OpenThreads.dll"
+    "${OSG_BIN_DIR}/osg.dll"
+    "${OSG_BIN_DIR}/osgDB.dll"
+    "${OSG_BIN_DIR}/osgGA.dll"
+    "${OSG_BIN_DIR}/osgText.dll"
+    "${OSG_BIN_DIR}/osgUtil.dll"
+    "${OSG_BIN_DIR}/osgViewer.dll"
+    "${OSG_BIN_DIR}/zlib1.dll"
+)
 foreach (exe gl_probe fbx2fvm fvm_viewer fbx_direct)
     add_custom_command(TARGET ${exe} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${OSG_DLLS} "$<TARGET_FILE_DIR:${exe}>"

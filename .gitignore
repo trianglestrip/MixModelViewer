@@ -5,6 +5,9 @@ build/
 out/
 cmake-build-*/
 install/
+# Shippable runtime output (exe/dll/shaders/fonts), populated by the build —
+# see CMAKE_RUNTIME_OUTPUT_DIRECTORY in CMakeLists.txt.
+/bin/
 *.sln
 *.vcxproj
 *.vcxproj.filters

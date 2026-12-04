@@ -38,6 +38,19 @@ cmake --build D:/gitProject/fbxViewer/build --config Release
 Note: Ninja generator fails because `rc.exe` is not on PATH in this shell;
 use the Visual Studio generator.
 
+### Output layout
+
+- `bin/` is the shippable runtime folder: the 4 executables (fvm_viewer,
+  fbx2fvm, fbx_direct, gl_probe), the minimal OSG DLL set (OpenThreads, osg,
+  osgDB, osgGA, osgText, osgUtil, osgViewer, zlib1 — the exact set the exes
+  load, verified with ldd), plus auto-copied `shaders/` and `fonts/`.
+  `CMAKE_RUNTIME_OUTPUT_DIRECTORY` points here; POST_BUILD copies follow
+  `$<TARGET_FILE_DIR>` automatically.
+- `build/` holds intermediates only: static libs, obj/pdb, CMake state, and
+  scratch assets (`bench/`, `r7_baseline/`). Debug config also outputs there
+  (`CMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG`) so debug never overwrites the
+  release binaries in `bin/`.
+
 ## 3. Network constraints
 
 - `curl` to `github.com` / `raw.githubusercontent.com` fails TLS in Git Bash.
