@@ -196,12 +196,11 @@ static void printUsage()
         "[--all-tiles] [--no-frustum] [--pick-test] [--validate] "
         "[--orbit-distance-scale <f>] [--cpu-occlusion] "
         "[--occlusion-res <WxH>] [--profile-log <path.csv>] "
-        "[--no-backface] [--target-fps <fps>]\n"
+        "[--no-backface] [--target-fps <fps>] [--hud-font-size <px>]\n"
         "A .fbx path is converted with fbx2fvm.exe automatically before "
         "opening (output lands next to this exe as uicli_<name>.fvm).\n"
-        "Without a model argument the viewer auto-loads the first model it "
-        "finds (converted FVM output first, then FBX sources); files can be "
-        "switched in the HUD panel.\n");
+        "Without a model argument the viewer starts empty with a file picker; "
+        "select an FVM in the HUD panel (FBX entries are converted on demand).\n");
 }
 
 int main(int argc, char** argv)
@@ -223,6 +222,7 @@ int main(int argc, char** argv)
     int occlusionW = 160, occlusionH = 90;
     float orbitDistanceScale = 1.0f;
     float orbitPitch = 0.35f;
+    float hudFontSize = 12.0f; // HUD text size in px (16 was too large)
     int pickX = width / 2, pickY = height / 2;
     std::string profileLogPath;
     bool cliNoBackface = false;
@@ -256,6 +256,8 @@ int main(int argc, char** argv)
             orbitDistanceScale = static_cast<float>(std::atof(argv[++i]));
         else if (arg == "--orbit-pitch" && i + 1 < argc)
             orbitPitch = static_cast<float>(std::atof(argv[++i]));
+        else if (arg == "--hud-font-size" && i + 1 < argc)
+            hudFontSize = std::max(8.0f, std::min(32.0f, static_cast<float>(std::atof(argv[++i]))));
         else if (arg == "--pick-xy" && i + 2 < argc)
         {
             pickX = std::atoi(argv[++i]);
@@ -464,7 +466,7 @@ int main(int argc, char** argv)
             0,
         };
         if (std::filesystem::exists(fontPath))
-            io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 16.0f, nullptr, ranges);
+            io.Fonts->AddFontFromFileTTF(fontPath.c_str(), hudFontSize, nullptr, ranges);
         else
             io.Fonts->AddFontDefault();
         ImGui_ImplWin32_Init(hwnd);
