@@ -38,6 +38,7 @@
 #include <map>
 #include <numeric>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -372,7 +373,7 @@ int main(int argc, char** argv)
     {
         std::fprintf(stderr, "Usage: fbx2fvm <input.fbx> <output.fvm> "
                              "[--instances <count>] [--threads <n>] [--ufbx-threads <n>] "
-                             "[--tile-size <n>] [--legacy-morton] [--no-colors]\n");
+                             "[--tile-size <n>] [--legacy-morton] [--no-colors] [--no-dedup]\n");
         return 1;
     }
     const std::string input = argv[1];
@@ -383,6 +384,7 @@ int main(int argc, char** argv)
     size_t tileSize = 1024; // 0 = legacy index-order tiles, no tile table
     bool legacyMorton = false; // old normalized-21-bit codes (A/B benchmark)
     bool extractColors = true; // per-instance colors from the first material
+    bool dedupGeometries = true; // merge byte-identical quantized meshes
     for (int i = 3; i < argc; ++i)
     {
         if (std::string(argv[i]) == "--instances" && i + 1 < argc)
@@ -397,6 +399,8 @@ int main(int argc, char** argv)
             legacyMorton = true;
         else if (std::string(argv[i]) == "--no-colors")
             extractColors = false;
+        else if (std::string(argv[i]) == "--no-dedup")
+            dedupGeometries = false;
     }
     if (threadCount == 0)
     {
@@ -495,18 +499,119 @@ int main(int argc, char** argv)
     }
     const auto t3 = std::chrono::high_resolution_clock::now();
 
-    // --- Stage 3: collect instance sources -----------------------------------
-    // Map ufbx mesh pointers to the geometry indices we just wrote. Name
-    // matching is unreliable for generated/duplicated FBX meshes.
+    // --- Stage 2.5: geometry dedup (Navisworks "merge duplicates") -----------
+    // FBX files - Revit exports especially - often carry one mesh copy per
+    // node. Hashing the quantized content merges byte-identical meshes into
+    // a single geometry shared by every referencing instance, multiplying
+    // the MDI win: fewer geometries -> fewer indirect commands -> fewer
+    // wasted slots. Two geometries merge only when positions, normals,
+    // indices AND the quantization frame (min/extent) are identical - the
+    // decode divides by extent, so differing frames are different geometry.
     std::map<const ufbx_mesh*, uint32_t> meshToGeometry;
     std::map<std::string, uint32_t> nameToGeometry;
-    for (uint32_t g = 0; g < validRawIndices.size(); ++g)
     {
-        const size_t i = validRawIndices[g];
-        meshToGeometry[scene->meshes[i]] = g;
-        nameToGeometry[geometries[i].name] = g;
+        FVM_SCOPED_TIMER("geometry_dedup");
+        const size_t meshTotal = validRawIndices.size();
+        std::vector<uint32_t> canonical(meshTotal); // compact g -> final id
+        if (dedupGeometries)
+        {
+            std::unordered_map<uint64_t, std::vector<uint32_t>> buckets;
+            const auto mix = [](uint64_t h, const void* data, size_t bytes) {
+                const uint8_t* p = static_cast<const uint8_t*>(data);
+                for (size_t b = 0; b < bytes; ++b)
+                {
+                    h ^= p[b];
+                    h *= 1099511628211ull; // FNV-1a
+                }
+                return h;
+            };
+            const auto contentHash = [&mix](const fvm::GeometryBuild& gb) {
+                uint64_t h = 1469598103934665603ull;
+                h = mix(h, gb.min, sizeof(gb.min));
+                h = mix(h, gb.extent, sizeof(gb.extent));
+                h = mix(h, gb.positions.data(), gb.positions.size() * sizeof(int16_t));
+                h = mix(h, gb.normals.data(), gb.normals.size() * sizeof(int8_t));
+                h = mix(h, gb.indices.data(), gb.indices.size() * sizeof(uint32_t));
+                return h;
+            };
+            // Exact byte compare on hash match: the hash only narrows the
+            // candidate set, equality decides the merge.
+            const auto contentEqual = [](const fvm::GeometryBuild& a,
+                                         const fvm::GeometryBuild& b) {
+                return std::memcmp(a.min, b.min, sizeof(a.min)) == 0 &&
+                       std::memcmp(a.extent, b.extent, sizeof(a.extent)) == 0 &&
+                       a.positions == b.positions && a.normals == b.normals &&
+                       a.indices == b.indices;
+            };
+            size_t savedVertices = 0;
+            for (uint32_t g = 0; g < meshTotal; ++g)
+            {
+                const fvm::GeometryBuild& gb = geometries[validRawIndices[g]];
+                canonical[g] = g;
+                const uint64_t h = contentHash(gb);
+                auto it = buckets.find(h);
+                if (it != buckets.end())
+                {
+                    for (uint32_t cand : it->second)
+                    {
+                        if (contentEqual(gb, geometries[validRawIndices[cand]]))
+                        {
+                            canonical[g] = cand;
+                            savedVertices += gb.positions.size() / 3;
+                            break;
+                        }
+                    }
+                }
+                if (canonical[g] == g) buckets[h].push_back(g);
+            }
+            // Compact to unique geometries in first-occurrence order; after
+            // this loop canonical[g] holds the NEW compact id of mesh g.
+            std::unordered_map<uint32_t, uint32_t> newId;
+            newId.reserve(meshTotal);
+            std::vector<uint32_t> uniqueRaw;
+            uniqueRaw.reserve(meshTotal);
+            for (uint32_t g = 0; g < meshTotal; ++g)
+            {
+                const uint32_t canon = canonical[g];
+                auto fit = newId.find(canon);
+                if (fit == newId.end())
+                {
+                    fit = newId.emplace(canon, static_cast<uint32_t>(uniqueRaw.size())).first;
+                    uniqueRaw.push_back(validRawIndices[canon]);
+                }
+                canonical[g] = fit->second;
+            }
+            if (meshTotal != uniqueRaw.size())
+            {
+                std::printf("[fbx2fvm] geometry dedup: %zu meshes -> %zu unique "
+                            "(%zu vertex copies dropped)\n",
+                            meshTotal, uniqueRaw.size(), savedVertices);
+            }
+            // Map ufbx mesh pointers (and, unreliably, names) to the compact
+            // geometry ids - built from the pre-compaction list so every
+            // mesh gets an entry, merged duplicates included, and instance
+            // collection never falls back for a merged mesh.
+            for (uint32_t g = 0; g < meshTotal; ++g)
+            {
+                const size_t i = validRawIndices[g];
+                meshToGeometry[scene->meshes[i]] = canonical[g];
+                nameToGeometry[geometries[i].name] = canonical[g];
+            }
+            validRawIndices = std::move(uniqueRaw);
+        }
+        else
+        {
+            // Dedup disabled: identity remap, same mapping as before.
+            for (uint32_t g = 0; g < meshTotal; ++g)
+            {
+                const size_t i = validRawIndices[g];
+                meshToGeometry[scene->meshes[i]] = g;
+                nameToGeometry[geometries[i].name] = g;
+            }
+        }
     }
 
+    // --- Stage 3: collect instance sources -----------------------------------
     // Chunked parallel node traversal: every task owns a disjoint node-index
     // range and writes into its OWN local vector + counters, so there is no
     // shared mutable state and no locking. Appending the chunk vectors in
