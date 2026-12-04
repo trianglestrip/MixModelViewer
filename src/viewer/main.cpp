@@ -187,24 +187,30 @@ static void pauseIfInteractive()
     std::system("pause");
 }
 
+static void printUsage()
+{
+    std::fprintf(stderr,
+        "Usage: fvm_viewer <model.fvm | model.fbx> [--benchmark <seconds>] "
+        "[--all-tiles] [--no-frustum] [--pick-test] [--validate] "
+        "[--orbit-distance-scale <f>] [--cpu-occlusion] "
+        "[--occlusion-res <WxH>] [--profile-log <path.csv>] "
+        "[--no-backface] [--target-fps <fps>]\n"
+        "A .fbx path is converted with fbx2fvm.exe automatically before "
+        "opening (output lands next to this exe as uicli_<name>.fvm).\n"
+        "Without a model argument the viewer auto-loads the first model it "
+        "finds (converted FVM output first, then FBX sources); files can be "
+        "switched in the HUD panel.\n");
+}
+
 int main(int argc, char** argv)
 {
-    if (argc < 2 || (argc == 2 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0)))
+    if (argc == 2 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0))
     {
-        std::fprintf(stderr,
-            "Usage: fvm_viewer <model.fvm | model.fbx> [--benchmark <seconds>] "
-            "[--all-tiles] [--no-frustum] [--pick-test] [--validate] "
-            "[--orbit-distance-scale <f>] [--cpu-occlusion] "
-            "[--occlusion-res <WxH>] [--profile-log <path.csv>] "
-            "[--no-backface] [--target-fps <fps>]\n"
-            "A .fbx path is converted with fbx2fvm.exe automatically before "
-            "opening (output lands next to this exe as uicli_<name>.fvm).\n");
-        if (argc < 2)
-            pauseIfInteractive();
-        return argc < 2 ? 1 : 0;
+        printUsage();
+        return 0;
     }
 
-    std::string modelPath = argv[1];
+    std::string modelPath;
     const int width = 1280, height = 720;
     double benchmarkSeconds = 0.0;
     bool allTiles = false;
@@ -219,7 +225,9 @@ int main(int argc, char** argv)
     std::string profileLogPath;
     bool cliNoBackface = false;
     double targetFps = 0.0; // 0 = off (static budget)
-    for (int i = 2; i < argc; ++i)
+    // Flags may appear anywhere; the first non-flag argument is the model
+    // path. With no positional argument the model is auto-picked below.
+    for (int i = 1; i < argc; ++i)
     {
         const std::string arg = argv[i];
         if (arg == "--benchmark" && i + 1 < argc) benchmarkSeconds = std::atof(argv[++i]);
@@ -257,6 +265,11 @@ int main(int argc, char** argv)
             // CSV to this path when the viewer exits.
             profileLogPath = argv[++i];
         }
+        else if (!arg.empty() && arg[0] != '-')
+        {
+            // Positional: the model file (first one wins).
+            if (modelPath.empty()) modelPath = arg;
+        }
     }
 
     // Absolute path of the executable dir; models are scanned relative to the
@@ -282,21 +295,18 @@ int main(int argc, char** argv)
         std::printf("[fvm_viewer] assets root: %s\n", repoAssets.c_str());
     }
 
-    // A command-line .fbx is converted first, mirroring what the HUD file
-    // panel does with its background job - dragging an FBX onto the exe
-    // therefore works end to end instead of failing the FVM header check.
-    if (_stricmp(std::filesystem::path(modelPath).extension().string().c_str(), ".fbx") == 0)
+    // Synchronous FBX->FVM conversion via fbx2fvm.exe, shared by the CLI
+    // input path and the auto-pick loop (the HUD panel runs the same converter
+    // as an async job). The child runs with cwd = exeDir, so inputs must be
+    // absolute. Returns the converted path, or empty on failure.
+    auto convertFbx = [&exeDir](const std::string& fbxPath) -> std::string
     {
-        // The child converter runs with cwd = exeDir, so a relative input
-        // path would resolve against bin/ and fail; make it absolute first.
-        const std::string absInput = std::filesystem::absolute(modelPath).lexically_normal().string();
-        const std::string stem = std::filesystem::path(modelPath).stem().string();
+        const std::string stem = std::filesystem::path(fbxPath).stem().string();
         const std::string converted = exeDir + "/uicli_" + stem + ".fvm";
         // CreateProcessA may mutate the command line in place (LPSTR param),
         // so the buffer must stay mutable.
-        std::string cmdline = "\"" + exeDir + "/fbx2fvm.exe\" \"" + absInput
+        std::string cmdline = "\"" + exeDir + "/fbx2fvm.exe\" \"" + fbxPath
                             + "\" \"" + converted + "\" --threads 12";
-        std::printf("[fvm_viewer] input is FBX, converting with fbx2fvm...\n");
         STARTUPINFOA si{};
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
@@ -304,8 +314,7 @@ int main(int argc, char** argv)
                             nullptr, exeDir.c_str(), &si, &pi))
         {
             std::fprintf(stderr, "[fvm_viewer] failed to launch %s/fbx2fvm.exe\n", exeDir.c_str());
-            pauseIfInteractive();
-            return 2;
+            return {};
         }
         WaitForSingleObject(pi.hProcess, INFINITE);
         DWORD exitCode = 0;
@@ -314,8 +323,64 @@ int main(int argc, char** argv)
         CloseHandle(pi.hThread);
         if (exitCode != 0)
         {
-            std::fprintf(stderr, "[fvm_viewer] fbx2fvm conversion failed (exit %lu)\n",
+            std::fprintf(stderr, "[fvm_viewer] fbx2fvm conversion failed for %s (exit %lu)\n",
+                         std::filesystem::path(fbxPath).filename().string().c_str(),
                          static_cast<unsigned long>(exitCode));
+            return {};
+        }
+        return converted;
+    };
+
+    // No positional model argument (double click on the exe, or flags only):
+    // pick a model automatically so the window opens with content and the
+    // HUD file panel instead of a usage blip. Converted FVM output first,
+    // then any FVM next to the exe, then FBX sources converted on demand -
+    // each FBX candidate in turn, skipping ones ufbx cannot read.
+    if (modelPath.empty())
+    {
+        const std::vector<ModelEntry> fvmList = scanModelDirectory(repoAssets + "/output", false);
+        const std::vector<ModelEntry> exeList = scanModelDirectory(exeDir, false);
+        std::vector<ModelEntry> fbxList;
+        for (const auto& e : scanModelDirectory(repoAssets + "/models", true)) fbxList.push_back(e);
+        for (const auto& e : scanModelDirectory(repoAssets + "/models/external", true)) fbxList.push_back(e);
+        if (!fvmList.empty())
+            modelPath = fvmList.front().path;
+        else if (!exeList.empty())
+            modelPath = exeList.front().path;
+        else
+        {
+            bool converted = false;
+            for (const auto& e : fbxList)
+            {
+                std::printf("[fvm_viewer] no model argument; converting %s ...\n", e.label.c_str());
+                const std::string absInput = std::filesystem::absolute(e.path).lexically_normal().string();
+                modelPath = convertFbx(absInput);
+                if (!modelPath.empty()) { converted = true; break; }
+            }
+            if (!converted)
+            {
+                std::fprintf(stderr, "[fvm_viewer] no loadable model found under %s - pass one explicitly.\n",
+                             repoAssets.c_str());
+                printUsage();
+                pauseIfInteractive();
+                return 1;
+            }
+        }
+        if (!fbxList.empty() || !fvmList.empty() || !exeList.empty())
+            std::printf("[fvm_viewer] no model argument; auto-loading %s (switch files in the HUD panel)\n",
+                        std::filesystem::path(modelPath).filename().string().c_str());
+    }
+
+    // A command-line .fbx is converted first, mirroring what the HUD file
+    // panel does with its background job - dragging an FBX onto the exe
+    // therefore works end to end instead of failing the FVM header check.
+    if (_stricmp(std::filesystem::path(modelPath).extension().string().c_str(), ".fbx") == 0)
+    {
+        std::printf("[fvm_viewer] input is FBX, converting with fbx2fvm...\n");
+        const std::string absInput = std::filesystem::absolute(modelPath).lexically_normal().string();
+        const std::string converted = convertFbx(absInput);
+        if (converted.empty())
+        {
             pauseIfInteractive();
             return 2;
         }

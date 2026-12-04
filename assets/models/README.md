@@ -33,3 +33,9 @@ for the full network constraint list.
 build/Release/fbx2fvm.exe assets/models/stress_310k.fbx \
     assets/output/stress_310k.fvm --instances 310000
 ```
+
+## Known-unreadable sources (2026-12-04)
+
+`lucy.fbx` and `stanford-bunny.fbx` fail with "Failed to load" in ufbx
+(fbx2fvm) - the files appear to be truncated or in an unsupported variant.
+The viewer's auto-pick skips them when scanning for a default model.
