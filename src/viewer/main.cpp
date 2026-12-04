@@ -144,29 +144,8 @@ uint64_t totalTriangles(const fvm::Model& model)
 // elongated buildings - the 298 m HITOS hall rendered as a 45-px sliver and
 // a center-screen pick hit the background. Fitting each axis against its
 // matching half-FOV keeps the model as large as the frustum allows.
-float fitViewDistance(const fvm::Header& header, float width, float height,
-                      float fovYRadians, float pitchRadians)
-{
-    const float ext[3] = {
-        header.max[0] - header.min[0],
-        header.max[1] - header.min[1],
-        header.max[2] - header.min[2],
-    };
-    if (ext[0] <= 0.0f && ext[1] <= 0.0f && ext[2] <= 0.0f) return 0.0f;
-    const float tanV = std::tan(fovYRadians * 0.5f);
-    const float tanH = tanV * (width / height);
-    float fit = 0.0f;
-    for (int a = 0; a < 3; ++a)
-    {
-        // z is world-up; it is constrained by the vertical FOV, the two
-        // ground axes by the (wider) horizontal FOV.
-        const float t = (a == 2) ? tanV : tanH;
-        fit = std::max(fit, 0.5f * ext[a] / std::max(t, 1e-4f));
-    }
-    // The orbit eye sits on a tilted direction, so the fit distance grows by
-    // 1/cos(pitch) to keep far corners inside the frustum; 1.1 adds margin.
-    return fit / std::cos(pitchRadians) * 1.1f;
-}
+// fitViewDistance / pick unprojection live in viewer_math.cpp (shared with
+// fbx_direct); the camera state machine is OrbitCamera in viewer_common.h.
 
 void printProperties(const gpu::PropertyQuery& pq, uint32_t id)
 {
@@ -669,12 +648,14 @@ int main(int argc, char** argv)
     viewer::OrbitCamera camera;
     camera.focus = center;
     camera.pitch = orbitPitch;
-    // Box-fit the model AABB (fitViewDistance above); an empty start parks
-    // the camera at 10 until loadModel() refocuses on the chosen model.
+    // Box-fit the model AABB (viewer::fitViewDistance in viewer_math.cpp);
+    // an empty start parks the camera at 10 until loadModel() refocuses on
+    // the chosen model.
     {
-        const float fit = fitViewDistance(model.header(),
-                                          static_cast<float>(width),
-                                          static_cast<float>(height), 0.9f, orbitPitch);
+        const float fit = viewer::fitViewDistance(model.header().min,
+                                                  model.header().max,
+                                                  static_cast<float>(width),
+                                                  static_cast<float>(height), 0.9f, orbitPitch);
         camera.distance = fit > 0.0f
             ? std::max(fit * orbitDistanceScale, 1.0f)
             : 10.0f;
@@ -703,6 +684,20 @@ int main(int argc, char** argv)
     size_t schedBudget = 4096;
     constexpr size_t kMinSchedBudget = 256;
     constexpr size_t kMaxSchedBudget = 500000;
+
+    // Interactive degradation (Navisworks feel): every non-MOVE input marks
+    // lastInputTime; while the mark is fresh the rendered set is capped to
+    // an eye-nearest subset (ProgressiveScheduler::setInteractiveCap) and
+    // the cap itself is AIMD-tuned. After kInteractiveMs of stillness the
+    // cap lifts and the full progressive state is rendered again. Small
+    // models never degrade - the threshold keeps a 10-instance scene from
+    // flickering.
+    std::chrono::steady_clock::time_point lastInputTime =
+        std::chrono::steady_clock::now();
+    constexpr int kInteractiveMs = 300;
+    constexpr size_t kInteractiveMinInstances = 8192;
+    size_t interactiveCap = 0;
+    bool interactiveMode = true;
 
     // UI-facing events: producers (pick, HUD reload, conversion poll) emit
     // and slots wired further down react. Single-threaded by design; the
@@ -744,6 +739,10 @@ int main(int argc, char** argv)
         {
             osgGA::GUIEventAdapter* ev = dynamic_cast<osgGA::GUIEventAdapter*>(event.get());
             if (!ev) continue;
+            // Interactive-degradation marker: any deliberate input (drag,
+            // click, wheel, key) counts; plain pointer moves do not.
+            if (ev->getEventType() != osgGA::GUIEventAdapter::MOVE)
+                lastInputTime = std::chrono::steady_clock::now();
             switch (ev->getEventType())
             {
             case osgGA::GUIEventAdapter::PUSH:
@@ -800,26 +799,11 @@ int main(int argc, char** argv)
                     // with the eye held fixed. A miss keeps the previous
                     // pivot - "the last recorded center".
                     const float depth = pickTarget.readDepth(g);
-                    if (depth < 1.0f)
+                    viewer::vec3 hitWorld;
+                    if (viewer::unprojectPickPixel(depth, px, py, width, height,
+                                                   vp, &hitWorld))
                     {
-                        // Mirror makePickViewProj's cursor convention exactly:
-                        // the cursor arrives with a top-left origin (hence the
-                        // y flip) and the pick ray goes through the pixel
-                        // CENTER (+0.5). Window depth = (z_ndc + 1) / 2 under
-                        // the default [0,1] depth range - linearize before
-                        // unprojecting (raw depth seats the pivot far beyond
-                        // the real surface).
-                        const float glY = static_cast<float>(height - 1 - py);
-                        const float ndcX = 2.0f * (static_cast<float>(px) + 0.5f) / width - 1.0f;
-                        const float ndcY = 2.0f * (glY + 0.5f) / height - 1.0f;
-                        const float ndcZ = 2.0f * depth - 1.0f;
-                        viewer::vec4 hitWorld = glm::inverse(vp) *
-                            viewer::vec4(ndcX, ndcY, ndcZ, 1.0f);
-                        if (std::fabs(hitWorld.w) > 1e-8f)
-                        {
-                            hitWorld /= hitWorld.w;
-                            camera.setPivot(viewer::vec3(hitWorld.x, hitWorld.y, hitWorld.z));
-                        }
+                        camera.setPivot(hitWorld);
                     }
                     std::printf("[pick] x=%d y=%d -> instance %u, pivot "
                                 "(%.2f, %.2f, %.2f) dist %.2f\n",
@@ -969,8 +953,9 @@ int main(int argc, char** argv)
         minDistance = std::max(radius * 0.01f, 0.001f);
         camera.focus = c;
         camera.distance = std::max(
-            fitViewDistance(model.header(), static_cast<float>(width),
-                            static_cast<float>(height), 0.9f, camera.pitch) *
+            viewer::fitViewDistance(model.header().min, model.header().max,
+                                    static_cast<float>(width),
+                                    static_cast<float>(height), 0.9f, camera.pitch) *
                 orbitDistanceScale,
             1.0f);
         modelCenter = c;
@@ -1288,16 +1273,54 @@ int main(int argc, char** argv)
         // the scheduler still has work -> additive growth, bounded so one
         // fast frame cannot spike the next one. frameMs is the instantaneous
         // last-frame cost, which is what the deadline protects.
-        if (targetFps > 0.0 && pipeline && !scheduler->complete())
+        //
+        // Interactive degradation (Navisworks feel): with fresh input the
+        // AIMD loop steers the interactive cap instead - the render shows an
+        // eye-nearest subset (ProgressiveScheduler::setInteractiveCap) while
+        // the full progressive state keeps advancing underneath; 300 ms of
+        // stillness lifts the cap and the same AIMD loop resumes on the full
+        // budget. The headless benchmark never receives input, so its
+        // numbers measure the undegraded path.
+        const auto sinceInputMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - lastInputTime).count();
+        const bool interacting = interactiveMode &&
+                                 sinceInputMs < kInteractiveMs &&
+                                 model.instanceCount() > kInteractiveMinInstances;
+        if (interacting)
         {
-            const double deadlineMs = 1000.0 / targetFps;
-            if (frameMs > deadlineMs * 1.10)
-                schedBudget = std::max<size_t>(kMinSchedBudget,
-                    static_cast<size_t>(static_cast<double>(schedBudget) * 0.8));
-            else if (frameMs < deadlineMs * 0.75)
-                schedBudget = std::min<size_t>(kMaxSchedBudget,
-                    static_cast<size_t>(static_cast<double>(schedBudget) * 1.25) + 1);
-            scheduler->setBudget(schedBudget);
+            // Enter the interactive regime at a quarter of the scene (the
+            // AIMD controller then tunes the cap against the same deadline).
+            if (interactiveCap == 0)
+                interactiveCap = std::max<size_t>(kMinSchedBudget,
+                                                  model.instanceCount() / 4);
+            if (targetFps > 0.0 && pipeline)
+            {
+                const double deadlineMs = 1000.0 / targetFps;
+                if (frameMs > deadlineMs * 1.10)
+                    interactiveCap = std::max<size_t>(kMinSchedBudget,
+                        static_cast<size_t>(static_cast<double>(interactiveCap) * 0.8));
+                else if (frameMs < deadlineMs * 0.75)
+                    interactiveCap = std::min<size_t>(
+                        std::max<size_t>(scheduler->activeInstanceCount(), kMinSchedBudget),
+                        static_cast<size_t>(static_cast<double>(interactiveCap) * 1.25) + 1);
+            }
+            scheduler->setInteractiveCap(interactiveCap);
+        }
+        else
+        {
+            interactiveCap = 0;
+            scheduler->setInteractiveCap(0);
+            if (targetFps > 0.0 && pipeline && !scheduler->complete())
+            {
+                const double deadlineMs = 1000.0 / targetFps;
+                if (frameMs > deadlineMs * 1.10)
+                    schedBudget = std::max<size_t>(kMinSchedBudget,
+                        static_cast<size_t>(static_cast<double>(schedBudget) * 0.8));
+                else if (frameMs < deadlineMs * 0.75)
+                    schedBudget = std::min<size_t>(kMaxSchedBudget,
+                        static_cast<size_t>(static_cast<double>(schedBudget) * 1.25) + 1);
+                scheduler->setBudget(schedBudget);
+            }
         }
 
         // Close the per-frame profile snapshot now that every zone of this
@@ -1419,21 +1442,11 @@ int main(int argc, char** argv)
             // Same focus-on-pick as the interactive RELEASE path; printed so
             // the headless run can verify the pivot lands on the surface.
             const float depth = pickTarget.readDepth(g);
-            if (depth < 1.0f)
+            viewer::vec3 exitHitWorld;
+            if (viewer::unprojectPickPixel(depth, pickX, pickY, width, height,
+                                           vp, &exitHitWorld))
             {
-                // Same cursor convention as the interactive path: top-left
-                // origin y flip, pixel-center ray, window depth = (z_ndc+1)/2.
-                const float glY = static_cast<float>(height - 1 - pickY);
-                const float ndcX = 2.0f * (static_cast<float>(pickX) + 0.5f) / width - 1.0f;
-                const float ndcY = 2.0f * (glY + 0.5f) / height - 1.0f;
-                const float ndcZ = 2.0f * depth - 1.0f;
-                viewer::vec4 hitWorld = glm::inverse(vp) *
-                    viewer::vec4(ndcX, ndcY, ndcZ, 1.0f);
-                if (std::fabs(hitWorld.w) > 1e-8f)
-                {
-                    hitWorld /= hitWorld.w;
-                    camera.setPivot(viewer::vec3(hitWorld.x, hitWorld.y, hitWorld.z));
-                }
+                camera.setPivot(exitHitWorld);
             }
             std::printf("[pick-test] pivot (%.3f, %.3f, %.3f) dist %.3f (was eye "
                         "%.3f, %.3f, %.3f)\n",

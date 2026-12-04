@@ -96,8 +96,10 @@ target_include_directories(gpu_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu"
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/taskflow"
-    "${OSG_INCLUDE_DIR}")  # glm ships next to OSG in the vcpkg tree
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/taskflow")
+# glm is vendored under third_party/glm (see third_party/glm/VENDORED.md for
+# the exact version) - the viewer headers include <glm/glm.hpp>.
 # The shaders are loaded at runtime. Bake in the build directory so the
 # viewer does not depend on the current working directory.
 target_compile_definitions(gpu_core PUBLIC
@@ -112,6 +114,7 @@ target_link_libraries(gpu_core PUBLIC osg_bundle fvm_core)
 # -----------------------------------------------------------------------------
 add_executable(fvm_viewer
     src/viewer/main.cpp
+    src/viewer/viewer_math.cpp
     third_party/imgui/imgui.cpp
     third_party/imgui/imgui_demo.cpp
     third_party/imgui/imgui_draw.cpp
@@ -141,6 +144,7 @@ add_custom_command(TARGET fvm_viewer POST_BUILD
 # -----------------------------------------------------------------------------
 add_executable(fbx_direct
     src/viewer/fbx_direct.cpp
+    src/viewer/viewer_math.cpp
     third_party/ufbx/ufbx.c
 )
 target_include_directories(fbx_direct PRIVATE

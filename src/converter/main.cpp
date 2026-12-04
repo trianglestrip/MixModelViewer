@@ -25,6 +25,9 @@
 #include "ufbx.h"
 #include "ufbx_thread_pool.h"
 
+#include <glm/glm.hpp>
+#include <glm/gtc/type_ptr.hpp>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -334,64 +337,30 @@ struct InstanceSource
 };
 
 // Extract a unit quaternion from a column-major 3x3 rotation matrix
-// (columns already normalized, right-handed) using the standard Shepperd
-// method, and round-trip check it against the source matrix.
-// Column-major indexing: m[3*c + r] = M(r, c).
+// (columns already normalized, right-handed) and round-trip check it against
+// the source matrix. glm::quat_cast does the Shepperd-method extraction that
+// used to be hand-written here; glm::mat3_cast rebuilds the 3x3 for the
+// error metric. Column-major indexing: m[3*c + r] = M(r, c).
 bool matrixToQuaternion(const float m[9], float outQ[4], double* maxError)
 {
-    const float m00 = m[0], m11 = m[4], m22 = m[8];
-    const float trace = m00 + m11 + m22;
-    float x = 0.0f, y = 0.0f, z = 0.0f, w = 1.0f;
-    if (trace > 0.0f)
-    {
-        const float s = std::sqrt(trace + 1.0f) * 2.0f;
-        w = 0.25f * s;
-        x = (m[5] - m[7]) / s; // m21 - m12
-        y = (m[6] - m[2]) / s; // m02 - m20
-        z = (m[1] - m[3]) / s; // m10 - m01
-    }
-    else if (m00 > m11 && m00 > m22)
-    {
-        const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
-        w = (m[5] - m[7]) / s;
-        x = 0.25f * s;
-        y = (m[3] + m[1]) / s; // m01 + m10
-        z = (m[6] + m[2]) / s; // m02 + m20
-    }
-    else if (m11 > m22)
-    {
-        const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
-        w = (m[6] - m[2]) / s;
-        x = (m[3] + m[1]) / s;
-        y = 0.25f * s;
-        z = (m[7] + m[5]) / s; // m12 + m21
-    }
-    else
-    {
-        const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
-        w = (m[1] - m[3]) / s;
-        x = (m[6] + m[2]) / s;
-        y = (m[7] + m[5]) / s;
-        z = 0.25f * s;
-    }
-    const float len = std::sqrt(x * x + y * y + z * z + w * w);
-    if (len <= 0.0f) return false;
-    outQ[0] = x / len;
-    outQ[1] = y / len;
-    outQ[2] = z / len;
-    outQ[3] = w / len;
+    const glm::mat3 src = glm::make_mat3(m);
+    const glm::quat q = glm::quat_cast(src);
+    const float qlen = glm::length(q);
+    if (qlen <= 0.0f || !std::isfinite(qlen)) return false;
+    const glm::quat qn = q / qlen;
 
-    // Round-trip: rebuild the 3x3 from the quaternion, column-major, matching
-    // the GLSL quatToMat3 layout, and compare.
-    const float qx = outQ[0], qy = outQ[1], qz = outQ[2], qw = outQ[3];
-    const float m2[9] = {
-        1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy + qz * qw), 2 * (qx * qz - qy * qw),
-        2 * (qx * qy - qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz + qx * qw),
-        2 * (qx * qz + qy * qw), 2 * (qy * qz - qx * qw), 1 - 2 * (qx * qx + qy * qy)
-    };
+    // Round-trip: rebuild the 3x3 from the quaternion (column-major, the
+    // same layout the GLSL quatToMat3 shader helper uses) and compare.
+    const glm::mat3 back = glm::mat3_cast(qn);
+    const float* m2 = glm::value_ptr(back);
     double err = 0.0;
     for (int i = 0; i < 9; ++i) err = std::max(err, static_cast<double>(std::fabs(m[i] - m2[i])));
     if (maxError) *maxError = err;
+
+    outQ[0] = qn.x;
+    outQ[1] = qn.y;
+    outQ[2] = qn.z;
+    outQ[3] = qn.w;
     return true;
 }
 

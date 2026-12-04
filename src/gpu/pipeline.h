@@ -282,6 +282,12 @@ private:
 // the eye moves beyond 5% of the scene diagonal; already-activated tiles
 // stay active (activation is monotonic) and only future budget allocations
 // follow the view.
+//
+// Interactive degradation (Navisworks feel): while the user drags, the
+// rendered set can be capped below the progressive full state - update()
+// then returns an eye-nearest subset of the activation mask without losing
+// the monotonic full state, so releasing the mouse restores the detailed
+// scene with no re-activation cost.
 class ProgressiveScheduler
 {
 public:
@@ -290,13 +296,23 @@ public:
     void setBudget(size_t budget) { _budget = budget; }
     const std::vector<uint8_t>& update(const float eye[3]);
     size_t activeInstanceCount() const { return _activeInstances; }
+    // Instances actually returned by the last update() (the interactive
+    // subset when a cap is active, the full state otherwise).
+    size_t renderedInstanceCount() const { return _renderedInstances; }
     bool complete() const { return _activeInstances >= _model.instanceCount(); }
+    // 0 disables the cap; any other value renders at most that many
+    // instances per frame (eye-nearest tiles first) until cleared.
+    void setInteractiveCap(size_t maxInstances) { _interactiveCap = maxInstances; }
 
 private:
     const fvm::Model& _model;
     size_t _budget;
     size_t _activeInstances = 0;
+    size_t _renderedInstances = 0;
+    size_t _interactiveCap = 0;
+    // Monotonic progressive state; update() returns a possibly capped copy.
     std::vector<uint8_t> _tileActivation;
+    std::vector<uint8_t> _renderActivation;
     std::vector<uint32_t> _tileOrder;
     std::vector<uint32_t> _tileInstanceCount;
     // Per-bucket center + half-extent (3 floats each) for eye-distance
