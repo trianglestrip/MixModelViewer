@@ -13,7 +13,7 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
                                     pickCountSsbo, pickCommandSsbo,
                                     geometrySsbo, geomOffsetSsbo,
                                     tileSsbo, tileVisibleSsbo, tileActivationSsbo,
-                                    proxySsbo};
+                                    proxySsbo, lodCountSsbo};
     for (unsigned int b : buffers)
     {
         if (b) g->glDeleteBuffers(1, &b);
@@ -32,7 +32,7 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
     colorSsbo = 0;
     hasColors = false;
     pickCountSsbo = pickCommandSsbo = geometrySsbo = geomOffsetSsbo = 0;
-    tileSsbo = tileVisibleSsbo = tileActivationSsbo = proxySsbo = 0;
+    tileSsbo = tileVisibleSsbo = tileActivationSsbo = proxySsbo = lodCountSsbo = 0;
     tileCount = 0;
     initialCommands.clear();
 }
@@ -220,6 +220,12 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
                                 out->proxyCount > 0 ? model.proxyData() : nullptr,
                                 GL_STATIC_DRAW);
 
+    // LOD classification counters: one uint per geometry, cleared by the
+    // reset pass each frame.
+    out->lodCountSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                   std::max<size_t>(1, out->geometryCount) * sizeof(uint32_t),
+                                   nullptr, GL_DYNAMIC_DRAW);
+
     // Exact accounting of every byte we asked the driver to allocate. This
     // is the authoritative device-memory metric on iGPUs (no NVX/ATI
     // reporting) and a cross-check against the VRAM probe elsewhere.
@@ -234,7 +240,8 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
         geomOffsets.size() * sizeof(uint32_t) +
         std::max<size_t>(1, out->tileCount) * (sizeof(fvm::TileRecord) + sizeof(uint32_t)) +
         std::max<size_t>(1, out->tileCount) * sizeof(uint32_t) +
-        std::max<size_t>(1, out->proxyCount) * sizeof(fvm::ProxyBox);
+        std::max<size_t>(1, out->proxyCount) * sizeof(fvm::ProxyBox) +
+        std::max<size_t>(1, out->geometryCount) * sizeof(uint32_t);
 
     if (error) error->clear();
     return true;

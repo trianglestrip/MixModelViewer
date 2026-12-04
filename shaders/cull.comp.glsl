@@ -46,6 +46,9 @@ layout(std430, binding = 4) buffer Commands {
 layout(std430, binding = 6) readonly buffer TileVisible {
     uint tileVisible[];
 };
+layout(std430, binding = 9) buffer LodCounts {
+    uint lodCounts[];
+};
 
 uniform vec4 uFrustum[6];
 uniform uint uDisableFrustum;
@@ -57,6 +60,12 @@ uniform uint uTileCount;       // number of tiles in the table
 uniform uint uTileSize;        // instances per tile (fixed-size chunks)
 uniform uint uInstanceCount;   // total instances, bounds the last partial tile
 uniform uint uActiveTileCount;
+// LOD classification (opt-in): instances whose projected size is below
+// uLodPx pixels are counted per geometry. The counts drive the proxy draw
+// pass; until that lands they are pure telemetry.
+uniform float uLodPx;
+uniform float uPixelScale;   // height / (2 tan(fov/2))
+uniform vec3 uCameraPos;
 
 // Tile activation flags. This used to be `uniform uint uTileActivation[1024]`,
 // but NVIDIA's GLSL->HLSL translator caps constant registers at 1024: the
@@ -88,6 +97,11 @@ void appendVisible(const InstanceRecord inst, uint i)
     }
 
     uint g = inst.geometryId;
+    if (uLodPx > 0.0) {
+        float d = length(inst.t - uCameraPos);
+        float px = d > 1e-3 ? inst.scale * uPixelScale / d : 1e9;
+        if (px < uLodPx) atomicAdd(lodCounts[g], 1u);
+    }
     uint slot = atomicAdd(counts[g], 1u);
     visibleIndex[geomOffset[g] + slot] = i;
 

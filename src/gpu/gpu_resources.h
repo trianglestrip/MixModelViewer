@@ -101,6 +101,11 @@ struct UploadedBuffers
     // straight from the mapped file; absent for files without the section.
     unsigned int proxySsbo = 0;
     size_t proxyCount = 0;
+    // Per-geometry counters of instances the cull classified as LOD
+    // candidates (screen size below the threshold). Reset every frame by the
+    // reset pass; read back at benchmark end. This is the classification
+    // half of the LOD path - the proxy draw reuses the same decision.
+    unsigned int lodCountSsbo = 0;
     size_t tileCount = 0;
     // Instances per tile (from the first tile record; the last tile may be
     // smaller). Drives the sub-chunked dispatch of the instance pass.

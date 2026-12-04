@@ -231,6 +231,9 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uSelectedId = uniformLocation(g, s.draw, "uSelectedId");
     s.uHasColors = uniformLocation(g, s.draw, "uHasColors");
     s.uHasColorsPick = uniformLocation(g, s.pick, "uHasColors");
+    s.uLodPx = uniformLocation(g, s.cull, "uLodPx");
+    s.uPixelScale = uniformLocation(g, s.cull, "uPixelScale");
+    s.uCameraPosCull = uniformLocation(g, s.cull, "uCameraPos");
     s.uRoughness = uniformLocation(g, s.draw, "uRoughness");
     s.uMetalness = uniformLocation(g, s.draw, "uMetalness");
     s.ready = true;
@@ -358,6 +361,7 @@ void Pipeline::resetSlot(osg::GLExtensions* g, unsigned int countBuffer, unsigne
     // Always bound (at least one entry exists) so the reset shader never
     // touches an unbound SSBO.
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, _buffers.tileVisibleSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, _buffers.lodCountSsbo);
     // One thread per geometry or per tile, whichever array is larger: the
     // count array and the command array have the same element count, and the
     // tile visibility flags ride along in the same dispatch.
@@ -471,6 +475,14 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.tileSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, _buffers.tileVisibleSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, _buffers.tileActivationSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, _buffers.lodCountSsbo);
+    {
+        const SharedPrograms& sp = sharedPrograms();
+        if (sp.uLodPx >= 0) g->glUniform1f(sp.uLodPx, _lodPx);
+        if (sp.uPixelScale >= 0) g->glUniform1f(sp.uPixelScale, _pixelScale);
+        if (sp.uCameraPosCull >= 0)
+            g->glUniform3fv(sp.uCameraPosCull, 1, _lastCameraPos);
+    }
 
     if (_uFrustum >= 0) g->glUniform4fv(_uFrustum, 6, frustum);
     if (_uDisableFrustum >= 0) g->glUniform1ui(_uDisableFrustum, _frustumCulling ? 0u : 1u);
@@ -539,6 +551,9 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     if (!_initialized) return;
 
     const int slot = _ringSlot;
+    _lastCameraPos[0] = cameraPos[0];
+    _lastCameraPos[1] = cameraPos[1];
+    _lastCameraPos[2] = cameraPos[2];
 
     const auto t0 = std::chrono::high_resolution_clock::now();
     // Time the whole cull region on the GPU: the CPU submit cost below is
@@ -719,6 +734,20 @@ bool Pipeline::pollVisibleCount(osg::GLExtensions* g, uint64_t* out)
         return true;
     }
     return false;
+}
+
+uint64_t Pipeline::readLodCount(osg::GLExtensions* g)
+{
+    if (!_initialized || _buffers.geometryCount == 0) return 0;
+    std::vector<uint32_t> counts(_buffers.geometryCount, 0);
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.lodCountSsbo);
+    g->glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                          static_cast<GLsizeiptr>(counts.size() * sizeof(uint32_t)),
+                          counts.data());
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    uint64_t total = 0;
+    for (uint32_t c : counts) total += c;
+    return total;
 }
 
 bool Pipeline::pollGpuCullMs(osg::GLExtensions* g)

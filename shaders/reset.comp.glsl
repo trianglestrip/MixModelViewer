@@ -34,6 +34,9 @@ layout(std430, binding = 1) buffer Commands {
 layout(std430, binding = 2) writeonly buffer TileVisible {
     uint tileVisible[];
 };
+layout(std430, binding = 9) writeonly buffer LodCounts {
+    uint lodCounts[];
+};
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -56,5 +59,9 @@ void main()
     // the same launch that resets the counts clears them too.
     if (i < tileVisible.length()) {
         tileVisible[i] = 0u;
+    }
+
+    if (i < lodCounts.length()) {
+        lodCounts[i] = 0u;
     }
 }

@@ -178,6 +178,16 @@ public:
 
     void setVisible(uint32_t instanceId, bool visible, osg::GLExtensions* g);
 
+    // LOD classification (opt-in): instances below lodPx projected pixels are
+    // counted per geometry. pixelScale = viewportHeight / (2 tan(fov/2)).
+    // Threshold 0 disables the classification entirely.
+    void setLodThreshold(float lodPx, float pixelScale)
+    {
+        _lodPx = lodPx;
+        _pixelScale = pixelScale;
+    }
+    uint64_t readLodCount(osg::GLExtensions* g);
+
     // --- GPU Hi-Z occlusion (PARITY_ROADMAP 4.4) ---------------------------
     // The depth buffer of the finished frame is reduced into a max-depth
     // pyramid; the next frame's phase 1.5 tests every tile AABB against it.
@@ -207,6 +217,7 @@ private:
         int uViewProjDraw = -1, uViewProjPick = -1, uCameraPos = -1, uSelectedId = -1;
         int uHasColors = -1, uHasColorsPick = -1;
         int uRoughness = -1, uMetalness = -1;
+        int uLodPx = -1, uPixelScale = -1, uCameraPosCull = -1;
         // Hi-Z uniforms.
         int uHizDepth = -1, uHizOut = -1, uHizSize = -1;
         int uHizSrc = -1, uHizSrcSize = -1, uHizDst = -1;
@@ -235,6 +246,9 @@ private:
     // Hi-Z resources: one depth copy (GL_DEPTH_COMPONENT24, blitted from the
     // default framebuffer) and one R32F texture per pyramid level (depth
     // formats cannot be image units).
+    float _lodPx = 0.0f;
+    float _pixelScale = 0.0f;
+    float _lastCameraPos[3] = {0.0f, 0.0f, 0.0f};
     bool _hizEnabled = false;
     bool _hizReady = false;
     int _hizW = 0;

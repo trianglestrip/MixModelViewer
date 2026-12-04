@@ -144,6 +144,9 @@ use the Visual Studio generator.
 - 自适应预算（第 17 轮）：draw pass GL_TIME_ELAPSED，默认按最近采样
   10.5–13.0 ms 死区 AIMD（上限 8192）；`--no-present` 只测吞吐，不能
   用于调度分析。
+- LOD 分类（第 19 轮）：`--lod-px` 在 cull 阶段按屏幕像素计数候选；
+  10M=100%、310k=0.6%、S1=0%（与 CPU 抽样一致）。基准新增 `vs=`
+  真实索引量（10M 287.5M，而非 buf 的 1.04B）。
 - LOD 探测（第 18 轮）：`--lod-probe` 输出实例屏幕尺寸分布；10M 默认
   视角 100% <2 px、64.9% <1 px，P0 收益成立（BENCHMARK §25）。
 - 模拟操作遥测（第 16 轮）：`--motion-test` 固定时间轴（settle/orbit/

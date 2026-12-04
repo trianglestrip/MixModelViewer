@@ -302,7 +302,7 @@ static void printUsage()
         "Usage: fvm_viewer <model.fvm | model.fbx> [--benchmark <seconds>] "
         "[--all-tiles] [--no-frustum] [--pick-test] [--validate] "
         "[--orbit-distance-scale <f>] [--gpu-hiz|--no-hiz] [--no-hud] [--frame-hash] "
-        "[--motion-test] [--no-present] [--lod-probe] "
+        "[--motion-test] [--no-present] [--lod-probe] [--lod-px <f>] "
         "[--occlusion-res <WxH>] [--occlusion-budget-ms <f>] [--profile-log <path.csv>] "
         "[--no-backface] [--target-fps <fps>] [--hud-font-size <px>] "
         "[--switch-to <model> --after <seconds>]\n"
@@ -346,6 +346,7 @@ int main(int argc, char** argv)
     bool jumpBurstEnabled = true;
     bool presentFrames = true;
     bool lodProbe = false;
+    float lodPx = 0.0f;
     int occlusionW = 160, occlusionH = 90;
     double occlusionBudgetMsArg = 3.0;
     float orbitDistanceScale = 1.0f;
@@ -384,6 +385,7 @@ int main(int argc, char** argv)
         else if (arg == "--no-jump-burst") jumpBurstEnabled = false;
         else if (arg == "--no-present") presentFrames = false;
         else if (arg == "--lod-probe") lodProbe = true;
+        else if (arg == "--lod-px" && i + 1 < argc) lodPx = static_cast<float>(std::atof(argv[++i]));
         else if (arg == "--no-backface") cliNoBackface = true;
         else if (arg == "--pbr-rough" && i + 1 < argc)
             pbrRoughness = std::clamp(std::atof(argv[++i]), 0.0, 1.0);
@@ -1400,6 +1402,10 @@ int main(int argc, char** argv)
             }
             {
                 FVM_SCOPED_TIMER("render");
+                // LOD classification threshold (0 = off). pixelScale converts
+                // world size / distance into pixels for the cull shader.
+                pipeline->setLodThreshold(
+                    lodPx, static_cast<float>(height) / (2.0f * std::tan(0.45f)));
                 const gpu::Pipeline::PbrStyle pbr{pbrRoughness, pbrMetalness};
                 pipeline->render(g, viewProj, frustum, &eyePos.x, activation, selectedId, pbr);
             }
@@ -1763,7 +1769,7 @@ int main(int argc, char** argv)
                     static_cast<double>(pipeline->buffers().glBufferBytes) / (1024.0 * 1024.0));
         {
             // Same accounting as the HUD, printed for scripted benchmarks.
-            uint64_t drawnVerts = 0, drawnTris = 0;
+            uint64_t drawnVerts = 0, drawnTris = 0, drawnVS = 0, drawnInstances = 0;
             if (pipeline->hasVisibleCounts())
             {
                 const std::vector<uint32_t>& counts = pipeline->lastVisibleCounts();
@@ -1772,13 +1778,29 @@ int main(int argc, char** argv)
                 {
                     drawnVerts += static_cast<uint64_t>(counts[gi]) * modelStats.verticesPerGeometry[gi];
                     drawnTris += static_cast<uint64_t>(counts[gi]) * modelStats.trianglesPerGeometry[gi];
+                    drawnInstances += counts[gi];
+                    // Real vertex-shader invocations: one per index, not per
+                    // buffer vertex. drawnVerts counts the buffer size and
+                    // overstates the work when indices reuse vertices - a
+                    // cube is 108 buffer vertices but only 36 invocations.
+                    drawnVS += static_cast<uint64_t>(counts[gi]) *
+                               modelStats.trianglesPerGeometry[gi] * 3;
                 }
             }
-            std::printf("[fvm_viewer] vertices: src=%llu inst=%llu drawn=%llu | "
+            if (lodPx > 0.0f)
+            {
+                const uint64_t lodCandidates = pipeline->readLodCount(g);
+                std::printf("[lod] px<%.1f candidates=%llu (%.1f%% of submitted)\n",
+                            lodPx, static_cast<unsigned long long>(lodCandidates),
+                            drawnInstances ? 100.0 * static_cast<double>(lodCandidates) /
+                                                 static_cast<double>(drawnInstances) : 0.0);
+            }
+            std::printf("[fvm_viewer] vertices: src=%llu inst=%llu buf=%llu vs=%llu | "
                         "tris: src=%llu inst=%llu drawn=%llu\n",
                         static_cast<unsigned long long>(modelStats.geomVertices),
                         static_cast<unsigned long long>(modelStats.instancedVertices),
                         static_cast<unsigned long long>(drawnVerts),
+                        static_cast<unsigned long long>(drawnVS),
                         static_cast<unsigned long long>(modelStats.geomTriangles),
                         static_cast<unsigned long long>(modelStats.instancedTriangles),
                         static_cast<unsigned long long>(drawnTris));
