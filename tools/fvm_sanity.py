@@ -64,8 +64,29 @@ def main(path):
             if first_bad is None:
                 first_bad = ("scale", i, q, t, scale, gid)
         gmin, gext = geoms[gid][4], geoms[gid][5]
-        lo = [t[c] + scale * gmin[c] for c in range(3)]
-        hi = [t[c] + scale * (gmin[c] + gext[c]) for c in range(3)]
+        # Instance transform matches the renderer's GLSL quatToMat3 (column
+        # vectors: (R*p)[row] = sum_col m[col*3+row]*p[col]) exactly like
+        # fbx2fvm's expandInstanceAabb, so the world bounds checked here are
+        # what the viewer really draws - not a no-rotation approximation.
+        x, y, z, w = q
+        m2 = (
+            1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w),
+            2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w),
+            2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y),
+        )
+        lo = [1e30] * 3
+        hi = [-1e30] * 3
+        for corner in range(8):
+            p = (
+                gmin[0] + (gext[0] if corner & 1 else 0.0),
+                gmin[1] + (gext[1] if corner & 2 else 0.0),
+                gmin[2] + (gext[2] if corner & 4 else 0.0),
+            )
+            for c in range(3):
+                wv = t[c] + scale * (m2[0 * 3 + c] * p[0] + m2[1 * 3 + c] * p[1]
+                                     + m2[2 * 3 + c] * p[2])
+                lo[c] = min(lo[c], wv)
+                hi[c] = max(hi[c], wv)
         out = 0.0
         for c in range(3):
             if hi[c] < mn[c] - 1.0:

@@ -129,7 +129,7 @@ def build_fbx(input_path, output_path, max_products=0, skip=0, threads=0):
 
     geometries = []          # (verts_text, faces_text, vert_count)
     geo_index = {}           # md5 -> geometry id (1-based)
-    models = []              # (label, geometry_id, shape)
+    models = []              # (label, geometry_id, shape, rgb, alpha)
 
     started = time.time()
     ok = failed = 0
@@ -173,7 +173,32 @@ def build_fbx(input_path, output_path, max_products=0, skip=0, threads=0):
         # resolve it once for the Model label (products are cached by
         # ifcopenshell so this is a dict hit, not a file re-parse).
         product = model.by_guid(shape.guid)
-        models.append((f"{product.is_a()}_{product.id()}", gid, shape))
+
+        # Surface style color: the first IfcSurfaceStyle of the product's
+        # representation. The iterator exposes it as shape.geometry.materials
+        # with get_color() (SWIG wrapper - r/g/b are methods, transparency is
+        # a float). Missing styles fall back to white.
+        rgb = (1.0, 1.0, 1.0)
+        alpha = 1.0
+        mats = shape.geometry.materials
+        if mats:
+            try:
+                c = mats[0].get_color()
+                rgb = (float(c.r()), float(c.g()), float(c.b()))
+            except Exception:
+                rgb = (1.0, 1.0, 1.0)
+            # IFC transparency 1.0 = fully see-through; the FBX
+            # TransparencyFactor uses the same convention (fbx2fvm converts
+            # it back to opacity as 1 - factor).
+            try:
+                t = float(mats[0].transparency)
+                if math.isnan(t) or t < 0.0:
+                    t = 0.0
+                alpha = max(0.0, min(1.0, 1.0 - t))
+            except Exception:
+                alpha = 1.0
+
+        models.append((f"{product.is_a()}_{product.id()}", gid, shape, rgb, alpha))
 
         done = ok + failed
         if done % 2000 == 0:
@@ -189,6 +214,19 @@ def build_fbx(input_path, output_path, max_products=0, skip=0, threads=0):
 
     geo_count = len(geometries)
     model_id_base = geo_count + 1
+
+    # One FBX material per unique (rgb, alpha) style - S1 has ~26 colors over
+    # 16k products, so deduplication keeps the FBX small. IDs start past the
+    # highest model id to avoid collisions.
+    mat_index = {}  # (r, g, b, a) -> material id
+    for _, _, _, rgb, alpha in models:
+        key = (rgb, alpha)
+        if key not in mat_index:
+            mat_index[key] = 0  # assigned below, after all model ids exist
+    mat_id_base = geo_count + len(models) + 1000
+    for i, key in enumerate(mat_index):
+        mat_index[key] = mat_id_base + i
+
     parts = []
     parts.append("; FBX 7.3.0 project file\n")
     parts.append("FBXHeaderExtension:  {\n")
@@ -196,8 +234,9 @@ def build_fbx(input_path, output_path, max_products=0, skip=0, threads=0):
     parts.append('\tCreator: "fvmViewer ifc2fbx 1.0"\n}\n')
     parts.append("GlobalSettings:  {\n\tVersion: 1000\n")
     parts.append('\tProperties70:  {\n\t\tP: "UpAxis", "int", "Integer", "",1\n\t}\n}\n')
-    parts.append("Definitions:  {\n\tCount: %d\n" % (geo_count + len(models)))
+    parts.append("Definitions:  {\n\tCount: %d\n" % (geo_count + len(models) + len(mat_index)))
     parts.append('\tObjectType: "Geometry" {\n\t\tCount: %d\n\t}\n' % geo_count)
+    parts.append('\tObjectType: "Material" {\n\t\tCount: %d\n\t}\n' % len(mat_index))
     parts.append('\tObjectType: "Model" {\n\t\tCount: %d\n\t}\n}\n' % len(models))
     parts.append("Objects:  {\n")
 
@@ -208,10 +247,23 @@ def build_fbx(input_path, output_path, max_products=0, skip=0, threads=0):
         parts.append("\t\tPolygonVertexIndex: *%d {\n\t\t\ta: %s\n\t\t}\n" % (nfaces, faces_text))
         parts.append("\t}\n")
 
+    for (rgb, alpha), mid in sorted(mat_index.items(), key=lambda kv: kv[1]):
+        parts.append('\tMaterial: %d, "Material::ifc_style_%d", "" {\n' % (mid, mid))
+        parts.append('\t\tVersion: 102\n\t\tShadingModel: "phong"\n')
+        parts.append("\t\tProperties70:  {\n")
+        parts.append('\t\t\tP: "DiffuseColor", "Color", "", "A",%g,%g,%g\n' % rgb)
+        # TransparencyFactor: 1 - opacity (fbx2fvm converts it back). 0 for
+        # opaque styles so the line stays out of fully opaque materials.
+        if alpha < 0.999:
+            parts.append('\t\t\tP: "TransparencyFactor", "Number", "", "A",%g\n'
+                         % (1.0 - alpha))
+        parts.append("\t\t}\n\t}\n")
+
     conn = []
     identity_fallback = 0
-    for n, (label, gid, shape) in enumerate(models):
+    for n, (label, gid, shape, rgb, alpha) in enumerate(models):
         mid = model_id_base + n
+        mat_id = mat_index[(rgb, alpha)]
         t = (0.0, 0.0, 0.0)
         rot = (0.0, 0.0, 0.0)
         scale = (1.0, 1.0, 1.0)
@@ -235,19 +287,20 @@ def build_fbx(input_path, output_path, max_products=0, skip=0, threads=0):
         if any(abs(v - 1.0) > 1e-4 for v in scale):
             parts.append('\t\t\tP: "Lcl Scaling", "Lcl Scaling", "", "A",%g,%g,%g\n' % tuple(scale))
         parts.append("\t\t}\n\t}\n")
-        conn.append((gid, mid))
+        conn.append((gid, mid, mat_id))
 
     parts.append("}\n")
     parts.append("Connections:  {\n")
-    for gid, mid in conn:
+    for gid, mid, mat_id in conn:
         parts.append('\tC: "OO",%d,0\n' % mid)
         parts.append('\tC: "OO",%d,%d\n' % (gid, mid))
+        parts.append('\tC: "OO",%d,%d\n' % (mat_id, mid))
     parts.append("}\n")
 
     output = Path(output_path)
     output.write_text("".join(parts), encoding="ascii")
     print(f"[ifc2fbx] wrote {output} ({output.stat().st_size / 1e6:.1f} MB): "
-          f"{geo_count} geometries, {len(models)} models, "
+          f"{geo_count} geometries, {len(models)} models, {len(mat_index)} materials, "
           f"identity-fallback={identity_fallback}")
     return geo_count, len(models)
 

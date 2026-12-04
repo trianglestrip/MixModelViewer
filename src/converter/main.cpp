@@ -204,6 +204,38 @@ int8_t octComponent(float value)
     return static_cast<int8_t>(std::lround(std::max(-1.0f, std::min(1.0f, value)) * 127.0f));
 }
 
+// Grow a world-space AABB by one instance-transformed geometry bound. The
+// chunk fold previously folded the translation only, which shrank the header
+// AABB by every geometry's own size (BIM members up to ~45 m) and broke
+// box-fit framing plus tile coverage on large models. Rotates the 8 corners
+// of the local AABB by the instance quaternion (same quatToMat3 layout as
+// the round-trip check in matrixToQuat) and scales/translates them.
+void expandInstanceAabb(const fvm::GeometryBuild& geom, const fvm::Instance& inst,
+                        float outMin[3], float outMax[3])
+{
+    const float qx = inst.q[0], qy = inst.q[1], qz = inst.q[2], qw = inst.q[3];
+    const float m[9] = {
+        1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy + qz * qw), 2 * (qx * qz - qy * qw),
+        2 * (qx * qy - qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz + qx * qw),
+        2 * (qx * qz + qy * qw), 2 * (qy * qz - qx * qw), 1 - 2 * (qx * qx + qy * qy)
+    };
+    for (int corner = 0; corner < 8; ++corner)
+    {
+        const float p[3] = {
+            geom.min[0] + ((corner & 1) ? geom.extent[0] : 0.0f),
+            geom.min[1] + ((corner & 2) ? geom.extent[1] : 0.0f),
+            geom.min[2] + ((corner & 4) ? geom.extent[2] : 0.0f),
+        };
+        for (int row = 0; row < 3; ++row)
+        {
+            const float w = inst.t[row] + inst.scale *
+                (m[0 * 3 + row] * p[0] + m[1 * 3 + row] * p[1] + m[2 * 3 + row] * p[2]);
+            outMin[row] = std::min(outMin[row], w);
+            outMax[row] = std::max(outMax[row], w);
+        }
+    }
+}
+
 // Pack an RGBA color into one uint32 (r in the low byte). Components are
 // stored display-referred (sRGB, as authored in the FBX file); the viewer's
 // vertex shader does the sRGB->linear conversion, keeping the on-disk data
@@ -765,12 +797,8 @@ int main(int argc, char** argv)
                     chunk.valueTable.push_back(value3Offset);
                     chunk.valueTable.push_back(value3Length);
 
-                    chunk.min[0] = std::min(chunk.min[0], src.t[0]);
-                    chunk.min[1] = std::min(chunk.min[1], src.t[1]);
-                    chunk.min[2] = std::min(chunk.min[2], src.t[2]);
-                    chunk.max[0] = std::max(chunk.max[0], src.t[0]);
-                    chunk.max[1] = std::max(chunk.max[1], src.t[1]);
-                    chunk.max[2] = std::max(chunk.max[2], src.t[2]);
+                    expandInstanceAabb(geometries[src.geometryId], inst,
+                                       chunk.min, chunk.max);
                 }
             });
         }
