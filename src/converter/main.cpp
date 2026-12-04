@@ -10,7 +10,8 @@
 // after the graph joins.
 //
 // Usage: fbx2fvm <input.fbx> <output.fvm> [--instances <count>] [--threads <n>]
-//                   [--ufbx-threads <n>] [--tile-size <n>]
+//                   [--ufbx-threads <n>] [--tile-size <n>] [--legacy-morton]
+//                   [--no-colors]
 
 #include "fvm_format.h"
 #include "profile.h"
@@ -45,6 +46,10 @@ struct RawMesh
     std::vector<uint32_t> indices;
     float min[3] = {0, 0, 0};
     float max[3] = {0, 0, 0};
+    // Mesh-conditioning counters (round 7). The viewer enables backface
+    // culling based on the aggregated numbers, so they must be reported.
+    size_t degenerate = 0;
+    size_t flipped = 0;
 };
 
 ufbx_vec3 getPosition(const ufbx_mesh* mesh, uint32_t corner)
@@ -114,25 +119,73 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
         const uint32_t used = emitted * 3;
         for (uint32_t t = 0; t + 2 < used; t += 3)
         {
+            // Mesh conditioning (roadmap 3.2): collect the triangle first,
+            // THEN decide its fate. Degenerate triangles (zero-area slivers)
+            // break backface culling and the pick pass; triangles wound
+            // against their shading normals make culling cull the front.
+            float p[3][3];
+            float n[3][3];
             for (int k = 0; k < 3; ++k)
             {
                 const uint32_t corner = triangles[t + k];
-                const ufbx_vec3 p = getPosition(src, corner);
-                const ufbx_vec3 n = getNormal(src, corner);
-                const float px = static_cast<float>(p.x), py = static_cast<float>(p.y), pz = static_cast<float>(p.z);
-                dst->positions.push_back(px);
-                dst->positions.push_back(py);
-                dst->positions.push_back(pz);
-                dst->normals.push_back(static_cast<float>(n.x));
-                dst->normals.push_back(static_cast<float>(n.y));
-                dst->normals.push_back(static_cast<float>(n.z));
+                const ufbx_vec3 pos = getPosition(src, corner);
+                const ufbx_vec3 nor = getNormal(src, corner);
+                p[k][0] = static_cast<float>(pos.x);
+                p[k][1] = static_cast<float>(pos.y);
+                p[k][2] = static_cast<float>(pos.z);
+                n[k][0] = static_cast<float>(nor.x);
+                n[k][1] = static_cast<float>(nor.y);
+                n[k][2] = static_cast<float>(nor.z);
+            }
+
+            const float e1x = p[1][0] - p[0][0], e1y = p[1][1] - p[0][1], e1z = p[1][2] - p[0][2];
+            const float e2x = p[2][0] - p[0][0], e2y = p[2][1] - p[0][1], e2z = p[2][2] - p[0][2];
+            const float gx = e1y * e2z - e1z * e2y;
+            const float gy = e1z * e2x - e1x * e2z;
+            const float gz = e1x * e2y - e1y * e2x;
+            const float crossLen2 = gx * gx + gy * gy + gz * gz;
+            const float edge1 = e1x * e1x + e1y * e1y + e1z * e1z;
+            const float edge2 = (p[2][0] - p[1][0]) * (p[2][0] - p[1][0])
+                              + (p[2][1] - p[1][1]) * (p[2][1] - p[1][1])
+                              + (p[2][2] - p[1][2]) * (p[2][2] - p[1][2]);
+            const float longestEdge2 = std::max(edge1, edge2);
+            // Relative epsilon: a triangle whose area is under (1e-5 * edge)^2
+            // is invisible at any useful zoom and would only hurt rasterization
+            // order (the area/edge ratio is what matters, not absolute size).
+            if (crossLen2 <= 1e-10f * longestEdge2)
+            {
+                ++dst->degenerate;
+                continue;
+            }
+
+            // Unify winding with the shading normal: the FBX normal is the
+            // authoring-side truth for "outside". If the geometric normal
+            // disagrees, flip the triangle (swap corners 1/2, normals along).
+            const float nx = n[0][0] + n[1][0] + n[2][0];
+            const float ny = n[0][1] + n[1][1] + n[2][1];
+            const float nz = n[0][2] + n[1][2] + n[2][2];
+            if (nx * gx + ny * gy + nz * gz < 0.0f)
+            {
+                std::swap(p[1], p[2]);
+                std::swap(n[1], n[2]);
+                ++dst->flipped;
+            }
+
+            for (int k = 0; k < 3; ++k)
+            {
+                dst->positions.push_back(p[k][0]);
+                dst->positions.push_back(p[k][1]);
+                dst->positions.push_back(p[k][2]);
+                dst->normals.push_back(n[k][0]);
+                dst->normals.push_back(n[k][1]);
+                dst->normals.push_back(n[k][2]);
                 dst->indices.push_back(static_cast<uint32_t>(dst->positions.size() / 3 - 1));
-                dst->min[0] = std::min(dst->min[0], px);
-                dst->min[1] = std::min(dst->min[1], py);
-                dst->min[2] = std::min(dst->min[2], pz);
-                dst->max[0] = std::max(dst->max[0], px);
-                dst->max[1] = std::max(dst->max[1], py);
-                dst->max[2] = std::max(dst->max[2], pz);
+                dst->min[0] = std::min(dst->min[0], p[k][0]);
+                dst->min[1] = std::min(dst->min[1], p[k][1]);
+                dst->min[2] = std::min(dst->min[2], p[k][2]);
+                dst->max[0] = std::max(dst->max[0], p[k][0]);
+                dst->max[1] = std::max(dst->max[1], p[k][1]);
+                dst->max[2] = std::max(dst->max[2], p[k][2]);
             }
         }
     }
@@ -148,6 +201,47 @@ int16_t quantize(float value, float minValue, float extent)
 int8_t octComponent(float value)
 {
     return static_cast<int8_t>(std::lround(std::max(-1.0f, std::min(1.0f, value)) * 127.0f));
+}
+
+// Pack an RGBA color into one uint32 (r in the low byte). Components are
+// stored display-referred (sRGB, as authored in the FBX file); the viewer's
+// vertex shader does the sRGB->linear conversion, keeping the on-disk data
+// byte-comparable with authoring tools.
+uint32_t packColor(float r, float g, float b, float a)
+{
+    auto to8 = [](float v) -> uint32_t {
+        const float c = std::max(0.0f, std::min(1.0f, v));
+        return static_cast<uint32_t>(std::lround(c * 255.0f));
+    };
+    return to8(r) | (to8(g) << 8) | (to8(b) << 16) | (to8(a) << 24);
+}
+
+// Per-instance color from the FIRST material of the node. Meshes with several
+// materials get the first one - per-face material colors would need
+// geometry-level material groups, out of scope this round (documented).
+uint32_t materialColor(const ufbx_material* mat)
+{
+    if (!mat) return 0xffffffffu;
+    float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;
+    if (mat->pbr.base_color.has_value)
+    {
+        r = static_cast<float>(mat->pbr.base_color.value_vec4.x);
+        g = static_cast<float>(mat->pbr.base_color.value_vec4.y);
+        b = static_cast<float>(mat->pbr.base_color.value_vec4.z);
+    }
+    else if (mat->fbx.diffuse_color.has_value)
+    {
+        r = static_cast<float>(mat->fbx.diffuse_color.value_vec4.x);
+        g = static_cast<float>(mat->fbx.diffuse_color.value_vec4.y);
+        b = static_cast<float>(mat->fbx.diffuse_color.value_vec4.z);
+    }
+    // Alpha: PBR opacity when authored; the legacy FBX transparency factor
+    // uses the inverse convention (1.0 = fully transparent).
+    if (mat->pbr.opacity.has_value)
+        a = static_cast<float>(mat->pbr.opacity.value_real);
+    else if (mat->fbx.transparency_factor.has_value)
+        a = 1.0f - static_cast<float>(mat->fbx.transparency_factor.value_real);
+    return packColor(r, g, b, a);
 }
 
 // Quantize one mesh into the compressed representation. Runs on the Taskflow
@@ -201,6 +295,9 @@ struct InstanceSource
     // content and reported through the non-uniform / mirror warnings below.
     float q[4] = {0, 0, 0, 1};
     float scale = 1.0f;
+    // Per-instance color (RGBA8, r low byte) from the node's first material.
+    // White when the node has no material or --no-colors is set.
+    uint32_t color = 0xffffffffu;
 };
 
 // Extract a unit quaternion from a column-major 3x3 rotation matrix
@@ -273,7 +370,7 @@ int main(int argc, char** argv)
     {
         std::fprintf(stderr, "Usage: fbx2fvm <input.fbx> <output.fvm> "
                              "[--instances <count>] [--threads <n>] [--ufbx-threads <n>] "
-                             "[--tile-size <n>]\n");
+                             "[--tile-size <n>] [--legacy-morton] [--no-colors]\n");
         return 1;
     }
     const std::string input = argv[1];
@@ -282,6 +379,8 @@ int main(int argc, char** argv)
     unsigned threadCount = 0;
     int ufbxThreads = -1; // -1 = follow threadCount, 0 = disable the ufbx pool
     size_t tileSize = 1024; // 0 = legacy index-order tiles, no tile table
+    bool legacyMorton = false; // old normalized-21-bit codes (A/B benchmark)
+    bool extractColors = true; // per-instance colors from the first material
     for (int i = 3; i < argc; ++i)
     {
         if (std::string(argv[i]) == "--instances" && i + 1 < argc)
@@ -292,6 +391,10 @@ int main(int argc, char** argv)
             ufbxThreads = std::atoi(argv[i + 1]);
         else if (std::string(argv[i]) == "--tile-size" && i + 1 < argc)
             tileSize = std::strtoull(argv[i + 1], nullptr, 10);
+        else if (std::string(argv[i]) == "--legacy-morton")
+            legacyMorton = true;
+        else if (std::string(argv[i]) == "--no-colors")
+            extractColors = false;
     }
     if (threadCount == 0)
     {
@@ -346,6 +449,17 @@ int main(int argc, char** argv)
         }
         executor.run(stage).wait();
     }
+    // Sum the conditioning counters and report once; the viewer derives the
+    // backface-culling header flag from this pass having run (always on).
+    size_t degenerateTotal = 0;
+    size_t flippedTotal = 0;
+    for (const RawMesh& mesh : raw)
+    {
+        degenerateTotal += mesh.degenerate;
+        flippedTotal += mesh.flipped;
+    }
+    std::printf("[fbx2fvm] conditioning: degenerate=%zu flipped=%zu\n",
+                degenerateTotal, flippedTotal);
     const auto t2 = std::chrono::high_resolution_clock::now();
 
     // --- Stage 2: quantize meshes (parallel over meshes) ---------------------
@@ -425,6 +539,8 @@ int main(int argc, char** argv)
                     }
                     InstanceSource src{};
                     src.geometryId = gid;
+                    if (extractColors && node->materials.count > 0)
+                        src.color = materialColor(node->materials.data[0]);
                     src.t[0] = static_cast<float>(node->geometry_to_world.cols[3].x);
                     src.t[1] = static_cast<float>(node->geometry_to_world.cols[3].y);
                     src.t[2] = static_cast<float>(node->geometry_to_world.cols[3].z);
@@ -542,6 +658,9 @@ int main(int argc, char** argv)
     struct Chunk
     {
         std::vector<fvm::Instance> instances;
+        // Per-instance RGBA8, same order as chunk.instances; the parallel
+        // merge copies it into model.colors at the same disjoint range.
+        std::vector<uint32_t> colors;
         std::vector<uint32_t> propertyNameOffset;
         std::vector<uint32_t> propertyNameLength;
         std::vector<uint32_t> propertyValueCount;
@@ -563,6 +682,7 @@ int main(int argc, char** argv)
                 const size_t begin = c * kChunkSize;
                 const size_t end = std::min(begin + kChunkSize, instanceTotal);
                 chunk.instances.resize(end - begin);
+                chunk.colors.reserve(end - begin);
                 chunk.propertyNameOffset.reserve(end - begin);
                 chunk.propertyNameLength.reserve(end - begin);
                 chunk.propertyValueCount.reserve(end - begin);
@@ -589,10 +709,11 @@ int main(int argc, char** argv)
                     inst.scale = src.scale;
                     inst.propertyId = static_cast<uint32_t>(i);
                     inst.tileId = static_cast<uint32_t>(i / 4096);
+                    chunk.colors.push_back(src.color);
 
                     chunk.propertyNameOffset.push_back(pack("instance_" + std::to_string(i)));
                     chunk.propertyNameLength.push_back(10 + static_cast<uint32_t>(std::to_string(i).size()));
-                    chunk.propertyValueCount.push_back(2);
+                    chunk.propertyValueCount.push_back(3);
                     chunk.propertyValueOffset.push_back(static_cast<uint32_t>(chunk.valueTable.size() / 4));
 
                     const uint32_t keyOffset = pack("source_mesh");
@@ -612,6 +733,21 @@ int main(int argc, char** argv)
                     chunk.valueTable.push_back(key2Length);
                     chunk.valueTable.push_back(value2Offset);
                     chunk.valueTable.push_back(value2Length);
+
+                    // Third pair: the packed color as readable text, so the
+                    // HUD/property dump shows what the shader consumes.
+                    char colorText[32];
+                    std::snprintf(colorText, sizeof(colorText), "%u,%u,%u,%u",
+                                  src.color & 0xffu, (src.color >> 8) & 0xffu,
+                                  (src.color >> 16) & 0xffu, (src.color >> 24) & 0xffu);
+                    const uint32_t key3Offset = pack("color");
+                    const uint32_t key3Length = 5;
+                    const uint32_t value3Offset = pack(colorText);
+                    const uint32_t value3Length = static_cast<uint32_t>(std::strlen(colorText));
+                    chunk.valueTable.push_back(key3Offset);
+                    chunk.valueTable.push_back(key3Length);
+                    chunk.valueTable.push_back(value3Offset);
+                    chunk.valueTable.push_back(value3Length);
 
                     chunk.min[0] = std::min(chunk.min[0], src.t[0]);
                     chunk.min[1] = std::min(chunk.min[1], src.t[1]);
@@ -639,6 +775,7 @@ int main(int argc, char** argv)
     // ordered push_back walk; element order is preserved because each chunk
     // writes exactly the elements its data was built for.
     model.instances.resize(instanceTotal);
+    model.colors.resize(instanceTotal);
     model.properties.resize(instanceTotal);
     {
         FVM_SCOPED_TIMER("merge");
@@ -652,6 +789,7 @@ int main(int argc, char** argv)
                 for (size_t i = 0; i < chunk.instances.size(); ++i)
                 {
                     model.instances[begin + i] = chunk.instances[i];
+                    model.colors[begin + i] = chunk.colors[i];
                 }
                 // Same per-property construction as the serial version: build
                 // the strings from this chunk's own tables, then move the
@@ -694,6 +832,13 @@ int main(int argc, char** argv)
     model.header.geometryCount = static_cast<uint32_t>(model.geometries.size());
     model.header.instanceCount = static_cast<uint32_t>(model.instances.size());
     model.header.propertyCount = static_cast<uint32_t>(model.properties.size());
+    // Header flags drive the viewer's render state (see HeaderFlags in
+    // fvm_format.h). The conditioning pass always runs, so winding is always
+    // unified; a mirrored scene must keep culling off because negative-scale
+    // instances flip the screen-space winding of the shared geometry.
+    model.header.flags = fvm::kFlagWindingUnified;
+    if (mirroredNodes > 0) model.header.flags |= fvm::kFlagHasMirrored;
+    if (!model.colors.empty()) model.header.flags |= fvm::kFlagHasColors;
 
     // --- Stage 5: spatial Morton tiling --------------------------------------
     //
@@ -754,6 +899,54 @@ int main(int argc, char** argv)
             sceneExtent[c] = model.header.max[c] - model.header.min[c];
         }
 
+        // Round 7: physical cell grid (default). The old scheme normalized
+        // every axis to 21 bits, making the Z-order code blind to the scene's
+        // aspect ratio; tile AABBs interleaved along the view depth, which is
+        // the measured root cause of the CPU occluder's zero gain
+        // (BENCHMARK.md 11). Cells are now near-cubic in world space: the
+        // cell size comes from the scene volume over the target tile count
+        // and each axis resolution is proportional to its physical extent.
+        // --legacy-morton restores the normalized codes for A/B benchmarking.
+        const double targetCells =
+            std::max<double>(1.0, static_cast<double>(n) / static_cast<double>(kTileSize));
+        const double volume =
+            static_cast<double>(sceneExtent[0]) * sceneExtent[1] * sceneExtent[2];
+        const double cellSize = volume > 0.0
+            ? std::cbrt(volume / targetCells)
+            : std::max(std::max(std::max(static_cast<double>(sceneExtent[0]),
+                                         static_cast<double>(sceneExtent[1])),
+                                static_cast<double>(sceneExtent[2])),
+                       1e-3);
+        uint32_t gridRes[3];
+        uint32_t maxBits = 0;
+        for (int a = 0; a < 3; ++a)
+        {
+            const double res = sceneExtent[a] > 0.0
+                ? std::ceil(static_cast<double>(sceneExtent[a]) / cellSize) : 1.0;
+            gridRes[a] = static_cast<uint32_t>(std::min(2048.0, std::max(1.0, res)));
+            uint32_t bits = 0;
+            while (bits < 31 && (1u << bits) < gridRes[a]) ++bits;
+            maxBits = std::max(maxBits, bits);
+        }
+        std::printf("[fbx2fvm] grid: res=%ux%ux%u cell=%.4f%s\n",
+                    gridRes[0], gridRes[1], gridRes[2], cellSize,
+                    legacyMorton ? " (legacy-morton overrides)" : "");
+
+        // Per-axis-bit Morton: the grid dims are physically proportioned, so
+        // neighboring cells in world space stay close in code order. With
+        // res <= 2048 the code fits in 3 * 11 = 33 bits.
+        auto mortonGrid = [maxBits](const uint32_t cell[3]) -> uint64_t {
+            uint64_t code = 0;
+            for (uint32_t b = 0; b < maxBits; ++b)
+            {
+                const uint64_t bit = uint64_t(1) << b;
+                code |= (((uint64_t(cell[0]) & bit) >> b) << (3 * b + 0))
+                      | (((uint64_t(cell[1]) & bit) >> b) << (3 * b + 1))
+                      | (((uint64_t(cell[2]) & bit) >> b) << (3 * b + 2));
+            }
+            return code;
+        };
+
         std::vector<uint64_t> codes(n);
         std::vector<uint32_t> order(n);
         // Embarrassingly parallel fill: iteration i only reads
@@ -773,14 +966,36 @@ int main(int argc, char** argv)
                     {
                         const fvm::Instance& inst = model.instances[i];
                         uint32_t cell[3];
-                        for (int axis = 0; axis < 3; ++axis)
+                        if (legacyMorton)
                         {
-                            const float t = sceneExtent[axis] > 0.0f
-                                ? (inst.t[axis] - sceneMin[axis]) / sceneExtent[axis] : 0.0f;
-                            cell[axis] = static_cast<uint32_t>(std::min(2097151.0f,
-                                std::max(0.0f, t)) * 2097151.0f);
+                            for (int axis = 0; axis < 3; ++axis)
+                            {
+                                const float t = sceneExtent[axis] > 0.0f
+                                    ? (inst.t[axis] - sceneMin[axis]) / sceneExtent[axis] : 0.0f;
+                                cell[axis] = static_cast<uint32_t>(std::min(2097151.0f,
+                                    std::max(0.0f, t)) * 2097151.0f);
+                            }
+                            codes[i] = morton3(cell[0], cell[1], cell[2]);
                         }
-                        codes[i] = morton3(cell[0], cell[1], cell[2]);
+                        else
+                        {
+                            for (int axis = 0; axis < 3; ++axis)
+                            {
+                                if (sceneExtent[axis] > 0.0f)
+                                {
+                                    const float t = (inst.t[axis] - sceneMin[axis]) / sceneExtent[axis];
+                                    const float scaled =
+                                        std::min(static_cast<float>(gridRes[axis]) - 1.0f,
+                                                 std::max(0.0f, t) * static_cast<float>(gridRes[axis]));
+                                    cell[axis] = static_cast<uint32_t>(scaled);
+                                }
+                                else
+                                {
+                                    cell[axis] = 0;
+                                }
+                            }
+                            codes[i] = mortonGrid(cell);
+                        }
                         order[i] = static_cast<uint32_t>(i);
                     }
                 });
@@ -805,6 +1020,10 @@ int main(int argc, char** argv)
             tile.maxAabb[0] = tile.maxAabb[1] = tile.maxAabb[2] = -1e30f;
         }
 
+        // Colors travel with their instances: model.colors is aligned with
+        // the PRE-tile order here, so the same gather keeps the color array
+        // aligned with the final instance array.
+        std::vector<uint32_t> sortedColors(model.colors.size());
         std::vector<fvm::Instance> sorted(n);
         for (size_t k = 0; k < n; ++k)
         {
@@ -824,6 +1043,7 @@ int main(int argc, char** argv)
             }
             rec.instanceCount = static_cast<uint32_t>(k % kTileSize) + 1;
 
+            if (src < sortedColors.size()) sortedColors[k] = model.colors[src];
             sorted[k] = inst;
         }
         for (size_t t = 0; t < tileCount; ++t)
@@ -847,6 +1067,7 @@ int main(int argc, char** argv)
         }
 
         model.instances = std::move(sorted);
+        model.colors = std::move(sortedColors);
         model.tiles = std::move(tiles);
 
         // The instances moved to new indices; keep the per-instance "tile"
@@ -860,7 +1081,8 @@ int main(int argc, char** argv)
             }
         }
 
-        std::printf("[fbx2fvm] tiles=%zu (size=%zu, morton order)\n", tileCount, kTileSize);
+        std::printf("[fbx2fvm] tiles=%zu (size=%zu, %s order)\n",
+                    tileCount, kTileSize, legacyMorton ? "normalized morton" : "physical grid");
     }
     else
     {

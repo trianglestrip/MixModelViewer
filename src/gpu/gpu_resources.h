@@ -57,6 +57,13 @@ struct UploadedBuffers
     unsigned int ebo = 0;
     unsigned int instanceSsbo = 0;
     unsigned int compactSsbo = 0;
+    // Per-instance RGBA8 colors, straight from the optional color section.
+    // Always allocated (1 dummy entry when the file has no colors) so the
+    // draw program never reads an unbound SSBO block - the shader gates
+    // reads on the uHasColors uniform, but keeping a buffer bound mirrors
+    // the tile-table convention above.
+    unsigned int colorSsbo = 0;
+    bool hasColors = false;
 
     // Per-frame cull outputs, in a ring of independent buffers.
     //

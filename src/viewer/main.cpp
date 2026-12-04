@@ -10,6 +10,7 @@
 //             [--pick-test] [--pick-xy <x> <y>] [--validate]
 //             [--orbit-distance-scale <f>] [--cpu-occlusion]
 //             [--occlusion-res <WxH>] [--profile-log <path.csv>]
+//             [--no-backface] [--target-fps <fps>]
 //
 // Controls:
 //   LMB drag   orbit        wheel      zoom
@@ -183,7 +184,8 @@ int main(int argc, char** argv)
             "Usage: fvm_viewer <model.fvm> [--benchmark <seconds>] "
             "[--all-tiles] [--no-frustum] [--pick-test] [--validate] "
             "[--orbit-distance-scale <f>] [--cpu-occlusion] "
-            "[--occlusion-res <WxH>] [--profile-log <path.csv>]\n");
+            "[--occlusion-res <WxH>] [--profile-log <path.csv>] "
+            "[--no-backface] [--target-fps <fps>]\n");
         return 1;
     }
 
@@ -200,6 +202,8 @@ int main(int argc, char** argv)
     float orbitPitch = 0.35f;
     int pickX = width / 2, pickY = height / 2;
     std::string profileLogPath;
+    bool cliNoBackface = false;
+    double targetFps = 0.0; // 0 = off (static budget)
     for (int i = 2; i < argc; ++i)
     {
         const std::string arg = argv[i];
@@ -209,6 +213,9 @@ int main(int argc, char** argv)
         else if (arg == "--pick-test") pickTest = true;
         else if (arg == "--validate") validate = true;
         else if (arg == "--cpu-occlusion") cpuOcclusion = true;
+        else if (arg == "--no-backface") cliNoBackface = true;
+        else if (arg == "--target-fps" && i + 1 < argc)
+            targetFps = std::atof(argv[++i]);
         else if (arg == "--occlusion-res" && i + 1 < argc)
         {
             // Depth-buffer resolution for the CPU occlusion culler, WxH.
@@ -339,8 +346,29 @@ int main(int argc, char** argv)
 
     ::glEnable(GL_DEPTH_TEST);
     ::glDepthFunc(GL_LESS);
-    // Culling disabled until winding order is verified for generated FBX.
-    ::glDisable(GL_CULL_FACE);
+
+    // Backface culling is safe when the converter unified triangle winding
+    // against the shading normals AND the scene has no mirrored instances
+    // (a negative scale flips the screen-space winding of the shared
+    // geometry, which one per-scene GL cull mode cannot express).
+    // --no-backface always wins, for A/B benchmarking.
+    bool backfaceCulling = false;
+    auto updateCullState = [&](const fvm::Model& m) {
+        const uint16_t hf = m.header().flags;
+        const bool unified = (hf & fvm::kFlagWindingUnified) != 0;
+        const bool mirrored = (hf & fvm::kFlagHasMirrored) != 0;
+        backfaceCulling = unified && !mirrored && !cliNoBackface;
+        const char* reason = cliNoBackface ? "cli-disabled"
+                           : !unified ? "legacy-file"
+                           : mirrored ? "mirrored-instances" : "winding-unified";
+        ::glCullFace(GL_BACK);
+        ::glFrontFace(GL_CCW);
+        if (backfaceCulling) ::glEnable(GL_CULL_FACE);
+        else ::glDisable(GL_CULL_FACE);
+        std::printf("[fvm_viewer] backface culling: %s (%s)\n",
+                    backfaceCulling ? "on" : "off", reason);
+    };
+    updateCullState(model);
 
     auto pipeline = std::make_unique<gpu::Pipeline>(model);
     if (!pipeline->initialize(g, &errorText))
@@ -395,6 +423,12 @@ int main(int argc, char** argv)
     // recomputes it after a HUD reload (a const copy used to go stale).
     uint64_t modelTriangles = totalTriangles(model);
 
+    // Adaptive scheduler budget (roadmap 4.2): --target-fps drives an AIMD
+    // controller that updates this every frame; 0 keeps the static budget.
+    size_t schedBudget = 4096;
+    constexpr size_t kMinSchedBudget = 256;
+    constexpr size_t kMaxSchedBudget = 500000;
+
     // UI-facing events: producers (pick, HUD reload, conversion poll) emit
     // and slots wired further down react. Single-threaded by design; the
     // whole viewer loop runs on the main thread.
@@ -447,8 +481,9 @@ int main(int argc, char** argv)
                     viewer::flatten(vp, pickVP);
                     viewer::buildFrustum(vp, pickFrustum);
                     const viewer::vec3 eyePos = camera.eye();
+                    const float pickEye[3] = {eyePos.x, eyePos.y, eyePos.z};
                     pipeline->renderPick(g, pickVP, pickFrustum, &eyePos.x,
-                                        scheduler->update(0), &pickTarget, px, py);
+                                        scheduler->update(pickEye), &pickTarget, px, py);
                     const uint32_t encoded = pickTarget.read(g);
                     if (encoded != 0)
                     {
@@ -561,6 +596,10 @@ int main(int argc, char** argv)
         pipeline->setFrustumCulling(!noFrustum);
         scheduler = std::make_unique<gpu::ProgressiveScheduler>(model, allTiles ? model.instanceCount() + 1 : 4096);
         properties = std::make_unique<gpu::PropertyQuery>(model);
+        // The new model may have different header flags (e.g. a legacy file
+        // without the winding flag) - culling follows the model.
+        updateCullState(model);
+        schedBudget = 4096;
         if (cpuOcclusion && model.tileCount() > 0)
         {
             occlusion = std::make_unique<gpu::OcclusionCuller>(model);
@@ -646,7 +685,8 @@ int main(int argc, char** argv)
             viewer::flatten(vp, viewProj);
             viewer::buildFrustum(vp, frustum);
         }
-        const std::vector<uint8_t>& activation = scheduler->update(0);
+        const float eyeArr[3] = {eyePos.x, eyePos.y, eyePos.z};
+        const std::vector<uint8_t>& activation = scheduler->update(eyeArr);
 
         ::glViewport(0, 0, width, height);
         ::glClearColor(0.055f, 0.065f, 0.085f, 1.0f);
@@ -714,6 +754,16 @@ int main(int argc, char** argv)
                 for (const auto& zone : fvm::profile::lastFrameZones())
                     ImGui::Text("%-14s %7.3f ms", zone.first, zone.second);
                 ImGui::Separator();
+                // Round-7 state: vertex colors, backface culling decision and
+                // the progressive scheduler's activation progress.
+                ImGui::Text("Colors         %s", model.hasColors() ? "on" : "off");
+                ImGui::Text("Backface       %s", backfaceCulling ? "on" : "off");
+                ImGui::Text("Sched          %llu / %llu active",
+                            static_cast<unsigned long long>(scheduler->activeInstanceCount()),
+                            static_cast<unsigned long long>(model.instanceCount()));
+                if (targetFps > 0.0)
+                    ImGui::Text("Budget         %zu @ %.0f fps", schedBudget, targetFps);
+                ImGui::Separator();
                 ImGui::Text("GL memory      %.1f MB",
                             pipeline->buffers().glBufferBytes / (1024.0 * 1024.0));
                 ImGui::Text("RSS            %.1f MB", processRssMb());
@@ -771,6 +821,24 @@ int main(int argc, char** argv)
             std::chrono::high_resolution_clock::now() - benchStart).count());
         ++frameIndex;
 
+        // Adaptive instance budget (roadmap 4.2, the viewer-side half of
+        // Guarantee Frame Rate): AIMD with hysteresis around the deadline.
+        // Over the deadline by 10% -> geometric shrink; under it by 25% and
+        // the scheduler still has work -> additive growth, bounded so one
+        // fast frame cannot spike the next one. frameMs is the instantaneous
+        // last-frame cost, which is what the deadline protects.
+        if (targetFps > 0.0 && !scheduler->complete())
+        {
+            const double deadlineMs = 1000.0 / targetFps;
+            if (frameMs > deadlineMs * 1.10)
+                schedBudget = std::max<size_t>(kMinSchedBudget,
+                    static_cast<size_t>(static_cast<double>(schedBudget) * 0.8));
+            else if (frameMs < deadlineMs * 0.75)
+                schedBudget = std::min<size_t>(kMaxSchedBudget,
+                    static_cast<size_t>(static_cast<double>(schedBudget) * 1.25) + 1);
+            scheduler->setBudget(schedBudget);
+        }
+
         // Close the per-frame profile snapshot now that every zone of this
         // iteration has been recorded.
         fvm::profile::endFrame();
@@ -824,7 +892,8 @@ int main(int argc, char** argv)
                     pipeline->stats().gpuInstanceCullSamples);
         std::printf("[fvm_viewer] active instances=%zu/%zu tiles=%zu visible(last)=%u\n",
                     scheduler->activeInstanceCount(), model.instanceCount(),
-                    scheduler->update(0).size(),
+                    [&] { const float e[3] = {eyePos.x, eyePos.y, eyePos.z};
+                          return scheduler->update(e).size(); }(),
                     static_cast<uint32_t>(pipeline->readVisibleCount(g)));
         std::printf("[fvm_viewer] gl-buffer=%.1f MB (VBO/EBO compressed + SSBOs + commands)\n",
                     static_cast<double>(pipeline->buffers().glBufferBytes) / (1024.0 * 1024.0));
@@ -868,7 +937,8 @@ int main(int argc, char** argv)
         viewer::flatten(vp, pickVP);
         viewer::buildFrustum(vp, pickFrustum);
         const viewer::vec3 eyeNow = camera.eye();
-        pipeline->renderPick(g, pickVP, pickFrustum, &eyeNow.x, scheduler->update(0),
+        const float exitPickEye[3] = {eyeNow.x, eyeNow.y, eyeNow.z};
+        pipeline->renderPick(g, pickVP, pickFrustum, &eyeNow.x, scheduler->update(exitPickEye),
                             &pickTarget, pickX, pickY);
         const uint32_t encoded = pickTarget.read(g);
         std::printf("[pick-test] x=%d y=%d encoded=%u instance=%u\n",
@@ -898,9 +968,10 @@ int main(int argc, char** argv)
         // still submit the hidden instance.
         if (ok && model.instanceCount() > 0)
         {
+            const float validateEye[3] = {eyePos.x, eyePos.y, eyePos.z};
             const uint32_t victim = static_cast<uint32_t>(model.instanceCount() / 2);
             pipeline->setVisible(victim, false, g);
-            pipeline->render(g, viewProj, frustum, &eyePos.x, scheduler->update(0), selectedId);
+            pipeline->render(g, viewProj, frustum, &eyePos.x, scheduler->update(validateEye), selectedId);
             uint64_t afterHide = 0;
             uint64_t afterHideSubmitted = 0;
             const bool hideOk = pipeline->validateVisibleCounts(g, &validationError,

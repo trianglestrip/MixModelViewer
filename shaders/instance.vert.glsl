@@ -46,12 +46,20 @@ layout(std430, binding = 3) readonly buffer GeomOffsets {
 layout(std430, binding = 5) readonly buffer GeometryRecords {
     GeometryRecord geometryRecords[];
 };
+// Per-instance RGBA8 color (r in the low byte), straight from the optional
+// kSectionInstanceColor section. Always bound (1 dummy entry when the file
+// has no colors); reads are gated on uHasColors.
+layout(std430, binding = 7) readonly buffer Colors {
+    uint instanceColors[];
+};
 
 uniform mat4 uViewProj;
+uniform bool uHasColors;
 
 out vec3 vNormal;
 out vec3 vWorldPos;
 flat out uint vInstanceId;
+flat out vec4 vColor;
 
 mat3 quatToMat3(vec4 q)
 {
@@ -77,6 +85,16 @@ vec3 octDecode(vec2 e)
     return normalize(v);
 }
 
+// Exact sRGB -> linear (IEC 61966-2-1). The on-disk colors are display
+// referred, as authored; lighting math must run in linear space.
+vec3 srgbToLinear(vec3 c)
+{
+    bvec3 cutoff = lessThanEqual(c, vec3(0.04045));
+    vec3 lower = c / 12.92;
+    vec3 higher = pow((c + 0.055) / 1.055, vec3(2.4));
+    return mix(higher, lower, vec3(cutoff));
+}
+
 void main()
 {
     // baseInstance carries the geometry id (see Pipeline::upload).
@@ -85,6 +103,21 @@ void main()
     InstanceRecord inst = instances[instanceIndex];
 
     GeometryRecord geom = geometryRecords[geometryId];
+
+    // Per-instance base color. The default matches the historical hardcoded
+    // fragment base, which was already treated as linear - so files without
+    // a color section render exactly as before.
+    vec4 color = vec4(0.62, 0.70, 0.80, 1.0);
+    if (uHasColors) {
+        uint c = instanceColors[instanceIndex];
+        vec4 srgb = vec4(
+            float(c & 0xffu),
+            float((c >> 8u) & 0xffu),
+            float((c >> 16u) & 0xffu),
+            float((c >> 24u) & 0xffu)) / 255.0;
+        color = vec4(srgbToLinear(srgb.rgb), srgb.a);
+    }
+    vColor = color;
 
     // Dequantize. The encoder stores n = (v - min) / extent as
     // q = round(n * 16383) - 16384 (q in [-16384, -1]), so the exact inverse

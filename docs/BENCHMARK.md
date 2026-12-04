@@ -531,3 +531,69 @@ stress_310k.fbx（1 mesh / 310k 节点）：
 
 结论：CPU 侧渲染路径已不是瓶颈，swap（合成器）与 occlusion 构成剩余
 成本；埋点表与 CSV（`--profile-log`）可直接供 pandas 做分布分析。
+
+## 13. 外观表达 + 空间分桶 + 随视点调度（第 7 轮，2026-12-04）
+
+### 13.1 落地内容
+
+1. **网格整形**：转换器逐三角形退化剔除（面积² < (1e-5·最长边)²）与
+   绕序统一（几何法线 vs 着色法线点积为负时交换两角）。ferrari：
+   degenerate=15 flipped=0。Header 新增 `kFlagWindingUnified` /
+   `kFlagHasMirrored`；viewer 据此自动启用背面剔除（镜像场景豁免），
+   fragment 双面光照（`gl_FrontFacing` 法线翻转）兜底。
+2. **逐实例颜色**：新 FVM 段 `kSectionInstanceColor`（RGBA8/实例，
+   可选段），颜色取节点首个材质（ufbx pbr.base_color，回退 legacy
+   diffuse；alpha 取 opacity / 1-transparency）。颜色随 tile 重排，
+   属性新增 `color=r,g,b,a`。viewer 走 SSBO 直传（binding 7）+
+   顶点着色器精确 sRGB→线性 + fragment 逐实例基色 + alpha 混合
+   （近似透明，无排序，深度写入保持）。
+3. **物理网格分桶**（替换归一化 Morton-chunk）：按场景体积反推
+   近立方 cell（310k 场景 7×7×7 cell≈30；walls 场景 1×26×1 cell≈48），
+   轴分辨率正比物理长度，per-axis-bit Morton 编码。`--legacy-morton`
+   保留旧路径 A/B。输出两次运行 cmp 字节级一致。
+4. **随视点调度**：`ProgressiveScheduler::update(eye)` 按 eye→tile
+   AABB（钳点）平方距离升序激活，eye 移动超场景对角线 5% 重排
+   （已激活 tile 单调保留）；旧式无表文件回退桶质心。
+   `--target-fps` AIMD 控制器：超时限 10% 预算 ×0.8（下限 256），
+   低于时限 75% 且未完成 ×1.25+1（上限 500k）。
+
+### 13.2 实测（iGPU Iris Xe，同日同桌面状态 A/B）
+
+ferrari（51 实例，颜色路径开启 vs 第 6 轮二进制同条件）：
+
+| 指标 | r6 基线 | r7 | 结论 |
+|---|---|---|---|
+| 平均帧时 | 3.415 ms | 3.419 ms | 零回归（颜色+双面光照+混合 ≈ 免费） |
+| render zone | 0.336 | 0.339 | 同上 |
+| 门禁 | — | validate PASS / pick color=35,35,34,255 | 真实材质色入库 |
+
+注意：早前记录的 1.52 ms 基线是另一桌面状态（DWM 负载不同），
+同状态 A/B 才可比。
+
+walls 场景（6144 实例，tile 分桶 A/B，--orbit-distance-scale 0.35）：
+
+| 分桶 | frustum+遮挡后 tile | 可见实例 |
+|---|---|---|
+| legacy Morton | 6/6（视锥完全失效） | 6144 |
+| 物理网格（1024/tile） | **4/6** | 4096（-33%） |
+| 物理网格（128/tile，48 tile） | **32/48** | 4096（-33%） |
+
+第 5 轮「遮挡零增益」的结构性根因确认修复：tile AABB 不再跨深度层
+交错，视锥剔除在原失效场景上首次生效。纯遮挡（视锥之外）在该场景
+仍为 0——墙体有间隙、可透视，机制正确性由单元测试闭环
+（`tools/occlusion_unit_test.py` 双盒 PASS）；零间隙密集资产待造。
+
+stress_310k（303 tile，物理网格 7×7×7）：validate cull-outputs PASS、
+hide-instance PASS（310000→309999 精确减一）；multigeom（64 几何、
+63 tile）同 PASS。该稀疏点阵场景无可遮挡几何（87% 空隙），符合预期。
+
+`--target-fps 60`（stress_310k）：首秒 37.7 fps（预算爬坡期）→
+稳定 67 fps（p50 13.9 ms 贴住 16.7 ms 时限），AIMD 无震荡、无失控。
+
+### 13.3 结论与后续
+
+- 格式层最大阻塞（颜色/材质）已解除；剩余外观差距为逐面材质色
+  （需几何级材质分组）与排序透明。
+- 帧预算与视点排序已对齐 Navisworks 的 Guarantee Frame Rate 语义。
+- 遮挡器基础设施待零间隙场景资产做最终增益验证；GPU Hi-Z（P2）
+  亦可直接受益于新分桶。

@@ -297,21 +297,29 @@ bool writeModel(const std::string& path, const ModelBuild& build, std::string* e
         uint64_t bytes;
     };
 
-    const SectionPlan plans[] = {
-        {kSectionGeometryTable, sizeof(GeometryEntry), geometryTable.size(), geometryTable.size() * sizeof(GeometryEntry)},
-        {kSectionPositions, sizeof(int16_t), positions.size(), positions.size() * sizeof(int16_t)},
-        {kSectionNormals, sizeof(int8_t), normals.size(), normals.size() * sizeof(int8_t)},
-        {kSectionIndices, sizeof(uint32_t), indices.size(), indices.size() * sizeof(uint32_t)},
-        {kSectionInstances, sizeof(Instance), build.instances.size(), build.instances.size() * sizeof(Instance)},
-        {kSectionPropertyNames, sizeof(uint32_t) * 2, nameTable.size() / 2, nameTable.size() * sizeof(uint32_t)},
-        {kSectionPropertyRanges, sizeof(uint32_t) * 2, rangeTable.size() / 2, rangeTable.size() * sizeof(uint32_t)},
-        {kSectionPropertyValues, sizeof(uint32_t) * 4, valueTable.size() / 4, valueTable.size() * sizeof(uint32_t)},
-        {kSectionStrings, 1, strings.size(), strings.size()},
-        {kSectionTileTable, sizeof(TileRecord), build.tiles.size(), build.tiles.size() * sizeof(TileRecord)},
-    };
-    constexpr size_t kSectionCount = sizeof(plans) / sizeof(plans[0]);
+    // The color section is optional: absent when the converter produced no
+    // per-instance colors, so legacy builders keep writing byte-identical
+    // files. The plan vector replaces the former fixed array for that reason.
+    std::vector<SectionPlan> plans;
+    plans.reserve(11);
+    plans.push_back({kSectionGeometryTable, sizeof(GeometryEntry), geometryTable.size(), geometryTable.size() * sizeof(GeometryEntry)});
+    plans.push_back({kSectionPositions, sizeof(int16_t), positions.size(), positions.size() * sizeof(int16_t)});
+    plans.push_back({kSectionNormals, sizeof(int8_t), normals.size(), normals.size() * sizeof(int8_t)});
+    plans.push_back({kSectionIndices, sizeof(uint32_t), indices.size(), indices.size() * sizeof(uint32_t)});
+    plans.push_back({kSectionInstances, sizeof(Instance), build.instances.size(), build.instances.size() * sizeof(Instance)});
+    if (!build.colors.empty())
+    {
+        plans.push_back({kSectionInstanceColor, sizeof(uint32_t), build.colors.size(), build.colors.size() * sizeof(uint32_t)});
+    }
+    plans.push_back({kSectionPropertyNames, sizeof(uint32_t) * 2, nameTable.size() / 2, nameTable.size() * sizeof(uint32_t)});
+    plans.push_back({kSectionPropertyRanges, sizeof(uint32_t) * 2, rangeTable.size() / 2, rangeTable.size() * sizeof(uint32_t)});
+    plans.push_back({kSectionPropertyValues, sizeof(uint32_t) * 4, valueTable.size() / 4, valueTable.size() * sizeof(uint32_t)});
+    plans.push_back({kSectionStrings, 1, strings.size(), strings.size()});
+    plans.push_back({kSectionTileTable, sizeof(TileRecord), build.tiles.size(), build.tiles.size() * sizeof(TileRecord)});
+    const size_t kSectionCount = plans.size();
 
     Header header;
+    header.flags = build.header.flags;
     header.sectionCount = static_cast<uint32_t>(kSectionCount);
     header.geometryCount = static_cast<uint32_t>(build.geometries.size());
     header.instanceCount = static_cast<uint32_t>(build.instances.size());
@@ -364,6 +372,11 @@ bool writeModel(const std::string& path, const ModelBuild& build, std::string* e
     writeBlob(normals.data(), normals.size() * sizeof(int8_t));
     writeBlob(indices.data(), indices.size() * sizeof(uint32_t));
     writeBlob(build.instances.data(), build.instances.size() * sizeof(Instance));
+    // Plan order places the optional color section right after the instances.
+    if (!build.colors.empty())
+    {
+        writeBlob(build.colors.data(), build.colors.size() * sizeof(uint32_t));
+    }
     writeBlob(nameTable.data(), nameTable.size() * sizeof(uint32_t));
     writeBlob(rangeTable.data(), rangeTable.size() * sizeof(uint32_t));
     writeBlob(valueTable.data(), valueTable.size() * sizeof(uint32_t));
@@ -433,6 +446,7 @@ bool Model::open(const std::string& path, std::string* error)
     const SectionEntry* propertyValues = nullptr;
     const SectionEntry* strings = nullptr;
     const SectionEntry* tileTable = nullptr;
+    const SectionEntry* instanceColors = nullptr;
 
     for (uint32_t i = 0; i < _header.sectionCount; ++i)
     {
@@ -455,6 +469,7 @@ bool Model::open(const std::string& path, std::string* error)
         case kSectionPropertyValues: propertyValues = &entry; break;
         case kSectionStrings: strings = &entry; break;
         case kSectionTileTable: tileTable = &entry; break;
+        case kSectionInstanceColor: instanceColors = &entry; break;
         default: break;
         }
     }
@@ -484,6 +499,18 @@ bool Model::open(const std::string& path, std::string* error)
         }
         _tiles = reinterpret_cast<const TileRecord*>(base + tileTable->offset);
         _tileCount = tileTable->size / sizeof(TileRecord);
+    }
+
+    if (instanceColors)
+    {
+        // Optional section: 4 bytes (RGBA8 packed in a uint32) per instance.
+        // A size mismatch is tolerated as absent - the viewer renders with
+        // its default base color instead of failing the whole load.
+        if (instanceColors->size == _header.instanceCount * sizeof(uint32_t))
+        {
+            _colors = reinterpret_cast<const uint32_t*>(base + instanceColors->offset);
+            _colorCount = instanceColors->size / sizeof(uint32_t);
+        }
     }
 
     _properties._strings = strings ? reinterpret_cast<const char*>(base + strings->offset) : nullptr;

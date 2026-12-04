@@ -9,6 +9,7 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
 {
     if (vao) g->glDeleteVertexArrays(1, &vao);
     const unsigned int buffers[] = {positionVbo, normalVbo, ebo, instanceSsbo, compactSsbo,
+                                    colorSsbo,
                                     pickCountSsbo, pickCommandSsbo,
                                     geometrySsbo, geomOffsetSsbo,
                                     tileSsbo, tileVisibleSsbo};
@@ -27,6 +28,8 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
         b = 0;
     }
     vao = positionVbo = normalVbo = ebo = instanceSsbo = compactSsbo = 0;
+    colorSsbo = 0;
+    hasColors = false;
     pickCountSsbo = pickCommandSsbo = geometrySsbo = geomOffsetSsbo = 0;
     tileSsbo = tileVisibleSsbo = 0;
     tileCount = 0;
@@ -141,6 +144,17 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
                                   static_cast<size_t>(running) * sizeof(uint32_t),
                                   nullptr, GL_DYNAMIC_DRAW);
 
+    // Optional per-instance colors (4 bytes, RGBA8 packed in a uint32). A
+    // dummy entry keeps the binding valid for files without the section.
+    out->hasColors = model.hasColors();
+    {
+        const size_t colorEntries = out->hasColors ? model.instanceCount() : 1;
+        out->colorSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                    colorEntries * sizeof(uint32_t),
+                                    out->hasColors ? model.colorData() : nullptr,
+                                    GL_STATIC_DRAW);
+    }
+
     // Ring of cull outputs. Each slot owns its own count and command buffer
     // so that the CPU can read back an older frame while the GPU is still
     // working on a newer one. Only `instanceCount` is mutated at runtime and
@@ -195,6 +209,7 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     out->glBufferBytes =
         model.positionBytes() + model.normalBytes() + model.indexBytes() +
         model.instanceBytes() +
+        (out->hasColors ? model.instanceCount() : 1) * sizeof(uint32_t) +
         static_cast<uint64_t>(running) * sizeof(uint32_t) +
         (1ull + UploadedBuffers::kFrameRingSlots) *
             (out->countSlotBytes + commands.size() * sizeof(DrawElementsIndirectCommand)) +

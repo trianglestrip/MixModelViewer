@@ -208,6 +208,10 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
     _uViewProjPick = uniformLocation(g, _pickProgram, "uViewProj");
     _uCameraPos = uniformLocation(g, _drawProgram, "uCameraPos");
     _uSelectedId = uniformLocation(g, _drawProgram, "uSelectedId");
+    // Both draw programs link the same instance.vert, which declares the
+    // color block and reads it only when uHasColors is set.
+    _uHasColors = uniformLocation(g, _drawProgram, "uHasColors");
+    _uHasColorsPick = uniformLocation(g, _pickProgram, "uHasColors");
 
     _ringCounts.assign(std::max<size_t>(1, _buffers.geometryCount), 0);
 
@@ -445,18 +449,31 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     if (_uViewProjDraw >= 0) g->glUniformMatrix4fv(_uViewProjDraw, 1, GL_FALSE, viewProj);
     if (_uCameraPos >= 0) g->glUniform3fv(_uCameraPos, 1, cameraPos);
     if (_uSelectedId >= 0) g->glUniform1ui(_uSelectedId, selectedId);
+    if (_uHasColors >= 0) g->glUniform1i(_uHasColors, _buffers.hasColors ? 1 : 0);
 
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.instanceSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.compactSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.geomOffsetSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.geometrySsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, _buffers.colorSsbo);
 
     g->glBindVertexArray(_buffers.vao);
     // Critical: indirect commands come from GL_DRAW_INDIRECT_BUFFER, not SSBO.
     g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.commandSsbo[slot]);
+    // Approximate per-instance transparency: alpha blending with depth
+    // writes kept on. Fully opaque scenes are unaffected (alpha = 1 makes
+    // the blend an identity), transparent-on-top still blends, but a
+    // transparent surface drawn BEFORE something behind it hides that
+    // geometry - no sort, documented v1 limitation (roadmap 3.2a).
+    if (_buffers.hasColors)
+    {
+        ::glEnable(GL_BLEND);
+        ::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    }
     g->glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr,
                                    static_cast<GLsizei>(_buffers.geometryCount),
                                    static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+    if (_buffers.hasColors) ::glDisable(GL_BLEND);
     g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
     g->glBindVertexArray(0);
 
@@ -493,11 +510,16 @@ void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
 
     g->glUseProgram(_pickProgram);
     if (_uViewProjPick >= 0) g->glUniformMatrix4fv(_uViewProjPick, 1, GL_FALSE, pickViewProj);
+    // The pick program shares instance.vert; colors are never read here
+    // (pick.frag writes the instance id only, and the R32UI target must
+    // never blend).
+    if (_uHasColorsPick >= 0) g->glUniform1i(_uHasColorsPick, 0);
 
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.instanceSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.compactSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.geomOffsetSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.geometrySsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, _buffers.colorSsbo);
 
     g->glBindVertexArray(_buffers.vao);
     g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.pickCommandSsbo);
@@ -804,9 +826,12 @@ ProgressiveScheduler::ProgressiveScheduler(const fvm::Model& model, size_t budge
 
     uint32_t maxTile = 0;
     for (size_t i = 0; i < count; ++i) maxTile = std::max(maxTile, instances[i].tileId);
-    _tileActivation.assign(maxTile + 1, 0);
-    _tileOrder.resize(maxTile + 1);
-    _tileInstanceCount.assign(maxTile + 1, 0);
+    const size_t bucketCount = maxTile + 1;
+    _tileActivation.assign(bucketCount, 0);
+    _tileOrder.resize(bucketCount);
+    _tileInstanceCount.assign(bucketCount, 0);
+    _tileCenter.assign(bucketCount * 3, 0.0f);
+    _tileHalf.assign(bucketCount * 3, 0.0f);
     for (uint32_t t = 0; t <= maxTile; ++t) _tileOrder[t] = t;
     // Precompute per-tile counts once: update() is then O(tiles) instead of O(N).
     for (size_t i = 0; i < count; ++i)
@@ -814,20 +839,102 @@ ProgressiveScheduler::ProgressiveScheduler(const fvm::Model& model, size_t budge
         const uint32_t tile = instances[i].tileId;
         if (tile <= maxTile) ++_tileInstanceCount[tile];
     }
-}
 
-const std::vector<uint8_t>& ProgressiveScheduler::update(uint32_t cameraTileHint)
-{
-    if (!_sorted)
+    // Bucket extents for eye-distance sorting. With a tile table the AABBs
+    // come straight from the file; legacy index-bucket files derive a
+    // per-bucket centroid from their instances (half-extent 0 - those
+    // buckets span the whole scene, so exact extents buy nothing).
+    float sceneDiag2 = 0.0f;
+    if (model.tileCount() > 0 && model.tileData())
     {
-        std::stable_sort(_tileOrder.begin(), _tileOrder.end(),
-                         [cameraTileHint](uint32_t a, uint32_t b) {
-            return std::abs(static_cast<int32_t>(a) - static_cast<int32_t>(cameraTileHint))
-                 < std::abs(static_cast<int32_t>(b) - static_cast<int32_t>(cameraTileHint));
-        });
-        _sorted = true;
+        const fvm::TileRecord* tiles = model.tileData();
+        const size_t records = std::min<size_t>(model.tileCount(), bucketCount);
+        float lo[3] = {1e30f, 1e30f, 1e30f};
+        float hi[3] = {-1e30f, -1e30f, -1e30f};
+        for (size_t t = 0; t < records; ++t)
+        {
+            for (int c = 0; c < 3; ++c)
+            {
+                _tileCenter[t * 3 + c] = 0.5f * (tiles[t].minAabb[c] + tiles[t].maxAabb[c]);
+                _tileHalf[t * 3 + c] = 0.5f * (tiles[t].maxAabb[c] - tiles[t].minAabb[c]);
+                lo[c] = std::min(lo[c], tiles[t].minAabb[c]);
+                hi[c] = std::max(hi[c], tiles[t].maxAabb[c]);
+            }
+        }
+        for (int c = 0; c < 3; ++c)
+        {
+            const float d = hi[c] - lo[c];
+            sceneDiag2 += d * d;
+        }
+    }
+    else
+    {
+        std::vector<double> sums(bucketCount * 3, 0.0);
+        float lo[3] = {1e30f, 1e30f, 1e30f};
+        float hi[3] = {-1e30f, -1e30f, -1e30f};
+        for (size_t i = 0; i < count; ++i)
+        {
+            const uint32_t tile = instances[i].tileId;
+            if (tile > maxTile) continue;
+            for (int c = 0; c < 3; ++c)
+            {
+                sums[tile * 3 + c] += instances[i].t[c];
+                lo[c] = std::min(lo[c], instances[i].t[c]);
+                hi[c] = std::max(hi[c], instances[i].t[c]);
+            }
+        }
+        for (size_t t = 0; t < bucketCount; ++t)
+        {
+            const double inv = _tileInstanceCount[t] > 0 ? 1.0 / _tileInstanceCount[t] : 0.0;
+            for (int c = 0; c < 3; ++c)
+                _tileCenter[t * 3 + c] = static_cast<float>(sums[t * 3 + c] * inv);
+        }
+        for (int c = 0; c < 3; ++c)
+        {
+            const float d = hi[c] - lo[c];
+            sceneDiag2 += d * d;
+        }
     }
 
+    // Re-sort when the eye moves beyond 5% of the scene diagonal: below that
+    // threshold the nearest-first order barely changes and skipping the
+    // O(T log T) sort keeps the per-frame cost flat.
+    _resortRadiusSq = 0.05f * 0.05f * sceneDiag2;
+    if (_resortRadiusSq <= 0.0f) _resortRadiusSq = 1e-6f;
+}
+
+const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
+{
+    const float dx = eye[0] - _lastEye[0];
+    const float dy = eye[1] - _lastEye[1];
+    const float dz = eye[2] - _lastEye[2];
+    if (!_orderValid || dx * dx + dy * dy + dz * dz > _resortRadiusSq)
+    {
+        _lastEye[0] = eye[0];
+        _lastEye[1] = eye[1];
+        _lastEye[2] = eye[2];
+        // Nearest-first by clamped-point distance to the bucket AABB (0 when
+        // the eye is inside). The tie-break on the bucket id keeps the order
+        // deterministic across frames with the same eye.
+        std::sort(_tileOrder.begin(), _tileOrder.end(), [this, &eye](uint32_t a, uint32_t b) {
+            float da2 = 0.0f;
+            float db2 = 0.0f;
+            for (int c = 0; c < 3; ++c)
+            {
+                const float va = std::max(std::fabs(eye[c] - _tileCenter[a * 3 + c]) - _tileHalf[a * 3 + c], 0.0f);
+                const float vb = std::max(std::fabs(eye[c] - _tileCenter[b * 3 + c]) - _tileHalf[b * 3 + c], 0.0f);
+                da2 += va * va;
+                db2 += vb * vb;
+            }
+            if (da2 != db2) return da2 < db2;
+            return a < b;
+        });
+        _orderValid = true;
+    }
+
+    // Activation is monotonic and order changes never reset already-active
+    // tiles; the cursor walks the (re-sorted) order and budget only limits
+    // how many NEW instances this call may activate.
     size_t activated = 0;
     while (_cursor < _tileOrder.size() && activated < _budget)
     {

@@ -36,6 +36,24 @@ enum SectionKind : uint32_t
     kSectionPropertyValues = 8,
     kSectionStrings = 9,
     kSectionTileTable = 10,
+    kSectionInstanceColor = 11,
+};
+
+// Header.flags bits. The converter writes them; the viewer reads them to
+// decide rendering state (backface culling, vertex colors) instead of
+// guessing from content.
+enum HeaderFlags : uint16_t
+{
+    // Triangle winding was unified against the shading normals during
+    // conversion. Backface culling is safe UNLESS the scene also has
+    // mirrored instances (a negative scale flips winding per instance).
+    kFlagWindingUnified = 0x1,
+    // Scene contains mirrored instances (negative determinant folded into a
+    // negative scale). Culling must stay off: their screen-space winding is
+    // flipped relative to the shared geometry.
+    kFlagHasMirrored = 0x2,
+    // The kSectionInstanceColor section is present.
+    kFlagHasColors = 0x4,
 };
 
 struct Header
@@ -145,6 +163,14 @@ public:
     // existed; the viewer then falls back to thread-per-instance culling).
     size_t tileCount() const { return _tileCount; }
     const TileRecord* tileData() const { return _tiles; }
+    // Per-instance RGBA8 color (uint32 per instance, r in the low byte),
+    // aligned with the FINAL instance order after tiling. Null for files
+    // without the color section.
+    const uint32_t* colorData() const { return _colors; }
+    // True only when the section exists AND matches the instance count; a
+    // mismatched color section is treated as absent rather than failing the
+    // whole load.
+    bool hasColors() const { return _colors && _colorCount == _header.instanceCount; }
     size_t fileSize() const { return _file.size(); }
 
     // Zero-copy views of the bulk arrays. The pointers point straight into
@@ -163,6 +189,8 @@ private:
     const Instance* _instances = nullptr;
     const TileRecord* _tiles = nullptr;
     size_t _tileCount = 0;
+    const uint32_t* _colors = nullptr;
+    size_t _colorCount = 0;
     // Geometry table entries are an implementation detail of the format; the
     // reader casts this back to the on-disk record type.
     const uint8_t* _geometryTable = nullptr;
@@ -201,6 +229,10 @@ struct ModelBuild
     Header header;
     std::vector<GeometryBuild> geometries;
     std::vector<Instance> instances;
+    // RGBA8 per instance (uint32, r low byte), aligned with the FINAL
+    // instance order - the converter must reorder this array together with
+    // instances during tiling. Empty = no color section.
+    std::vector<uint32_t> colors;
     std::vector<PropertyBuild> properties;
     std::vector<TileRecord> tiles;
 };

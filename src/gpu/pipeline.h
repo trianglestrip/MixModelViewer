@@ -185,6 +185,10 @@ private:
     int _uViewProjPick = -1;
     int _uCameraPos = -1;
     int _uSelectedId = -1;
+    // Draw-path vertex-color gate (uHasColors). Resolved on every program
+    // that links the instance vertex shader; set explicitly per frame.
+    int _uHasColors = -1;
+    int _uHasColorsPick = -1;
     FrameStats _stats;
     bool _initialized = false;
     bool _frustumCulling = true;
@@ -235,14 +239,19 @@ private:
     const fvm::Model& _model;
 };
 
-// Progressive tile activation with a per-frame budget.
+// Progressive tile activation with a per-frame budget, nearest-to-eye first
+// (roadmap 4.2, round 7): tiles closest to the eye activate first, so a
+// frame budget produces a useful image immediately. The order re-sorts when
+// the eye moves beyond 5% of the scene diagonal; already-activated tiles
+// stay active (activation is monotonic) and only future budget allocations
+// follow the view.
 class ProgressiveScheduler
 {
 public:
     ProgressiveScheduler(const fvm::Model& model, size_t budget = 4096);
 
     void setBudget(size_t budget) { _budget = budget; }
-    const std::vector<uint8_t>& update(uint32_t cameraTileHint = 0);
+    const std::vector<uint8_t>& update(const float eye[3]);
     size_t activeInstanceCount() const { return _activeInstances; }
     bool complete() const { return _activeInstances >= _model.instanceCount(); }
 
@@ -253,8 +262,15 @@ private:
     std::vector<uint8_t> _tileActivation;
     std::vector<uint32_t> _tileOrder;
     std::vector<uint32_t> _tileInstanceCount;
+    // Per-bucket center + half-extent (3 floats each) for eye-distance
+    // sorting. Tile-record AABBs when the file has a tile table; bucket
+    // centroids (half 0) for legacy index-bucket files.
+    std::vector<float> _tileCenter;
+    std::vector<float> _tileHalf;
+    float _lastEye[3] = {0, 0, 0};
+    float _resortRadiusSq = 0.0f;
+    bool _orderValid = false;
     size_t _cursor = 0;
-    bool _sorted = false;
 };
 
 } // namespace gpu
