@@ -659,3 +659,52 @@ hide-instance PASS（310000→309999 精确减一）；multigeom（64 几何、
 - 转换器对无材质实例仍写入第 3 属性对 `color`（空值），文件体积
   +30%（如 stress_310k 40.6→52.4 MB）。GPU 路径不受影响
   （无颜色段时不读），待修：无颜色时属性对写 2 值。
+
+## 15. Navisworks 语义对齐：几何去重 + 流入优先级（第 8 轮，2026-12-04）
+
+对照 `PARITY_ROADMAP.md` 3.3 / 3.4 / 4.2 与 `NAVISWORKS_PIPELINE.md`
+§3/§4.1 的对齐轮。基线为第 7 轮构建（commit 1700dc9）。
+
+### 15.1 几何去重（3.3）
+
+| 资产 | 去重前 | 去重后 | 说明 |
+|---|---|---|---|
+| stress_multigeom | 64 几何 | **8 几何** | 64 个网格对象仅 8 份唯一内容，2016 顶点副本丢弃 |
+| ferrari / stress_310k / test10 | 1 几何 | 1 几何 | 无重复，输出与旧构建器一致 |
+| 合成 dedup_cube | 3 几何 | **1 几何** | 3 个独立同内容网格全部合并 |
+| ifc_HITOS_070308 | 1698 几何 | **1682 几何** | IFC 中间 FBX 内仍有字节级重复 |
+| ifc_S1_architectural | 3207 几何 | **3154 几何** | 同上 |
+| DigitalHub HZG/SAN | 937 / 669 几何 | 不变 | ifc2fbx 网格层去重已充分 |
+
+几何数下降直接减少 indirect 命令与 geometry 计数器（multigeom
+8 counters vs 64），validate 双门禁 PASS。
+
+### 15.1.1 去重引入的索引空间错位（自检拦截）
+
+去重把 geometryId 重写为紧凑 id，但 Stage 4 的两处查找
+（`source_mesh` 属性名、`expandInstanceAabb` 的几何 AABB）仍按
+原始 mesh 索引取 `geometries[...]`。无 skipped-mesh 的资产
+（恒等映射）侥幸正确，HITOS/S1（有 failed shape → 跳过空网格）
+立刻被新增的 `source_mesh` 自检拦截（exit 4，转换拒绝写出坏文件）。
+修复：Stage 4 全部经 `validRawIndices[geometryId]` 取几何。
+教训：改变 id 空间时必须同步所有下游索引点；配对自检值得常驻。
+
+### 15.2 流入优先级与交互语义（4.2）
+
+- 交互语义修正（commit 40695fa）：交互时渲染集恒为完整激活掩码
+  （旧 eye-nearest 子集 cap 移除），注入拖拽验证 S1 全程
+  active=16650/16650、visible 仅随真实视锥微变（16633~16649）；
+  旧实现拖拽期间 visible 跌至 ~4162（场景 1/4）。
+- 优先级升级（commit 10a93cc）：tile 排序键距离升序 → 角尺寸降序
+  （半对角/钳点距离）。全量激活终态与帧率无回归：
+
+| 模型 | active（5s 末） | avg fps | p50 | 备注 |
+|---|---|---|---|---|
+| stress_multigeom | 64000/64000 | 53.1 | 16.65 | 63 tile，validate PASS×2 |
+| ifc_S1_architectural | 16650/16650 | 51.3 | 16.66 | 17 tile |
+| ifc_HITOS_070308 | 2593/2593 | 52.2 | 16.66 | 3 tile |
+| ferrari | 51/51 | 55.8 | 16.63 | pick-test 命中 inst 15 |
+
+- 属性 blob 随 tile 序置换（3.4）：转换端 `source_mesh` 自检全量通过
+  （64000 记录配对无误）；`--tile-size 0` 旧路径不变。
+- 全模型库已用新构建器重转（4 FBX + 4 IFC）。

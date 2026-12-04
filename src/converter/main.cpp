@@ -821,6 +821,12 @@ int main(int argc, char** argv)
                     const InstanceSource& src = sources[i % sources.size()];
                     fvm::Instance& inst = chunk.instances[i - begin];
                     inst.geometryId = src.geometryId;
+                    // geometryId is a COMPACT id over validRawIndices (the
+                    // dedup compaction rewrote that id space); the raw
+                    // geometries vector is indexed by raw mesh index, so
+                    // every lookup goes through validRawIndices.
+                    const fvm::GeometryBuild& srcGeom =
+                        geometries[validRawIndices[src.geometryId]];
                     inst.t[0] = src.t[0];
                     inst.t[1] = src.t[1];
                     inst.t[2] = src.t[2];
@@ -840,8 +846,8 @@ int main(int argc, char** argv)
 
                     const uint32_t keyOffset = pack("source_mesh");
                     const uint32_t keyLength = 11;
-                    const uint32_t valueOffset = pack(geometries[src.geometryId].name);
-                    const uint32_t valueLength = static_cast<uint32_t>(geometries[src.geometryId].name.size());
+                    const uint32_t valueOffset = pack(srcGeom.name);
+                    const uint32_t valueLength = static_cast<uint32_t>(srcGeom.name.size());
                     chunk.valueTable.push_back(keyOffset);
                     chunk.valueTable.push_back(keyLength);
                     chunk.valueTable.push_back(valueOffset);
@@ -871,8 +877,7 @@ int main(int argc, char** argv)
                     chunk.valueTable.push_back(value3Offset);
                     chunk.valueTable.push_back(value3Length);
 
-                    expandInstanceAabb(geometries[src.geometryId], inst,
-                                       chunk.min, chunk.max);
+                    expandInstanceAabb(srcGeom, inst, chunk.min, chunk.max);
                 }
             });
         }
@@ -1188,6 +1193,28 @@ int main(int argc, char** argv)
         model.colors = std::move(sortedColors);
         model.tiles = std::move(tiles);
 
+        // Properties travel with their instances (PARITY_ROADMAP 3.4): the
+        // flat blob is re-indexed to the final (tile-ordered,
+        // geometry-grouped) instance order and every propertyId is rewritten
+        // to its new position, so a future out-of-core build can page the
+        // property blob together with its tile instead of keeping a
+        // pre-tile-order side table.
+        if (model.properties.size() == n)
+        {
+            std::vector<fvm::PropertyBuild> sortedProps(n);
+            for (size_t k = 0; k < n; ++k)
+            {
+                fvm::Instance& inst = model.instances[k];
+                const uint32_t oldProp = inst.propertyId;
+                if (oldProp < model.properties.size())
+                {
+                    sortedProps[k] = std::move(model.properties[oldProp]);
+                    inst.propertyId = static_cast<uint32_t>(k);
+                }
+            }
+            model.properties = std::move(sortedProps);
+        }
+
         // The instances moved to new indices; keep the per-instance "tile"
         // property consistent with the new spatial tile id.
         for (fvm::Instance& inst : model.instances)
@@ -1196,6 +1223,30 @@ int main(int argc, char** argv)
             for (auto& [key, value] : model.properties[inst.propertyId].values)
             {
                 if (key == "tile") value = std::to_string(inst.tileId);
+            }
+        }
+
+        // Self-check: after the permutation every record must still describe
+        // its instance. source_mesh was written from the instance's geometry
+        // name at build time, so a mismatch means the gather lost the
+        // instance/property pairing.
+        for (size_t k = 0; k < n; ++k)
+        {
+            const fvm::Instance& inst = model.instances[k];
+            if (inst.propertyId >= model.properties.size()) continue;
+            if (inst.geometryId >= model.geometries.size()) continue;
+            const fvm::PropertyBuild& prop = model.properties[inst.propertyId];
+            for (const auto& [key, value] : prop.values)
+            {
+                if (key == "source_mesh" && value != model.geometries[inst.geometryId].name)
+                {
+                    std::fprintf(stderr, "[fbx2fvm] property permutation broken: "
+                                         "instance %zu carries source_mesh=\"%s\" but "
+                                         "geometry %u is \"%s\"\n",
+                                 k, value.c_str(), inst.geometryId,
+                                 model.geometries[inst.geometryId].name.c_str());
+                    return 4;
+                }
             }
         }
 
