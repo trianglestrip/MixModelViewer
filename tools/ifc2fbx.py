@@ -31,10 +31,23 @@ def fmt_array(values, per_line=12):
 
 
 def matrix_data(shape):
-    """Return (rows, translation, R3) or None when the transform is identity."""
+    """Return (rows, translation, R3) or None when the transform is identity.
+
+    ifcopenshell 0.8/0.9 expose transformation.matrix as either a flat
+    16-float tuple (column-major 4x4 - the common case) or a nested 3x4
+    tuple whose rows end with the translation. Both are handled here.
+    """
     m = shape.transformation.matrix
-    # 0.8/0.9 expose matrix.data as a 3x4 tuple (rows end with translation).
     data = getattr(m, "data", m)
+
+    if isinstance(data, (tuple, list)) and len(data) == 16 and \
+            all(isinstance(v, (int, float)) for v in data):
+        cols = [data[0:4], data[4:8], data[8:12], data[12:16]]
+        rows = [[cols[c][r] for c in range(4)] for r in range(4)]
+        t = (rows[0][3], rows[1][3], rows[2][3])
+        r3 = [rows[0][:3], rows[1][:3], rows[2][:3]]
+        return rows, t, r3
+
     try:
         rows = tuple(tuple(float(x) for x in row) for row in data)
     except TypeError:
@@ -91,7 +104,12 @@ def build_fbx(input_path, output_path, max_products=0, skip=0):
         settings.set(settings.USE_WORLD_COORDS, False)
 
     model = ifcopenshell.open(str(input_path))
-    products = [p for p in model.by_type("IfcProduct") if p.Representation is not None]
+    # IfcAnnotation/IfcSpace carry 2D notes and unplaced volumes, not 3D
+    # solids; ifcopenshell rejects every one of them ("No suitable
+    # IfcRepresentation found") and the attempts only waste time.
+    skip_types = {"IfcAnnotation", "IfcSpace"}
+    products = [p for p in model.by_type("IfcProduct")
+                if p.Representation is not None and p.is_a() not in skip_types]
     total = len(products)
     if skip:
         products = products[skip:]
