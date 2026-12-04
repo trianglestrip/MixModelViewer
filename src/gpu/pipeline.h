@@ -144,6 +144,26 @@ public:
     void setVisible(uint32_t instanceId, bool visible, osg::GLExtensions* g);
 
 private:
+    // Shader programs are model-independent: compiling them is ~27 ms and
+    // doing it on every HUD model switch froze the frame loop. They are
+    // compiled once per process and shared by all Pipeline instances; the
+    // uniform locations below are resolved once alongside them. release()
+    // deliberately leaves the shared programs alive.
+    struct SharedPrograms
+    {
+        unsigned int reset = 0, tileCull = 0, cull = 0, draw = 0, pick = 0;
+        int uViewProjCull = -1, uFrustum = -1, uDisableFrustum = -1;
+        int uFrustumTile = -1, uDisableFrustumTile = -1;
+        int uHasTiles = -1, uAllVisible = -1, uGroupsPerTile = -1;
+        int uTileCount = -1, uTileSize = -1, uInstanceCount = -1;
+        int uActiveTiles = -1, uTileActivation = -1;
+        int uViewProjDraw = -1, uViewProjPick = -1, uCameraPos = -1, uSelectedId = -1;
+        int uHasColors = -1, uHasColorsPick = -1;
+        bool ready = false;
+    };
+    static SharedPrograms& sharedPrograms();
+    static bool compileSharedPrograms(osg::GLExtensions* g, std::string* error);
+
     // Resets the cull outputs of one ring slot on the GPU.
     void resetSlot(osg::GLExtensions* g, unsigned int countBuffer, unsigned int commandBuffer);
 

@@ -151,6 +151,13 @@ use the Visual Studio generator.
   （LMB orbit / 滚轮 zoom / 点击 pick / H 隐藏 / R 恢复 / P 属性）在空场景
   下安全 no-op，加载后正常。CLI 拖入 .fbx 仍自动转换打开；`--benchmark`
   等需模型的旗标在无模型时提前报错。
+- **HUD 加载异步化 + shader 缓存**：点 FVM/FBX 只把路径写入 mutex 保护的
+  `loadRequestPath`（ImGui 回调内零 GL 操作），帧循环在 `gc->makeCurrent()`
+  之后、ImGui 绘制之前的安全点消费并重建 Pipeline——避免在 ImGui 构建帧的
+  中途做 GL 操作导致窗口冻结；HUD 显示「正在加载 FVM...」。另外 6 个 shader
+  program + uniform locations 提成 `Pipeline::SharedPrograms` 进程级单例，
+  只在首次 initialize 编译（~27ms），`release()` 不删共享 program；
+  切换模型只剩 buffer upload（~20ms），stress_310k 切换 46→29ms。
 - **CPU 软件遮挡剔除落地**（`src/gpu/occlusion.h/.cpp` + `Pipeline::
   setExternalTileMask` + `--cpu-occlusion` / `--occlusion-res WxH` /
   `--orbit-pitch` CLI）：160x90 远深度缓冲、近到远级联、单趟判定即写入、

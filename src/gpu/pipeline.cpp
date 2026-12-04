@@ -115,6 +115,83 @@ Pipeline::Pipeline(const fvm::Model& model) : _model(model) {}
 
 Pipeline::~Pipeline() = default;
 
+Pipeline::SharedPrograms& Pipeline::sharedPrograms()
+{
+    static SharedPrograms s;
+    return s;
+}
+
+bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
+{
+    SharedPrograms& s = sharedPrograms();
+    if (s.ready) return true;
+
+    std::string source;
+    unsigned int resetShader = 0, tileCullShader = 0, cullShader = 0,
+                 vertShader = 0, fragShader = 0, pickShader = 0;
+
+    if (!loadFile(resolveShaderPath("reset.comp.glsl"), &source))
+    { if (error) *error = "reset shader not found"; return false; }
+    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &resetShader, error))
+    { if (error) *error = "reset compile: " + *error; return false; }
+    if (!linkComputeProgram(g, resetShader, &s.reset, error))
+    { if (error && error->empty()) *error = "reset link failed"; return false; }
+
+    if (!loadFile(resolveShaderPath("tile_cull.comp.glsl"), &source))
+    { if (error) *error = "tile cull shader not found"; return false; }
+    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &tileCullShader, error))
+    { if (error) *error = "tile cull compile: " + *error; return false; }
+    if (!linkComputeProgram(g, tileCullShader, &s.tileCull, error))
+    { if (error && error->empty()) *error = "tile cull link failed"; return false; }
+
+    if (!loadFile(resolveShaderPath("cull.comp.glsl"), &source))
+    { if (error) *error = "cull shader not found"; return false; }
+    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &cullShader, error))
+    { if (error) *error = "cull compile: " + *error; return false; }
+    if (!linkComputeProgram(g, cullShader, &s.cull, error))
+    { if (error && error->empty()) *error = "cull link failed"; return false; }
+
+    if (!loadFile(resolveShaderPath("instance.vert.glsl"), &source))
+    { if (error) *error = "vert shader not found"; return false; }
+    if (!compileShader(g, GL_VERTEX_SHADER, source.c_str(), &vertShader, error))
+    { if (error) *error = "vert compile: " + *error; return false; }
+    if (!loadFile(resolveShaderPath("instance.frag.glsl"), &source))
+    { if (error) *error = "frag shader not found"; return false; }
+    if (!compileShader(g, GL_FRAGMENT_SHADER, source.c_str(), &fragShader, error))
+    { if (error) *error = "frag compile: " + *error; return false; }
+    if (!linkProgram(g, vertShader, fragShader, &s.draw, error))
+    { if (error) *error = "draw link: " + *error; return false; }
+
+    if (!loadFile(resolveShaderPath("pick.frag.glsl"), &source))
+    { if (error) *error = "pick shader not found"; return false; }
+    if (!compileShader(g, GL_FRAGMENT_SHADER, source.c_str(), &pickShader, error))
+    { if (error) *error = "pick compile: " + *error; return false; }
+    if (!linkProgram(g, vertShader, pickShader, &s.pick, error))
+    { if (error) *error = "pick link: " + *error; return false; }
+
+    s.uViewProjCull = uniformLocation(g, s.cull, "uViewProj");
+    s.uFrustum = uniformLocation(g, s.cull, "uFrustum");
+    s.uDisableFrustum = uniformLocation(g, s.cull, "uDisableFrustum");
+    s.uActiveTiles = uniformLocation(g, s.cull, "uActiveTileCount");
+    s.uTileActivation = uniformLocation(g, s.cull, "uTileActivation[0]");
+    s.uFrustumTile = uniformLocation(g, s.tileCull, "uFrustum");
+    s.uDisableFrustumTile = uniformLocation(g, s.tileCull, "uDisableFrustum");
+    s.uHasTiles = uniformLocation(g, s.cull, "uHasTiles");
+    s.uAllVisible = uniformLocation(g, s.cull, "uAllVisible");
+    s.uGroupsPerTile = uniformLocation(g, s.cull, "uGroupsPerTile");
+    s.uTileCount = uniformLocation(g, s.cull, "uTileCount");
+    s.uTileSize = uniformLocation(g, s.cull, "uTileSize");
+    s.uInstanceCount = uniformLocation(g, s.cull, "uInstanceCount");
+    s.uViewProjDraw = uniformLocation(g, s.draw, "uViewProj");
+    s.uViewProjPick = uniformLocation(g, s.pick, "uViewProj");
+    s.uCameraPos = uniformLocation(g, s.draw, "uCameraPos");
+    s.uSelectedId = uniformLocation(g, s.draw, "uSelectedId");
+    s.uHasColors = uniformLocation(g, s.draw, "uHasColors");
+    s.uHasColorsPick = uniformLocation(g, s.pick, "uHasColors");
+    s.ready = true;
+    return true;
+}
+
 bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
 {
     if (_initialized) return true;
@@ -125,93 +202,37 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         return false;
     }
 
-    std::string source;
-    unsigned int resetShader = 0, tileCullShader = 0, cullShader = 0, vertShader = 0, fragShader = 0, pickShader = 0;
-
-    if (!loadFile(resolveShaderPath("reset.comp.glsl"), &source))
+    // Programs are model-independent: compile once per process, then reuse.
+    // Doing this on every HUD model switch added ~27 ms of shader compilation
+    // to the frame loop and made the window appear frozen.
+    if (!compileSharedPrograms(g, error)) return false;
     {
-        if (error) *error = "reset shader not found (looked next to the executable and in ./shaders)";
-        return false;
+        const SharedPrograms& s = sharedPrograms();
+        _resetProgram = s.reset;
+        _tileCullProgram = s.tileCull;
+        _cullProgram = s.cull;
+        _drawProgram = s.draw;
+        _pickProgram = s.pick;
+        _uViewProjCull = s.uViewProjCull;
+        _uFrustum = s.uFrustum;
+        _uDisableFrustum = s.uDisableFrustum;
+        _uActiveTiles = s.uActiveTiles;
+        _uTileActivation = s.uTileActivation;
+        _uFrustumTile = s.uFrustumTile;
+        _uDisableFrustumTile = s.uDisableFrustumTile;
+        _uHasTiles = s.uHasTiles;
+        _uAllVisible = s.uAllVisible;
+        _uGroupsPerTile = s.uGroupsPerTile;
+        _uTileCount = s.uTileCount;
+        _uTileSize = s.uTileSize;
+        _uInstanceCount = s.uInstanceCount;
+        _uViewProjDraw = s.uViewProjDraw;
+        _uViewProjPick = s.uViewProjPick;
+        _uCameraPos = s.uCameraPos;
+        _uSelectedId = s.uSelectedId;
+        _uHasColors = s.uHasColors;
+        _uHasColorsPick = s.uHasColorsPick;
     }
-    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &resetShader, error))
-    {
-        if (error) *error = "reset compile: " + *error;
-        return false;
-    }
-    if (!linkComputeProgram(g, resetShader, &_resetProgram, error))
-    {
-        if (error && error->empty()) *error = "reset program link failed (no log)";
-        return false;
-    }
-
-    if (!loadFile(resolveShaderPath("tile_cull.comp.glsl"), &source))
-    {
-        if (error) *error = "tile cull shader not found (looked next to the executable and in ./shaders)";
-        return false;
-    }
-    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &tileCullShader, error))
-    {
-        if (error) *error = "tile cull compile: " + *error;
-        return false;
-    }
-    if (!linkComputeProgram(g, tileCullShader, &_tileCullProgram, error))
-    {
-        if (error && error->empty()) *error = "tile cull program link failed (no log)";
-        return false;
-    }
-
-    if (!loadFile(resolveShaderPath("cull.comp.glsl"), &source))
-    {
-        if (error) *error = "cull shader not found (looked next to the executable and in ./shaders)";
-        return false;
-    }
-    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &cullShader, error))
-    {
-        if (error) *error = "cull compile: " + *error;
-        return false;
-    }
-    if (!linkComputeProgram(g, cullShader, &_cullProgram, error))
-    {
-        if (error && error->empty()) *error = "cull program link failed (no log)";
-        return false;
-    }
-
-    if (!loadFile(resolveShaderPath("instance.vert.glsl"), &source)) { if (error) *error = "vert shader not found"; return false; }
-    if (!compileShader(g, GL_VERTEX_SHADER, source.c_str(), &vertShader, error))
-    { if (error) *error = "vert compile: " + *error; return false; }
-    if (!loadFile(resolveShaderPath("instance.frag.glsl"), &source)) { if (error) *error = "frag shader not found"; return false; }
-    if (!compileShader(g, GL_FRAGMENT_SHADER, source.c_str(), &fragShader, error))
-    { if (error) *error = "frag compile: " + *error; return false; }
-    if (!linkProgram(g, vertShader, fragShader, &_drawProgram, error))
-    { if (error) *error = "draw link: " + *error; return false; }
-
-    if (!loadFile(resolveShaderPath("pick.frag.glsl"), &source)) { if (error) *error = "pick shader not found"; return false; }
-    if (!compileShader(g, GL_FRAGMENT_SHADER, source.c_str(), &pickShader, error))
-    { if (error) *error = "pick compile: " + *error; return false; }
-    if (!linkProgram(g, vertShader, pickShader, &_pickProgram, error))
-    { if (error) *error = "pick link: " + *error; return false; }
-
-    _uViewProjCull = uniformLocation(g, _cullProgram, "uViewProj");
-    _uFrustum = uniformLocation(g, _cullProgram, "uFrustum");
-    _uDisableFrustum = uniformLocation(g, _cullProgram, "uDisableFrustum");
-    _uActiveTiles = uniformLocation(g, _cullProgram, "uActiveTileCount");
-    _uTileActivation = uniformLocation(g, _cullProgram, "uTileActivation[0]");
-    _uFrustumTile = uniformLocation(g, _tileCullProgram, "uFrustum");
-    _uDisableFrustumTile = uniformLocation(g, _tileCullProgram, "uDisableFrustum");
-    _uHasTiles = uniformLocation(g, _cullProgram, "uHasTiles");
-    _uAllVisible = uniformLocation(g, _cullProgram, "uAllVisible");
-    _uGroupsPerTile = uniformLocation(g, _cullProgram, "uGroupsPerTile");
-    _uTileCount = uniformLocation(g, _cullProgram, "uTileCount");
-    _uTileSize = uniformLocation(g, _cullProgram, "uTileSize");
-    _uInstanceCount = uniformLocation(g, _cullProgram, "uInstanceCount");
-    _uViewProjDraw = uniformLocation(g, _drawProgram, "uViewProj");
-    _uViewProjPick = uniformLocation(g, _pickProgram, "uViewProj");
-    _uCameraPos = uniformLocation(g, _drawProgram, "uCameraPos");
-    _uSelectedId = uniformLocation(g, _drawProgram, "uSelectedId");
-    // Both draw programs link the same instance.vert, which declares the
-    // color block and reads it only when uHasColors is set.
-    _uHasColors = uniformLocation(g, _drawProgram, "uHasColors");
-    _uHasColorsPick = uniformLocation(g, _pickProgram, "uHasColors");
 
     _ringCounts.assign(std::max<size_t>(1, _buffers.geometryCount), 0);
 
@@ -270,10 +291,8 @@ void Pipeline::release(osg::GLExtensions* g)
         q = 0;
     }
     _timerActive = false;
-    g->glDeleteProgram(_resetProgram);
-    g->glDeleteProgram(_cullProgram);
-    g->glDeleteProgram(_drawProgram);
-    g->glDeleteProgram(_pickProgram);
+    // Programs are shared across Pipeline instances (see sharedPrograms())
+    // and stay alive for the process lifetime - do not delete them here.
     _buffers.destroy(g);
     _initialized = false;
 }

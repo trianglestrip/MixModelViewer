@@ -56,6 +56,7 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <string>
 #include <string_view>
@@ -790,12 +791,30 @@ int main(int argc, char** argv)
         lastFrameVisible = 0;
         lastOcclTiles = 0;
     });
+    // HUD clicks must not rebuild the GPU pipeline inline: doing GL work in
+    // the middle of ImGui's frame construction stalls the window (the old
+    // "select an FVM and it freezes" bug). Instead the click only publishes
+    // a path; the frame loop consumes it at a safe point below, before any
+    // drawing, so the load never interleaves with ImGui/OSG state.
+    std::mutex loadRequestMutex;
+    std::string loadRequestPath;
+    auto requestModelLoad = [&](const std::string& path) {
+        std::lock_guard<std::mutex> lock(loadRequestMutex);
+        loadRequestPath = path;
+    };
+    auto takeLoadRequest = [&]() -> std::string {
+        std::lock_guard<std::mutex> lock(loadRequestMutex);
+        std::string path = std::move(loadRequestPath);
+        loadRequestPath.clear();
+        return path;
+    };
+
     fvm::Connection connConversionFinished = conversionFinished.connect([&]() {
         // The poll block only reports completion; the output path travels
         // through the captured convertJob, which is why the signal carries
         // no arguments.
         refreshFileLists();
-        loadModel(convertJob.outputPath);
+        requestModelLoad(convertJob.outputPath);
     });
     fvm::Connection connInstancePicked = instancePicked.connect([&](uint32_t id) {
         printProperties(*properties, id);
@@ -813,6 +832,14 @@ int main(int argc, char** argv)
             processEvents();
         }
         gc->makeCurrent();
+
+        // Consume any model load requested by the HUD at a safe point: GL
+        // context is current, but no ImGui drawing has started yet, so the
+        // pipeline rebuild cannot corrupt ImGui/OSG render state.
+        {
+            const std::string requested = takeLoadRequest();
+            if (!requested.empty()) loadModel(requested);
+        }
 
         {
             FVM_SCOPED_TIMER("camera");
@@ -929,6 +956,8 @@ int main(int argc, char** argv)
             ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
             ImGui::SetNextWindowSize(ImVec2(300, 380), ImGuiCond_FirstUseEver);
             ImGui::Begin("Load model", nullptr, ImGuiWindowFlags_None);
+            if (!loadRequestPath.empty())
+                ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "正在加载 FVM...");
             if (convertJob.active)
             {
                 ImGui::Text("转换中（fbx2fvm）...");
@@ -949,7 +978,7 @@ int main(int argc, char** argv)
                 for (const ModelEntry& e : fvmFiles)
                 {
                     if (ImGui::Selectable(e.label.c_str(), false) && !convertJob.active)
-                        loadModel(e.path);
+                        requestModelLoad(e.path);
                 }
             }
             if (ImGui::CollapsingHeader("FBX (转换后加载)"))
