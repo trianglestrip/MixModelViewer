@@ -121,6 +121,11 @@ Pipeline::SharedPrograms& Pipeline::sharedPrograms()
     return s;
 }
 
+bool Pipeline::warmupShaders(osg::GLExtensions* g, std::string* error)
+{
+    return compileSharedPrograms(g, error);
+}
+
 bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
 {
     SharedPrograms& s = sharedPrograms();

@@ -53,6 +53,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -422,6 +423,21 @@ int main(int argc, char** argv)
     std::printf("[fvm_viewer] GL: %s\n",
                 reinterpret_cast<const char*>(::glGetString(GL_VERSION)));
 
+    // Compile the shared shader programs now, while the window is starting
+    // up, instead of on the first HUD click (~27 ms stall). Idempotent; if
+    // the app was launched with a model the later Pipeline::initialize reuses
+    // these programs.
+    {
+        std::string warmErr;
+        if (!gpu::Pipeline::warmupShaders(g, &warmErr))
+        {
+            std::fprintf(stderr, "[fvm_viewer] shader warmup failed: %s\n",
+                         warmErr.empty() ? "(no message)" : warmErr.c_str());
+            pauseIfInteractive();
+            return 5;
+        }
+    }
+
     // --- ImGui: Win32 backend hooked into the OSG-created window -------------
     HWND hwnd = nullptr;
     if (osgViewer::GraphicsWindowWin32* win32 =
@@ -719,6 +735,7 @@ int main(int argc, char** argv)
     // Reload the pipeline against a different file. Everything that holds a
     // model reference is rebuilt in dependency order.
     auto loadModel = [&](const std::string& path) -> bool {
+        const auto loadStart = std::chrono::high_resolution_clock::now();
         fvm::Model fresh;
         std::string err;
         if (!fresh.open(path, &err))
@@ -760,9 +777,11 @@ int main(int argc, char** argv)
         camera.distance = std::max(r * 2.5f, 1.0f);
         selectedId = 0xffffffffu;
         modelPath = path;
-        std::printf("[hud] loaded %s (instances=%zu tiles=%zu)\n",
+        const double loadTotalMs = std::chrono::duration<double, std::milli>(
+            std::chrono::high_resolution_clock::now() - loadStart).count();
+        std::printf("[hud] loaded %s (instances=%zu tiles=%zu) in %.1f ms\n",
                     std::filesystem::path(path).filename().string().c_str(),
-                    model.instanceCount(), model.tileCount());
+                    model.instanceCount(), model.tileCount(), loadTotalMs);
         modelLoaded.emit(path);
         return true;
     };
@@ -798,9 +817,19 @@ int main(int argc, char** argv)
     // drawing, so the load never interleaves with ImGui/OSG state.
     std::mutex loadRequestMutex;
     std::string loadRequestPath;
+    // The request slot is drained at the top of the frame, so testing
+    // loadRequestPath.empty() in the HUD (drawn later that same frame) always
+    // saw an empty string and the "loading" hint never appeared. Keep a
+    // separate latch that is set when the request is queued and cleared only
+    // after loadModel has finished, so the user gets visible feedback.
+    std::atomic<bool> loadInProgress{false};
+    bool loadArmed = false;          // request has spent one frame showing the hint
+    bool clearLoadLatchNextFrame = false;
     auto requestModelLoad = [&](const std::string& path) {
         std::lock_guard<std::mutex> lock(loadRequestMutex);
         loadRequestPath = path;
+        loadInProgress.store(true);
+        loadArmed = false;
     };
     auto takeLoadRequest = [&]() -> std::string {
         std::lock_guard<std::mutex> lock(loadRequestMutex);
@@ -836,9 +865,34 @@ int main(int argc, char** argv)
         // Consume any model load requested by the HUD at a safe point: GL
         // context is current, but no ImGui drawing has started yet, so the
         // pipeline rebuild cannot corrupt ImGui/OSG render state.
+        // Deferred model load. The HUD click only queues a path; the actual
+        // GL work runs here at a safe point. We spend ONE frame with the
+        // "loading" hint visible before touching the pipeline: that frame's
+        // HUD draws the hint, then the next frame does the synchronous upload
+        // with the hint still on screen. Without this split the hint and the
+        // stall land in the same frame and the user sees only a freeze.
         {
-            const std::string requested = takeLoadRequest();
-            if (!requested.empty()) loadModel(requested);
+            std::string requested;
+            {
+                std::lock_guard<std::mutex> lock(loadRequestMutex);
+                requested = loadRequestPath;
+            }
+            if (!requested.empty())
+            {
+                if (!loadArmed)
+                    loadArmed = true;        // frame 1: hint drawn, no GL work
+                else
+                {
+                    takeLoadRequest();       // frame 2: drain and load
+                    loadModel(requested);
+                    clearLoadLatchNextFrame = true;
+                }
+            }
+            else if (clearLoadLatchNextFrame)
+            {
+                loadInProgress.store(false);
+                clearLoadLatchNextFrame = false;
+            }
         }
 
         {
@@ -956,7 +1010,7 @@ int main(int argc, char** argv)
             ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
             ImGui::SetNextWindowSize(ImVec2(300, 380), ImGuiCond_FirstUseEver);
             ImGui::Begin("Load model", nullptr, ImGuiWindowFlags_None);
-            if (!loadRequestPath.empty())
+            if (loadInProgress.load())
                 ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "正在加载 FVM...");
             if (convertJob.active)
             {

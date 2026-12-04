@@ -86,6 +86,11 @@ public:
     bool initialize(osg::GLExtensions* g, std::string* error);
     void release(osg::GLExtensions* g);
 
+    // Compile the model-independent shader programs once, before any model
+    // is loaded. Calling this from empty-start avoids a ~27 ms compile stall
+    // on the first HUD click. Safe to call multiple times (idempotent).
+    static bool warmupShaders(osg::GLExtensions* g, std::string* error);
+
     // Main visible pass. Assumes the default framebuffer is bound and cleared.
     void render(osg::GLExtensions* g, const float viewProj[16],
                 const float frustum[24], const float cameraPos[3],
