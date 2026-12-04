@@ -38,6 +38,9 @@ struct FrameStats
     // Most recent completed sample: the controller needs the current cost,
     // not a lifetime average that lags behind a budget change.
     double lastGpuDrawMs = 0.0;
+    // Hi-Z frames: pyramid used vs skipped because the camera moved.
+    uint32_t hizUsedFrames = 0;
+    uint32_t hizSkippedFrames = 0;
     bool readbackValid = false;
 
     double avgGpuCullMs() const
@@ -196,7 +199,12 @@ public:
     void setHiZEnabled(bool enabled) { _hizEnabled = enabled; }
     bool hizEnabled() const { return _hizEnabled; }
     bool hizReady() const { return _hizReady; }
-    bool updateHiZ(osg::GLExtensions* g, int width, int height);
+    // eye is the camera position of the frame that was just drawn: the
+    // pyramid is only valid for that viewpoint. When the camera moved since,
+    // the tile test must not run - a stale pyramid culls tiles that are now
+    // visible, and because the culled tile stays covered by other geometry
+    // the depth buffer never changes, so the hole would persist forever.
+    bool updateHiZ(osg::GLExtensions* g, int width, int height, const float eye[3]);
 
 private:
     // Shader programs are model-independent: compiling them is ~27 ms and
@@ -246,6 +254,9 @@ private:
     // Hi-Z resources: one depth copy (GL_DEPTH_COMPONENT24, blitted from the
     // default framebuffer) and one R32F texture per pyramid level (depth
     // formats cannot be image units).
+    // Camera position the current Hi-Z pyramid was built from.
+    float _hizBuildEye[3] = {0.0f, 0.0f, 0.0f};
+    bool _hizBuildEyeValid = false;
     float _lodPx = 0.0f;
     float _pixelScale = 0.0f;
     float _lastCameraPos[3] = {0.0f, 0.0f, 0.0f};

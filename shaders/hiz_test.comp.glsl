@@ -57,16 +57,19 @@ uniform sampler2D uHiz[8];
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
-float hizMax(int level, vec2 uv)
+// Fetch one texel of a pyramid level. The levels live in separate textures
+// (depth formats cannot be image units), and GLSL requires constant sampler
+// indices, hence the unrolled chain.
+float hizFetch(int level, ivec2 tc)
 {
-    if (level == 0) return textureLod(uHiz[0], uv, 0.0).r;
-    if (level == 1) return textureLod(uHiz[1], uv, 0.0).r;
-    if (level == 2) return textureLod(uHiz[2], uv, 0.0).r;
-    if (level == 3) return textureLod(uHiz[3], uv, 0.0).r;
-    if (level == 4) return textureLod(uHiz[4], uv, 0.0).r;
-    if (level == 5) return textureLod(uHiz[5], uv, 0.0).r;
-    if (level == 6) return textureLod(uHiz[6], uv, 0.0).r;
-    return textureLod(uHiz[7], uv, 0.0).r;
+    if (level == 0) return texelFetch(uHiz[0], tc, 0).r;
+    if (level == 1) return texelFetch(uHiz[1], tc, 0).r;
+    if (level == 2) return texelFetch(uHiz[2], tc, 0).r;
+    if (level == 3) return texelFetch(uHiz[3], tc, 0).r;
+    if (level == 4) return texelFetch(uHiz[4], tc, 0).r;
+    if (level == 5) return texelFetch(uHiz[5], tc, 0).r;
+    if (level == 6) return texelFetch(uHiz[6], tc, 0).r;
+    return texelFetch(uHiz[7], tc, 0).r;
 }
 
 // True when the box may contribute a fragment: inside the frustum (unless
@@ -124,15 +127,23 @@ bool boxVisible(vec3 bmin, vec3 bmax)
 
     const float scale = exp2(-float(level));
     const vec2 size = max(uFullSize * scale, vec2(1.0));
-    const vec2 t0 = clamp(floor(mn * scale), vec2(0.0), size - 1.0);
-    const vec2 t1 = clamp(ceil(mx * scale), vec2(0.0), size - 1.0);
+    const ivec2 t0 = ivec2(clamp(floor(mn * scale), vec2(0.0), size - 1.0));
+    const ivec2 t1 = ivec2(clamp(ceil(mx * scale), vec2(0.0), size - 1.0));
 
+    // The whole texel range the rectangle touches must be sampled. Sampling
+    // only the four corners missed the middle column when the rectangle
+    // spanned three texels, which under-estimated the far depth and culled
+    // geometry that was visible - a hole that never recovers, because the
+    // missing tile does not change the depth buffer when it sits behind
+    // other geometry.
+    if (t1.x - t0.x > 2 || t1.y - t0.y > 2)
+        return true; // unexpectedly wide: keep the tile
     float farthest = 0.0;
-    for (int j = 0; j < 2; ++j)
-        for (int i = 0; i < 2; ++i)
+    for (int j = 0; j < 3; ++j)
+        for (int i = 0; i < 3; ++i)
         {
-            const vec2 texel = mix(t0, t1, vec2(i, j)) + 0.5;
-            farthest = max(farthest, hizMax(level, texel / size));
+            const ivec2 tc = clamp(t0 + ivec2(i, j), ivec2(0), ivec2(size) - ivec2(1));
+            farthest = max(farthest, hizFetch(level, tc));
         }
 
     return zMin <= farthest + 1e-6;

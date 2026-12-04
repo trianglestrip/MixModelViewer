@@ -390,6 +390,28 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
     {
         allVisible = true;
     }
+    // The Hi-Z pyramid belongs to exactly one viewpoint. If the camera moved
+    // since it was built, the tile test would cull geometry that is visible
+    // now - and the hole would persist, because a tile sitting behind other
+    // geometry does not change the depth buffer when it disappears. So the
+    // pyramid is used only while the camera holds still; during navigation
+    // the frustum-only tile pass runs instead.
+    bool hizUsable = _hizEnabled && _hizReady && _buffers.tileCount > 0;
+    if (hizUsable)
+    {
+        const float ex = _lastCameraPos[0] - _hizBuildEye[0];
+        const float ey = _lastCameraPos[1] - _hizBuildEye[1];
+        const float ez = _lastCameraPos[2] - _hizBuildEye[2];
+        const bool eyeSame = _hizBuildEyeValid && (ex * ex + ey * ey + ez * ez) <= 1e-8f;
+        if (eyeSame)
+            ++_stats.hizUsedFrames;
+        else
+        {
+            hizUsable = false;
+            ++_stats.hizSkippedFrames;
+        }
+    }
+
     if (!_externalTileMask.empty() && _buffers.tileCount > 0)
     {
         // CPU-computed mask (frustum + software occlusion, see
@@ -403,7 +425,7 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
         g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         allVisible = false;
     }
-    else if (_hizEnabled && _hizReady && _buffers.tileCount > 0)
+    else if (_hizEnabled && _hizReady && _buffers.tileCount > 0 && hizUsable)
     {
         // Phase 1.5: conservative tile test against the previous frame's
         // max-depth pyramid. Replaces the frustum-only tile pass; the
@@ -904,6 +926,7 @@ void Pipeline::destroyHiZ(osg::GLExtensions* g)
     _hizLevels = 0;
     _hizW = _hizH = 0;
     _hizReady = false;
+    _hizBuildEyeValid = false;
 }
 
 bool Pipeline::createHiZ(osg::GLExtensions* g, int width, int height)
@@ -963,7 +986,7 @@ bool Pipeline::createHiZ(osg::GLExtensions* g, int width, int height)
     return true;
 }
 
-bool Pipeline::updateHiZ(osg::GLExtensions* g, int width, int height)
+bool Pipeline::updateHiZ(osg::GLExtensions* g, int width, int height, const float eye[3])
 {
     if (!_hizEnabled || !_initialized || width <= 0 || height <= 0)
     {
@@ -1046,6 +1069,10 @@ bool Pipeline::updateHiZ(osg::GLExtensions* g, int width, int height)
         sh = dh;
     }
     ::glBindTexture(GL_TEXTURE_2D, 0);
+    _hizBuildEye[0] = eye[0];
+    _hizBuildEye[1] = eye[1];
+    _hizBuildEye[2] = eye[2];
+    _hizBuildEyeValid = true;
     _hizReady = true;
 
     // Debug: FVM_HIZ_DEBUG=1 prints the tile-visibility outcome once a

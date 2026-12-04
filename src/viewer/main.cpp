@@ -1231,12 +1231,26 @@ int main(int argc, char** argv)
         {
             const double nowS = std::chrono::duration<double>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
+            // Start the timeline only once the model is loaded: the load
+            // re-frames the camera, so capturing the base before that would
+            // make the script depend on when the load happened.
             if (motionStart < 0.0)
             {
-                motionStart = nowS;
-                motionBaseYaw = camera.yaw;
-                motionBasePitch = camera.pitch;
-                motionBaseDist = camera.distance;
+                if (!pipeline || model.instanceCount() == 0)
+                {
+                    motionPhase = "loading";
+                    motionT = 0.0;
+                }
+                else
+                {
+                    motionStart = nowS;
+                    motionBaseYaw = camera.yaw;
+                    motionBasePitch = camera.pitch;
+                    motionBaseDist = camera.distance;
+                    std::printf("[motion] base yaw=%.6f pitch=%.6f dist=%.4f focus=(%.3f, %.3f, %.3f)\n",
+                                camera.yaw, camera.pitch, camera.distance,
+                                camera.focus.x, camera.focus.y, camera.focus.z);
+                }
             }
             motionT = nowS - motionStart;
             bool moving = false;
@@ -1248,7 +1262,17 @@ int main(int argc, char** argv)
                 moving = true;
             }
             else if (motionT >= 6.0 && motionT < 8.0)
+            {
+                // Snap to the exact phase-end values. Interpolating up to the
+                // last frame that happened to fall inside a phase leaves a
+                // frame-rate dependent residue, which made two runs of the
+                // same script end at different cameras - and any A/B
+                // comparison between them meaningless.
+                camera.yaw = motionBaseYaw + 3.14159265f;
+                camera.pitch = motionBasePitch;
+                camera.distance = motionBaseDist;
                 motionPhase = "idle1";
+            }
             else if (motionT >= 8.0 && motionT < 10.0)
             {
                 camera.pitch = motionBasePitch -
@@ -1257,7 +1281,12 @@ int main(int argc, char** argv)
                 moving = true;
             }
             else if (motionT >= 10.0 && motionT < 12.0)
+            {
+                camera.yaw = motionBaseYaw + 3.14159265f;
+                camera.pitch = motionBasePitch - 0.7f;
+                camera.distance = motionBaseDist;
                 motionPhase = "idle2";
+            }
             else if (motionT >= 12.0 && motionT < 16.0)
             {
                 camera.distance = motionBaseDist *
@@ -1271,8 +1300,11 @@ int main(int argc, char** argv)
                 {
                     // Instant 180-degree jump: exercises the re-sort path
                     // without the gradual orbit continuously re-prioritising.
-                    camera.yaw += 3.14159265f; // jump relative to the orbit end
-                    camera.distance = motionBaseDist; // undo the zoom so the new view has content
+                    // Snapped to exact values so the final camera does not
+                    // depend on which frame landed in which phase.
+                    camera.yaw = motionBaseYaw + 2.0f * 3.14159265f;
+                    camera.pitch = motionBasePitch - 0.7f;
+                    camera.distance = motionBaseDist;
                     motionTeleported = true;
                     lastInputTime = std::chrono::steady_clock::now();
                 }
@@ -1416,7 +1448,7 @@ int main(int argc, char** argv)
                 // before the buffer swap, after every scene draw.
                 FVM_SCOPED_TIMER("hiz");
                 pipeline->setHiZEnabled(true);
-                pipeline->updateHiZ(g, width, height);
+                pipeline->updateHiZ(g, width, height, eyeArr);
             }
             {
                 FVM_SCOPED_TIMER("cull_poll");
@@ -1730,8 +1762,11 @@ int main(int argc, char** argv)
         }
         float lo = 1e30f, hi = -1e30f;
         for (float d : depth) { lo = std::min(lo, d); hi = std::max(hi, d); }
-        std::printf("[verify] depth-hash=0x%016llx samples=%zu min=%.6f max=%.6f\n",
-                    static_cast<unsigned long long>(hash), depth.size(), lo, hi);
+        const viewer::vec3 finalEye = camera.eye();
+        std::printf("[verify] depth-hash=0x%016llx samples=%zu min=%.6f max=%.6f "
+                    "eye=(%.6f, %.6f, %.6f)\n",
+                    static_cast<unsigned long long>(hash), depth.size(), lo, hi,
+                    finalEye.x, finalEye.y, finalEye.z);
     }
 
     if (frameTimes.size() > 2)
@@ -1786,6 +1821,12 @@ int main(int argc, char** argv)
                     drawnVS += static_cast<uint64_t>(counts[gi]) *
                                modelStats.trianglesPerGeometry[gi] * 3;
                 }
+            }
+            if (gpuHiz)
+            {
+                std::printf("[hiz] frames used=%u skipped(camera moved)=%u\n",
+                            pipeline->stats().hizUsedFrames,
+                            pipeline->stats().hizSkippedFrames);
             }
             if (lodPx > 0.0f)
             {
