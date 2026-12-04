@@ -303,6 +303,7 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         g->glGetQueryObjectui64v && g->glGetQueryObjectuiv && g->glQueryCounter)
     {
         g->glGenQueries(kTimerSlots, _timerQuery);
+        g->glGenQueries(kTimerSlots, _drawQuery);
         g->glGenQueries(kTimerSlots, _tsA);
         g->glGenQueries(kTimerSlots, _tsB);
         _timerActive = true;
@@ -322,6 +323,11 @@ void Pipeline::release(osg::GLExtensions* g)
         fence = nullptr;
     }
     for (unsigned int& q : _timerQuery)
+    {
+        if (q) g->glDeleteQueries(1, &q);
+        q = 0;
+    }
+    for (unsigned int& q : _drawQuery)
     {
         if (q) g->glDeleteQueries(1, &q);
         q = 0;
@@ -589,9 +595,15 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         ::glEnable(GL_BLEND);
         ::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
+    if (_timerActive) g->glBeginQuery(GL_TIME_ELAPSED, _drawQuery[_drawSlot]);
     g->glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr,
                                    static_cast<GLsizei>(_buffers.geometryCount),
                                    static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+    if (_timerActive)
+    {
+        g->glEndQuery(GL_TIME_ELAPSED);
+        _drawSlot = (_drawSlot + 1) % kTimerSlots;
+    }
     if (_buffers.hasColors) ::glDisable(GL_BLEND);
     g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
     g->glBindVertexArray(0);
@@ -726,6 +738,25 @@ bool Pipeline::pollGpuCullMs(osg::GLExtensions* g)
         g->glGetQueryObjectui64v(_timerQuery[i], GL_QUERY_RESULT, &ns);
         _stats.gpuCullMsSum += static_cast<double>(ns) / 1.0e6;
         ++_stats.gpuCullSamples;
+        return true;
+    }
+    return false;
+}
+
+bool Pipeline::pollGpuDrawMs(osg::GLExtensions* g)
+{
+    if (!_timerActive) return false;
+    for (int i = 0; i < kTimerSlots; ++i)
+    {
+        GLuint available = GL_FALSE;
+        g->glGetQueryObjectuiv(_drawQuery[i], GL_QUERY_RESULT_AVAILABLE, &available);
+        if (!available) continue;
+
+        GLuint64 ns = 0;
+        g->glGetQueryObjectui64v(_drawQuery[i], GL_QUERY_RESULT, &ns);
+        _stats.lastGpuDrawMs = static_cast<double>(ns) / 1.0e6;
+        _stats.gpuDrawMsSum += _stats.lastGpuDrawMs;
+        ++_stats.gpuDrawSamples;
         return true;
     }
     return false;

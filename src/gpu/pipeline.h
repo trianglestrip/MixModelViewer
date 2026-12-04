@@ -30,11 +30,23 @@ struct FrameStats
     // attribute the cull cost between the tile pass and the instance pass.
     double gpuInstanceCullMsSum = 0.0;
     uint32_t gpuInstanceCullSamples = 0;
+    // GPU-side duration of the draw pass (multi-draw indirect). This is the
+    // number the adaptive budget controller targets: frame time with present
+    // blocking is useless on Windows, the draw query is not.
+    double gpuDrawMsSum = 0.0;
+    uint32_t gpuDrawSamples = 0;
+    // Most recent completed sample: the controller needs the current cost,
+    // not a lifetime average that lags behind a budget change.
+    double lastGpuDrawMs = 0.0;
     bool readbackValid = false;
 
     double avgGpuCullMs() const
     {
         return gpuCullSamples ? gpuCullMsSum / gpuCullSamples : 0.0;
+    }
+    double avgGpuDrawMs() const
+    {
+        return gpuDrawSamples ? gpuDrawMsSum / gpuDrawSamples : 0.0;
     }
     double avgGpuInstanceCullMs() const
     {
@@ -147,6 +159,7 @@ public:
     // produced, so the call never blocks; call it once per frame and read
     // avgGpuCullMs() at benchmark end.
     bool pollGpuCullMs(osg::GLExtensions* g);
+    bool pollGpuDrawMs(osg::GLExtensions* g);
 
     // Same for the inner phase-2 (instance pass) measurement.
     bool pollInstanceCullMs(osg::GLExtensions* g);
@@ -287,6 +300,8 @@ private:
     // collection never stalls the frame loop.
     static constexpr int kTimerSlots = 8;
     unsigned int _timerQuery[kTimerSlots] = {};
+    unsigned int _drawQuery[kTimerSlots] = {};
+    int _drawSlot = 0;
     // Timestamp pair around the phase-2 dispatch. GL_TIME_ELAPSED queries
     // cannot nest, so the inner measurement uses GL_TIMESTAMP markers, which
     // can interleave freely with the outer elapsed query.

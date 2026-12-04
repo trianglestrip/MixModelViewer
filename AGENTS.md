@@ -141,6 +141,11 @@ use the Visual Studio generator.
   仅 FVM_ALLOW_CPU_OCCL=1 可复现。
 - **验证协议**：A/B 正确性用 `--frame-hash` 打印的深度哈希对比，
   不依赖截图（同配置截图有 0.5%~5% 捕获噪声，哈希连跑一致）。
+- 自适应预算（第 17 轮）：draw pass GL_TIME_ELAPSED，默认按最近采样
+  10.5–13.0 ms 死区 AIMD（上限 8192）；`--no-present` 只测吞吐，不能
+  用于调度分析。
+- LOD 探测（第 18 轮）：`--lod-probe` 输出实例屏幕尺寸分布；10M 默认
+  视角 100% <2 px、64.9% <1 px，P0 收益成立（BENCHMARK §25）。
 - 模拟操作遥测（第 16 轮）：`--motion-test` 固定时间轴（settle/orbit/
   pitch/zoom/teleport），每 15 帧输出 `[sched]`（active/visible/eff/burst）；
   `tools/analyze_sched_log.py` 做阶段统计与不变量断言。瞬移触发 60 帧

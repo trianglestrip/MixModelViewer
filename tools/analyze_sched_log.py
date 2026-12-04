@@ -23,7 +23,7 @@ from collections import OrderedDict
 
 PATTERN = re.compile(
     r"\[sched\] t=([\d.]+) phase=(\w+) active=(\d+) visible=(\d+) total=(\d+) "
-    r"budget=(\d+) eff=(\d+) burst=(\d+) interacting=(\d)")
+    r"budget=(\d+) eff=(\d+) burst=(\d+)(?: draw=([\d.]+))? interacting=(\d)")
 
 
 def read_lines(path):
@@ -48,7 +48,8 @@ def main(path):
                 "active": int(m.group(3)), "visible": int(m.group(4)),
                 "total": int(m.group(5)), "budget": int(m.group(6)),
                 "eff": int(m.group(7)), "burst": int(m.group(8)),
-                "interacting": int(m.group(9)),
+                "draw": float(m.group(9)) if m.group(9) else 0.0,
+                "interacting": int(m.group(10)),
             })
     if not samples:
         raise SystemExit("no [sched] samples")

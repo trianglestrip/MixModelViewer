@@ -302,7 +302,7 @@ static void printUsage()
         "Usage: fvm_viewer <model.fvm | model.fbx> [--benchmark <seconds>] "
         "[--all-tiles] [--no-frustum] [--pick-test] [--validate] "
         "[--orbit-distance-scale <f>] [--gpu-hiz|--no-hiz] [--no-hud] [--frame-hash] "
-        "[--motion-test] "
+        "[--motion-test] [--no-present] [--lod-probe] "
         "[--occlusion-res <WxH>] [--occlusion-budget-ms <f>] [--profile-log <path.csv>] "
         "[--no-backface] [--target-fps <fps>] [--hud-font-size <px>] "
         "[--switch-to <model> --after <seconds>]\n"
@@ -344,6 +344,8 @@ int main(int argc, char** argv)
     bool frameHash = false;
     bool motionTest = false;
     bool jumpBurstEnabled = true;
+    bool presentFrames = true;
+    bool lodProbe = false;
     int occlusionW = 160, occlusionH = 90;
     double occlusionBudgetMsArg = 3.0;
     float orbitDistanceScale = 1.0f;
@@ -380,6 +382,8 @@ int main(int argc, char** argv)
         else if (arg == "--frame-hash") frameHash = true;
         else if (arg == "--motion-test") motionTest = true;
         else if (arg == "--no-jump-burst") jumpBurstEnabled = false;
+        else if (arg == "--no-present") presentFrames = false;
+        else if (arg == "--lod-probe") lodProbe = true;
         else if (arg == "--no-backface") cliNoBackface = true;
         else if (arg == "--pbr-rough" && i + 1 < argc)
             pbrRoughness = std::clamp(std::atof(argv[++i]), 0.0, 1.0);
@@ -767,6 +771,10 @@ int main(int argc, char** argv)
     size_t schedBudget = 4096;
     constexpr size_t kMinSchedBudget = 256;
     constexpr size_t kMaxSchedBudget = 500000;
+    // The GPU-driven controller may raise the budget far above the old
+    // 4096 default, but not unboundedly: one frame should never enqueue a
+    // multi-second upload.
+    constexpr size_t kStreamingBudgetCap = 8192;
 
     // Navisworks-aligned interaction: every non-MOVE input marks
     // lastInputTime, and while the mark is fresh the streaming budget (how
@@ -1352,11 +1360,12 @@ int main(int argc, char** argv)
                 const size_t effBudget = interacting
                     ? std::min<size_t>(schedBudget, kInteractiveBudget) : schedBudget;
                 std::printf("[sched] t=%.2f phase=%s active=%zu visible=%llu total=%zu "
-                            "budget=%zu eff=%zu burst=%d interacting=%d\n",
+                            "budget=%zu eff=%zu burst=%d draw=%.2f interacting=%d\n",
                             motionT, motionPhase,
                             scheduler->activeInstanceCount(),
                             static_cast<unsigned long long>(lastVisibleTelemetry),
                             model.instanceCount(), schedBudget, effBudget, jumpBurstFrames,
+                            pipeline->stats().avgGpuDrawMs(),
                             interacting ? 1 : 0);
             }
 
@@ -1407,6 +1416,7 @@ int main(int argc, char** argv)
                 FVM_SCOPED_TIMER("cull_poll");
                 pipeline->pollGpuCullMs(g);
                 pipeline->pollInstanceCullMs(g);
+                pipeline->pollGpuDrawMs(g);
             }
         }
 
@@ -1422,7 +1432,42 @@ int main(int argc, char** argv)
             ImGui::NewFrame();
 
             // UE-style statistics, top-right.
-            if (frameTimes.size() > 2)
+            // LOD feasibility probe: what fraction of instances project below a few
+    // pixels at the current camera? A cube of edge 1 has a screen size of
+    // scale * focal / distance, focal = h / (2 tan(fov/2)).
+    static bool lodProbeDone = false;
+    if (lodProbe && !lodProbeDone && pipeline && model.instanceCount() > 0)
+    {
+        lodProbeDone = true;
+        const fvm::Instance* insts = model.instanceData();
+        const size_t n = model.instanceCount();
+        const size_t stride = std::max<size_t>(1, n / 50000);
+        const viewer::vec3 eye = camera.eye();
+        const float focal = static_cast<float>(height) / (2.0f * std::tan(0.45f));
+        size_t lt1 = 0, lt2 = 0, lt4 = 0, lt8 = 0, total = 0;
+        for (size_t i = 0; i < n; i += stride)
+        {
+            const fvm::Instance& in = insts[i];
+            const float dx = in.t[0] - eye.x;
+            const float dy = in.t[1] - eye.y;
+            const float dz = in.t[2] - eye.z;
+            const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const float px = d > 1e-3f ? in.scale * focal / d : 1.0f;
+            ++total;
+            if (px < 1.0f) ++lt1;
+            if (px < 2.0f) ++lt2;
+            if (px < 4.0f) ++lt4;
+            if (px < 8.0f) ++lt8;
+        }
+        std::printf("[lod] samples=%zu <1px=%.1f%% <2px=%.1f%% <4px=%.1f%% <8px=%.1f%%\n",
+                    total,
+                    total ? 100.0 * lt1 / total : 0.0,
+                    total ? 100.0 * lt2 / total : 0.0,
+                    total ? 100.0 * lt4 / total : 0.0,
+                    total ? 100.0 * lt8 / total : 0.0);
+    }
+
+    if (frameTimes.size() > 2)
             {
                 std::vector<double> intervals;
                 intervals.reserve(frameTimes.size() - 1);
@@ -1486,6 +1531,7 @@ int main(int argc, char** argv)
                     ImGui::Text("Draw calls     %u", pipeline->stats().drawCalls);
                     ImGui::Text("Cull (GPU)     %.3f ms", pipeline->stats().avgGpuCullMs());
                     ImGui::Text("Cull p2 (GPU)  %.3f ms", pipeline->stats().avgGpuInstanceCullMs());
+                    ImGui::Text("Draw (GPU)     %.3f ms", pipeline->stats().avgGpuDrawMs());
                 }
                 ImGui::Separator();
                 // Live per-zone CPU costs of the previous frame; zone names
@@ -1558,7 +1604,7 @@ int main(int argc, char** argv)
 
         {
             FVM_SCOPED_TIMER("swap");
-            gc->swapBuffers();
+            if (presentFrames) gc->swapBuffers();
         }
 
         const double frameMs = std::chrono::duration<double, std::milli>(
@@ -1597,6 +1643,21 @@ int main(int argc, char** argv)
                 else if (frameMs < deadlineMs * 0.75)
                     schedBudget = std::min<size_t>(kMaxSchedBudget,
                         static_cast<size_t>(static_cast<double>(schedBudget) * 1.25) + 1);
+            }
+            else if (!scheduler->complete() && pipeline->stats().gpuDrawSamples > 8)
+            {
+                // Default controller: keep the GPU draw pass under ~13 ms and
+                // spend any headroom on streaming. Frame time is useless here
+                // because the Windows present queue pins it to the refresh
+                // rate; the draw query measures the work itself.
+                const double gpuMs = pipeline->stats().lastGpuDrawMs +
+                                     pipeline->stats().avgGpuCullMs();
+                if (gpuMs > 13.0)
+                    schedBudget = std::max<size_t>(1024,
+                        static_cast<size_t>(static_cast<double>(schedBudget) * 0.85));
+                else if (gpuMs > 0.0 && gpuMs < 10.5)
+                    schedBudget = std::min<size_t>(kStreamingBudgetCap,
+                        static_cast<size_t>(static_cast<double>(schedBudget) * 1.15) + 1);
             }
             // Camera jumps make the frame cheap (the new view is mostly
             // unloaded), so a short burst can fill it without hurting frame
