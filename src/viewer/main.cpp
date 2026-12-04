@@ -1436,6 +1436,30 @@ int main(int argc, char** argv)
 
     if (validate)
     {
+        // Drain the streaming activation first: the progressive scheduler may
+        // still be mid-stream when the frame loop ends, and re-calling
+        // update() during the hide test would activate new tiles between the
+        // two counts, corrupting the expected-visible arithmetic. Once
+        // complete, update() is a no-op and both counts see the same static
+        // active set.
+        const float drainEye[3] = {eyePos.x, eyePos.y, eyePos.z};
+        const std::vector<uint8_t>* drainActivation = nullptr;
+        if (scheduler)
+        {
+            for (int guard = 0; guard < 65536 && !scheduler->complete(); ++guard)
+                drainActivation = &scheduler->update(drainEye);
+            if (!drainActivation) drainActivation = &scheduler->update(drainEye);
+        }
+
+        // Re-render once so the cull outputs reflect the drained state (the
+        // last benchmark frame may have run with a partial activation).
+        {
+            const gpu::Pipeline::PbrStyle pbr{pbrRoughness, pbrMetalness};
+            pipeline->render(g, viewProj, frustum, &eyePos.x,
+                             drainActivation ? *drainActivation : std::vector<uint8_t>(),
+                             selectedId, pbr);
+        }
+
         // Consistency gate for the cull outputs. The per-frame reset must
         // clear the previous instance count of every geometry, otherwise the
         // indirect draw reads past the end of the compact list.
@@ -1456,11 +1480,15 @@ int main(int argc, char** argv)
         // still submit the hidden instance.
         if (ok && model.instanceCount() > 0)
         {
-            const float validateEye[3] = {eyePos.x, eyePos.y, eyePos.z};
             const uint32_t victim = static_cast<uint32_t>(model.instanceCount() / 2);
             pipeline->setVisible(victim, false, g);
             const gpu::Pipeline::PbrStyle pbr{pbrRoughness, pbrMetalness};
-            pipeline->render(g, viewProj, frustum, &eyePos.x, scheduler->update(validateEye), selectedId, pbr);
+            // The scheduler is complete after the drain, so update() here
+            // cannot change the active set between the two counts.
+            pipeline->render(g, viewProj, frustum, &eyePos.x,
+                             scheduler ? scheduler->update(drainEye)
+                                       : std::vector<uint8_t>(),
+                             selectedId, pbr);
             uint64_t afterHide = 0;
             uint64_t afterHideSubmitted = 0;
             const bool hideOk = pipeline->validateVisibleCounts(g, &validationError,
