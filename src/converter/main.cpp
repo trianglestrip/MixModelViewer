@@ -373,7 +373,7 @@ int main(int argc, char** argv)
     {
         std::fprintf(stderr, "Usage: fbx2fvm <input.fbx> <output.fvm> "
                              "[--instances <count>] [--threads <n>] [--ufbx-threads <n>] "
-                             "[--tile-size <n>] [--legacy-morton] [--no-colors] [--no-dedup]\n");
+                             "[--tile-size <n|auto>] [--legacy-morton] [--no-colors] [--no-dedup]\n");
         return 1;
     }
     const std::string input = argv[1];
@@ -382,6 +382,7 @@ int main(int argc, char** argv)
     unsigned threadCount = 0;
     int ufbxThreads = -1; // -1 = follow threadCount, 0 = disable the ufbx pool
     size_t tileSize = 1024; // 0 = legacy index-order tiles, no tile table
+    bool autoTileSize = false; // --tile-size auto: derive from instance count
     bool legacyMorton = false; // old normalized-21-bit codes (A/B benchmark)
     bool extractColors = true; // per-instance colors from the first material
     bool dedupGeometries = true; // merge byte-identical quantized meshes
@@ -394,7 +395,13 @@ int main(int argc, char** argv)
         else if (std::string(argv[i]) == "--ufbx-threads" && i + 1 < argc)
             ufbxThreads = std::atoi(argv[i + 1]);
         else if (std::string(argv[i]) == "--tile-size" && i + 1 < argc)
-            tileSize = std::strtoull(argv[i + 1], nullptr, 10);
+        {
+            const std::string value = argv[++i];
+            if (value == "auto")
+                autoTileSize = true;
+            else
+                tileSize = std::strtoull(value.c_str(), nullptr, 10);
+        }
         else if (std::string(argv[i]) == "--legacy-morton")
             legacyMorton = true;
         else if (std::string(argv[i]) == "--no-colors")
@@ -977,6 +984,21 @@ int main(int argc, char** argv)
     // table) so the two culling strategies can be A/B benchmarked from the
     // same binary: the viewer falls back to thread-per-instance culling when
     // the file has no tile section.
+    if (autoTileSize)
+    {
+        // Target ~8192 tiles: fine enough that a tile AABB can separate
+        // depth layers (what software / Hi-Z occlusion needs), coarse enough
+        // to keep the per-frame activation upload flat. Power-of-two sizes
+        // keep every cull workgroup busy.
+        const size_t target = std::max<size_t>(1, model.instances.size() / 8192);
+        size_t candidate = 16;
+        while (candidate < 4096 && candidate * 2 <= target)
+            candidate *= 2;
+        tileSize = candidate;
+        std::printf("[fbx2fvm] auto tile-size: %zu (%zu instances, target ~8192 tiles)\n",
+                    tileSize, model.instances.size());
+    }
+
     if (tileSize > 0)
     {
         FVM_SCOPED_TIMER("tile");
@@ -985,9 +1007,6 @@ int main(int argc, char** argv)
         // The viewer's activation uniform holds up to 1024 tile entries; keep
         // the tile table within that budget.
         const size_t tileCount = n ? (n + kTileSize - 1) / kTileSize : 0;
-        if (tileCount > 1024)
-            std::printf("[fbx2fvm] warning: %zu tiles exceed the 1024-entry activation uniform\n",
-                        tileCount);
 
         // World-space half-diagonal per geometry (instances are unit-scaled
         // in this pipeline; the record's scale field is applied if nonzero).
@@ -1171,6 +1190,44 @@ int main(int argc, char** argv)
         }
         for (size_t t = 0; t < tileCount; ++t)
             tiles[t].instanceOffset = static_cast<uint32_t>(t * kTileSize);
+
+        // Per-tile occlusion proxies: split each tile's instances into a
+        // 2x2x2 grid by translation and store one AABB per non-empty cell.
+        // A single tile AABB is mostly empty for sparse content (wall slabs,
+        // pipe racks), and a screen-space culler sampling that box always
+        // hits background - proxies hug the actual instances instead.
+        std::vector<fvm::ProxyBox> proxies(tileCount * fvm::kProxiesPerTile);
+        for (size_t t = 0; t < tileCount; ++t)
+        {
+            const fvm::TileRecord& rec = tiles[t];
+            const size_t begin = t * kTileSize;
+            const size_t end = std::min(n, begin + kTileSize);
+            float extent[3];
+            for (int c = 0; c < 3; ++c)
+                extent[c] = std::max(rec.maxAabb[c] - rec.minAabb[c], 1e-6f);
+            for (size_t k = begin; k < end; ++k)
+            {
+                const fvm::Instance& inst = sorted[k];
+                const float radius = inst.scale * (inst.geometryId < geomHalfDiag.size()
+                                                       ? geomHalfDiag[inst.geometryId]
+                                                       : 0.0f);
+                int cell[3];
+                for (int c = 0; c < 3; ++c)
+                {
+                    const float u = (inst.t[c] - rec.minAabb[c]) / extent[c];
+                    cell[c] = std::min(1, std::max(0, static_cast<int>(u * 2.0f)));
+                }
+                const size_t proxy = t * fvm::kProxiesPerTile +
+                                     static_cast<size_t>(cell[0] + 2 * (cell[1] + 2 * cell[2]));
+                fvm::ProxyBox& box = proxies[proxy];
+                for (int c = 0; c < 3; ++c)
+                {
+                    box.min[c] = std::min(box.min[c], inst.t[c] - radius);
+                    box.max[c] = std::max(box.max[c], inst.t[c] + radius);
+                }
+            }
+        }
+        model.proxies = std::move(proxies);
 
         // Within each tile, group instances of the same geometry together.
         // The sub-chunked instance pass then issues its atomics to one

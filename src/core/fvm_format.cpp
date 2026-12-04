@@ -316,6 +316,9 @@ bool writeModel(const std::string& path, const ModelBuild& build, std::string* e
     plans.push_back({kSectionPropertyValues, sizeof(uint32_t) * 4, valueTable.size() / 4, valueTable.size() * sizeof(uint32_t)});
     plans.push_back({kSectionStrings, 1, strings.size(), strings.size()});
     plans.push_back({kSectionTileTable, sizeof(TileRecord), build.tiles.size(), build.tiles.size() * sizeof(TileRecord)});
+    if (!build.proxies.empty())
+        plans.push_back({kSectionOcclusionProxy, sizeof(ProxyBox), build.proxies.size(),
+                         build.proxies.size() * sizeof(ProxyBox)});
     const size_t kSectionCount = plans.size();
 
     Header header;
@@ -382,6 +385,8 @@ bool writeModel(const std::string& path, const ModelBuild& build, std::string* e
     writeBlob(valueTable.data(), valueTable.size() * sizeof(uint32_t));
     writeBlob(strings.data(), strings.size());
     writeBlob(build.tiles.data(), build.tiles.size() * sizeof(TileRecord));
+    if (!build.proxies.empty())
+        writeBlob(build.proxies.data(), build.proxies.size() * sizeof(ProxyBox));
 
     file.flush();
     if (!file)
@@ -447,6 +452,7 @@ bool Model::open(const std::string& path, std::string* error)
     const SectionEntry* strings = nullptr;
     const SectionEntry* tileTable = nullptr;
     const SectionEntry* instanceColors = nullptr;
+    const SectionEntry* occlusionProxy = nullptr;
 
     for (uint32_t i = 0; i < _header.sectionCount; ++i)
     {
@@ -470,6 +476,7 @@ bool Model::open(const std::string& path, std::string* error)
         case kSectionStrings: strings = &entry; break;
         case kSectionTileTable: tileTable = &entry; break;
         case kSectionInstanceColor: instanceColors = &entry; break;
+        case kSectionOcclusionProxy: occlusionProxy = &entry; break;
         default: break;
         }
     }
@@ -499,6 +506,19 @@ bool Model::open(const std::string& path, std::string* error)
         }
         _tiles = reinterpret_cast<const TileRecord*>(base + tileTable->offset);
         _tileCount = tileTable->size / sizeof(TileRecord);
+    }
+
+    if (occlusionProxy)
+    {
+        // Optional section: kProxiesPerTile boxes per tile, in tile order.
+        // A size mismatch (or a file without a tile table) is treated as
+        // absent rather than failing the load.
+        const size_t expected = _tileCount * kProxiesPerTile * sizeof(ProxyBox);
+        if (_tileCount > 0 && occlusionProxy->size == expected)
+        {
+            _proxies = reinterpret_cast<const ProxyBox*>(base + occlusionProxy->offset);
+            _proxyCount = _tileCount * kProxiesPerTile;
+        }
     }
 
     if (instanceColors)
@@ -536,6 +556,8 @@ void Model::close()
     _instances = nullptr;
     _tiles = nullptr;
     _tileCount = 0;
+    _proxies = nullptr;
+    _proxyCount = 0;
     _geometryTable = nullptr;
     _positions = nullptr;
     _normals = nullptr;

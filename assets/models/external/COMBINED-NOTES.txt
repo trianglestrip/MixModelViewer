@@ -1,0 +1,20 @@
+S1 COMBINED IFC
+
+File: S1_Combined.ifc
+Sources: 34 engineering IFCs plus 8 available design IFCs referenced by the coordination packages.
+Size: 1,589,948,189 bytes
+IFC schema: IFC2X3
+Projects: 1
+Products (including spatial objects): 328,638
+
+All source geometry, placements, hierarchy and properties were retained. Source IFC files were not modified.
+Angle geometry in radian-based sources was converted to the combined project's degree unit. Original property and quantity units were made explicit where available, including the VPG volume units.
+Duplicate or invalid GlobalIds were reassigned; S1_Combined_guid_map.json records the changes.
+
+LIMITATIONS
+The two coordination files are proprietary Solibri SMC packages. Their available referenced IFC source models were merged; this is not an exact conversion of the saved SMC states.
+SMC-specific transformations, historical revisions, checking results and annotations were not imported or verified.
+Some referenced models have no corresponding IFC in this dataset, including space zones, sanitary finishes/tiles and scaffold anchors.
+All supplied source objects were retained. Design/engineering overlaps and the two E-BVT floor models are included; this is not a clash-free or deduplicated construction model.
+
+S1_Combined_report.json contains the source inventory, processing details and verification results.

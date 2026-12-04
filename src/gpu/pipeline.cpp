@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -174,6 +175,43 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     if (!linkProgram(g, vertShader, pickShader, &s.pick, error))
     { if (error) *error = "pick link: " + *error; return false; }
 
+    // --- Hi-Z programs ---------------------------------------------------
+    unsigned int hizShader = 0;
+    if (!loadFile(resolveShaderPath("hiz_init.comp.glsl"), &source))
+    { if (error) *error = "hiz_init shader not found"; return false; }
+    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &hizShader, error))
+    { if (error) *error = "hiz_init compile: " + *error; return false; }
+    if (!linkComputeProgram(g, hizShader, &s.hizInit, error))
+    { if (error && error->empty()) *error = "hiz_init link failed"; return false; }
+
+    if (!loadFile(resolveShaderPath("hiz_reduce.comp.glsl"), &source))
+    { if (error) *error = "hiz_reduce shader not found"; return false; }
+    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &hizShader, error))
+    { if (error) *error = "hiz_reduce compile: " + *error; return false; }
+    if (!linkComputeProgram(g, hizShader, &s.hizReduce, error))
+    { if (error && error->empty()) *error = "hiz_reduce link failed"; return false; }
+
+    if (!loadFile(resolveShaderPath("hiz_test.comp.glsl"), &source))
+    { if (error) *error = "hiz_test shader not found"; return false; }
+    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &hizShader, error))
+    { if (error) *error = "hiz_test compile: " + *error; return false; }
+    if (!linkComputeProgram(g, hizShader, &s.hizTest, error))
+    { if (error && error->empty()) *error = "hiz_test link failed"; return false; }
+
+    s.uHizDepth = uniformLocation(g, s.hizInit, "uDepth");
+    s.uHizOut = uniformLocation(g, s.hizInit, "uOut");
+    s.uHizSize = uniformLocation(g, s.hizInit, "uSize");
+    s.uHizSrc = uniformLocation(g, s.hizReduce, "uSrc");
+    s.uHizSrcSize = uniformLocation(g, s.hizReduce, "uSrcSize");
+    s.uHizDst = uniformLocation(g, s.hizReduce, "uDst");
+    s.uHizViewProj = uniformLocation(g, s.hizTest, "uViewProj");
+    s.uHizFrustum = uniformLocation(g, s.hizTest, "uFrustum");
+    s.uHizDisableFrustum = uniformLocation(g, s.hizTest, "uDisableFrustum");
+    s.uHizLevels = uniformLocation(g, s.hizTest, "uLevels");
+    s.uHizFullSize = uniformLocation(g, s.hizTest, "uFullSize");
+    s.uHizSamplers = uniformLocation(g, s.hizTest, "uHiz[0]");
+    s.uHizHasProxies = uniformLocation(g, s.hizTest, "uHasProxies");
+
     s.uViewProjCull = uniformLocation(g, s.cull, "uViewProj");
     s.uFrustum = uniformLocation(g, s.cull, "uFrustum");
     s.uDisableFrustum = uniformLocation(g, s.cull, "uDisableFrustum");
@@ -299,6 +337,7 @@ void Pipeline::release(osg::GLExtensions* g)
         q = 0;
     }
     _timerActive = false;
+    destroyHiZ(g);
     // Programs are shared across Pipeline instances (see sharedPrograms())
     // and stay alive for the process lifetime - do not delete them here.
     _buffers.destroy(g);
@@ -353,6 +392,47 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
                            _externalTileMask.data());
         g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
         allVisible = false;
+    }
+    else if (_hizEnabled && _hizReady && _buffers.tileCount > 0)
+    {
+        // Phase 1.5: conservative tile test against the previous frame's
+        // max-depth pyramid. Replaces the frustum-only tile pass; the
+        // "whole scene inside the frustum" shortcut must not skip it, or
+        // occlusion would silently turn off exactly when the camera is
+        // inside the model.
+        allVisible = false;
+        const SharedPrograms& s = sharedPrograms();
+        static const bool logHiZ = std::getenv("FVM_HIZ_DEBUG") != nullptr;
+        static bool hizBranchLogged = false;
+        if (logHiZ && !hizBranchLogged)
+        {
+            std::printf("[hiz] cull branch: program=%u levels=%d size=%dx%d samplerLoc=%d\n",
+                        s.hizTest, _hizLevels, _hizW, _hizH, s.uHizSamplers);
+            hizBranchLogged = true;
+        }
+        g->glUseProgram(s.hizTest);
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.tileSsbo);
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.tileVisibleSsbo);
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, _buffers.proxySsbo);
+        if (s.uHizHasProxies >= 0)
+            g->glUniform1ui(s.uHizHasProxies, _buffers.proxyCount > 0 ? 1u : 0u);
+        if (s.uHizViewProj >= 0) g->glUniformMatrix4fv(s.uHizViewProj, 1, GL_FALSE, viewProj);
+        if (s.uHizFrustum >= 0) g->glUniform4fv(s.uHizFrustum, 6, frustum);
+        if (s.uHizDisableFrustum >= 0)
+            g->glUniform1ui(s.uHizDisableFrustum, _frustumCulling ? 0u : 1u);
+        if (s.uHizLevels >= 0) g->glUniform1i(s.uHizLevels, _hizLevels);
+        if (s.uHizFullSize >= 0)
+            g->glUniform2f(s.uHizFullSize, static_cast<float>(_hizW), static_cast<float>(_hizH));
+        for (int i = 0; i < 8; ++i)
+        {
+            g->glActiveTexture(GL_TEXTURE0 + i);
+            ::glBindTexture(GL_TEXTURE_2D, i < _hizLevels ? _hizTex[i] : _hizTex[0]);
+            if (s.uHizSamplers >= 0) g->glUniform1i(s.uHizSamplers + i, i);
+        }
+        const uint32_t tileGroups = (static_cast<uint32_t>(_buffers.tileCount) + 63) / 64;
+        g->glDispatchCompute(tileGroups, 1, 1);
+        g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        g->glActiveTexture(GL_TEXTURE0);
     }
     else if (_buffers.tileCount > 0 && !allVisible)
     {
@@ -409,13 +489,15 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
         // constant registers at 1024 and failed to link the compute program
         // on GeForce MX550 with C6020. The staging array lives on the
         // pipeline so the frame loop does not hit the allocator 100x/second.
-        _tileUniform.assign(1024, 0);
-        std::copy(tileActivation.begin(),
-                  tileActivation.begin() + std::min<size_t>(1024, tileActivation.size()),
-                  _tileUniform.begin());
+        // Full mask: one entry per tile. The old 1024-entry cap left every
+        // tile past 1024 ungated, so large models ignored progressive
+        // streaming entirely.
+        const size_t activationCount = std::max<size_t>(1, tileActivation.size());
+        _tileUniform.assign(activationCount, 0);
+        std::copy(tileActivation.begin(), tileActivation.end(), _tileUniform.begin());
         g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.tileActivationSsbo);
         g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
-                           static_cast<GLsizeiptr>(1024 * sizeof(uint32_t)),
+                           static_cast<GLsizeiptr>(activationCount * sizeof(uint32_t)),
                            _tileUniform.data());
         g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     }
@@ -581,6 +663,10 @@ uint64_t Pipeline::readVisibleCount(osg::GLExtensions* g)
     g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     uint64_t total = 0;
     for (uint32_t c : counts) total += c;
+    // Keep the per-geometry view in sync: benchmark summaries print it right
+    // after this blocking read, and lastVisibleCounts() must not go stale.
+    _ringCounts = std::move(counts);
+    _visibleCountsValid = true;
     _stats.submittedInstances = total;
     _stats.readbackValid = true;
     return total;
@@ -613,6 +699,7 @@ bool Pipeline::pollVisibleCount(osg::GLExtensions* g, uint64_t* out)
         for (uint32_t c : _ringCounts) total += c;
         _stats.submittedInstances = total;
         _stats.readbackValid = true;
+        _visibleCountsValid = true;
         if (out) *out = total;
 
         g->glDeleteSync(fence);
@@ -736,6 +823,195 @@ void Pipeline::setVisible(uint32_t instanceId, bool visible, osg::GLExtensions* 
                        static_cast<GLintptr>(offset), sizeof(uint32_t), &value);
     g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 }
+
+// ---------------------------------------------------------------------------
+// Hi-Z occlusion (PARITY_ROADMAP 4.4)
+// ---------------------------------------------------------------------------
+
+void Pipeline::destroyHiZ(osg::GLExtensions* g)
+{
+    if (_depthFbo && g->glDeleteFramebuffers)
+        g->glDeleteFramebuffers(1, &_depthFbo);
+    _depthFbo = 0;
+    if (_depthTex)
+        ::glDeleteTextures(1, &_depthTex);
+    _depthTex = 0;
+    for (unsigned int& tex : _hizTex)
+    {
+        if (tex) ::glDeleteTextures(1, &tex);
+        tex = 0;
+    }
+    _hizLevels = 0;
+    _hizW = _hizH = 0;
+    _hizReady = false;
+}
+
+bool Pipeline::createHiZ(osg::GLExtensions* g, int width, int height)
+{
+    destroyHiZ(g);
+    if (!g->glGenFramebuffers || !g->glFramebufferTexture2D || !g->glTexStorage2D ||
+        !g->glBindImageTexture || !g->glBlitFramebuffer)
+        return false;
+
+    // Depth copy target. GL_DEPTH_COMPONENT24 matches what the OSG window
+    // provides, which keeps the blit format-compatible on all drivers.
+    ::glGenTextures(1, &_depthTex);
+    ::glBindTexture(GL_TEXTURE_2D, _depthTex);
+    g->glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT24, width, height);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    g->glGenFramebuffers(1, &_depthFbo);
+    g->glBindFramebuffer(GL_FRAMEBUFFER, _depthFbo);
+    g->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, _depthTex, 0);
+    ::glDrawBuffer(GL_NONE);
+    ::glReadBuffer(GL_NONE);
+    const GLenum status = g->glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (status != GL_FRAMEBUFFER_COMPLETE)
+    {
+        destroyHiZ(g);
+        return false;
+    }
+
+    // R32F pyramid: depth textures cannot be image units, so the reduction
+    // runs on colour textures. 8 levels cover up to 8K-wide viewports.
+    ::glGenTextures(8, _hizTex);
+    int w = width, h = height;
+    int levels = 0;
+    while (levels < 8)
+    {
+        ::glBindTexture(GL_TEXTURE_2D, _hizTex[levels]);
+        g->glTexStorage2D(GL_TEXTURE_2D, 1, GL_R32F, std::max(w, 1), std::max(h, 1));
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        ++levels;
+        if (w <= 1 && h <= 1) break;
+        w = std::max(1, w / 2);
+        h = std::max(1, h / 2);
+    }
+    ::glBindTexture(GL_TEXTURE_2D, 0);
+
+    _hizW = width;
+    _hizH = height;
+    _hizLevels = levels;
+    _hizReady = false;
+    return true;
+}
+
+bool Pipeline::updateHiZ(osg::GLExtensions* g, int width, int height)
+{
+    if (!_hizEnabled || !_initialized || width <= 0 || height <= 0)
+    {
+        _hizReady = false;
+        return false;
+    }
+    if (_hizTex[0] == 0 || _hizW != width || _hizH != height)
+    {
+        if (!createHiZ(g, width, height))
+        {
+            static bool warned = false;
+            if (!warned) { std::printf("[hiz] resource creation failed\n"); warned = true; }
+            _hizReady = false;
+            return false;
+        }
+    }
+
+    const SharedPrograms& s = sharedPrograms();
+    if (!s.hizInit || !s.hizReduce || !s.hizTest)
+    {
+        _hizReady = false;
+        return false;
+    }
+
+    // 1. Copy the depth of the frame that was just drawn. The next frame's
+    //    tile test reads this pyramid, so Hi-Z always lags one frame - the
+    //    standard trade-off, and the reason the test stays conservative.
+    g->glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    g->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, _depthFbo);
+    g->glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+                         GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    static const bool debugHiZ = std::getenv("FVM_HIZ_DEBUG") != nullptr;
+    if (debugHiZ)
+    {
+        static int dbgFrames = 0;
+        if (++dbgFrames == 30)
+        {
+            // Verify the blit actually copied scene depth (not a cleared
+            // buffer): sample the whole depth texture once and report the
+            // range, plus any GL error left by the blit path.
+            std::vector<float> depth(static_cast<size_t>(width) * height, 0.0f);
+            ::glBindTexture(GL_TEXTURE_2D, _depthTex);
+            ::glGetTexImage(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, GL_FLOAT, depth.data());
+            float lo = 1e30f, hi = -1e30f;
+            for (float d : depth) { lo = std::min(lo, d); hi = std::max(hi, d); }
+            const float center = depth[static_cast<size_t>(height / 2) * width + width / 2];
+            const float quarter = depth[static_cast<size_t>(height / 4) * width + width / 4];
+            std::printf("[hiz] depth range=[%.4f, %.4f] center=%.4f q=%.4f glerr=0x%x\n",
+                        lo, hi, center, quarter, ::glGetError());
+        }
+    }
+
+    // 2. depth -> R32F level 0.
+    g->glUseProgram(s.hizInit);
+    g->glActiveTexture(GL_TEXTURE0);
+    ::glBindTexture(GL_TEXTURE_2D, _depthTex);
+    if (s.uHizDepth >= 0) g->glUniform1i(s.uHizDepth, 0);
+    g->glBindImageTexture(0, _hizTex[0], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
+    if (s.uHizSize >= 0) g->glUniform2i(s.uHizSize, width, height);
+    g->glDispatchCompute((static_cast<GLuint>(width) + 7) / 8,
+                         (static_cast<GLuint>(height) + 7) / 8, 1);
+    g->glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+
+    // 3. max-reduce up the pyramid.
+    g->glUseProgram(s.hizReduce);
+    int sw = width, sh = height;
+    for (int level = 1; level < _hizLevels; ++level)
+    {
+        const int dw = std::max(1, sw / 2);
+        const int dh = std::max(1, sh / 2);
+        g->glBindImageTexture(0, _hizTex[level - 1], 0, GL_FALSE, 0, GL_READ_ONLY, GL_R32F);
+        g->glBindImageTexture(1, _hizTex[level], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
+        if (s.uHizSrcSize >= 0) g->glUniform2i(s.uHizSrcSize, sw, sh);
+        g->glDispatchCompute((static_cast<GLuint>(dw) + 7) / 8,
+                             (static_cast<GLuint>(dh) + 7) / 8, 1);
+        g->glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+        sw = dw;
+        sh = dh;
+    }
+    ::glBindTexture(GL_TEXTURE_2D, 0);
+    _hizReady = true;
+
+    // Debug: FVM_HIZ_DEBUG=1 prints the tile-visibility outcome once a
+    // second (the readback stalls, so it never runs in normal operation).
+    if (debugHiZ)
+    {
+        static int counter = 0;
+        if (++counter % 60 == 0 && _buffers.tileCount > 0)
+        {
+            std::vector<uint32_t> flags(_buffers.tileCount, 0);
+            g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.tileVisibleSsbo);
+            g->glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                                  static_cast<GLsizeiptr>(_buffers.tileCount * sizeof(uint32_t)),
+                                  flags.data());
+            g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+            uint32_t visibleTiles = 0;
+            for (uint32_t f : flags) visibleTiles += f ? 1u : 0u;
+            std::printf("[hiz] levels=%d tiles=%zu visible=%u culled=%zu\n",
+                        _hizLevels, _buffers.tileCount, visibleTiles,
+                        _buffers.tileCount - visibleTiles);
+        }
+    }
+    return true;
+}
+
+
 
 // ---------------------------------------------------------------------------
 // PickTarget
@@ -955,12 +1231,73 @@ ProgressiveScheduler::ProgressiveScheduler(const fvm::Model& model, size_t budge
         const float hz = _tileHalf[t * 3 + 2];
         _tileHalfDiag[t] = std::sqrt(hx * hx + hy * hy + hz * hz);
     }
+    _tilePriority.assign(bucketCount, 0.0f);
 
     // Re-sort when the eye moves beyond 5% of the scene diagonal: below that
     // threshold the priority order barely changes and skipping the
     // O(T log T) sort keeps the per-frame cost flat.
     _resortRadiusSq = 0.05f * 0.05f * sceneDiag2;
     if (_resortRadiusSq <= 0.0f) _resortRadiusSq = 1e-6f;
+}
+
+void ProgressiveScheduler::setViewProjection(const float viewProj[16], int viewportWidth,
+                                             int viewportHeight)
+{
+    if (!viewProj || viewportWidth <= 0 || viewportHeight <= 0)
+    {
+        _hasViewProj = false;
+        _hasFrustum = false;
+        return;
+    }
+    // The viewer calls this every frame. Only an actual change of matrix or
+    // viewport may invalidate the priority order - otherwise a static camera
+    // would re-sort ~10k tiles every frame for nothing.
+    const bool unchanged = _hasViewProj && _viewportW == viewportWidth &&
+                           _viewportH == viewportHeight &&
+                           std::memcmp(_viewProj, viewProj, sizeof(float) * 16) == 0;
+    std::memcpy(_viewProj, viewProj, sizeof(float) * 16);
+    _viewportW = viewportWidth;
+    _viewportH = viewportHeight;
+    _hasViewProj = true;
+
+    // Gribb-Hartmann planes from the row vectors of the column-major matrix.
+    // Same 6-plane convention as tile_cull.comp.glsl, so "outside the
+    // frustum" means exactly the same thing on the streaming side and on the
+    // GPU cull side.
+    const float* m = _viewProj;
+    const float r0[4] = {m[0], m[4], m[8], m[12]};
+    const float r1[4] = {m[1], m[5], m[9], m[13]};
+    const float r2[4] = {m[2], m[6], m[10], m[14]};
+    const float r3[4] = {m[3], m[7], m[11], m[15]};
+    for (int p = 0; p < 6; ++p)
+    {
+        float* dst = &_frustum[p * 4];
+        for (int c = 0; c < 4; ++c)
+        {
+            switch (p)
+            {
+            case 0: dst[c] = r3[c] + r0[c]; break; // left
+            case 1: dst[c] = r3[c] - r0[c]; break; // right
+            case 2: dst[c] = r3[c] + r1[c]; break; // bottom
+            case 3: dst[c] = r3[c] - r1[c]; break; // top
+            case 4: dst[c] = r3[c] + r2[c]; break; // near
+            default: dst[c] = r3[c] - r2[c]; break; // far
+            }
+        }
+        const float len = std::sqrt(dst[0] * dst[0] + dst[1] * dst[1] + dst[2] * dst[2]);
+        if (len > 1e-9f)
+        {
+            dst[0] /= len;
+            dst[1] /= len;
+            dst[2] /= len;
+            dst[3] /= len;
+        }
+    }
+    _hasFrustum = true;
+    // A different projection means the previous priority order describes a
+    // different view; force a rebuild on the next update().
+    if (!unchanged)
+        _orderValid = false;
 }
 
 const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
@@ -973,16 +1310,96 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         _lastEye[0] = eye[0];
         _lastEye[1] = eye[1];
         _lastEye[2] = eye[2];
-        // Highest-priority first, matching the Navisworks priority traversal
-        // (NAVISWORKS_PIPELINE 4.1, P = f(D, A, V)): priority approximates
-        // the tile's on-screen angular size, half-diagonal over the clamped
-        // eye distance - big, near tiles stream in first and "the per-frame
-        // budget is spent on the highest-priority content". Compared
-        // cross-multiplied (ha * db > hb * da) to avoid division; interior
-        // tiles (distance 0) rank first, both-zero legacy buckets fall back
-        // to the old nearest-first distance order, and the id tie-break
-        // keeps the order deterministic across frames with the same eye.
+
+        // NAVISWORKS_PIPELINE 4.1: P = f(D, A, V), and objects completely
+        // outside the frustum are culled outright. V is the AABB-vs-frustum
+        // p-vertex test (identical to the GPU tile pass); A is the projected
+        // AABB area in pixels, because that is what the user actually sees -
+        // a nearby tile that covers 20 px must not outrank a large wall.
+        // Tiles that fail V get priority 0: they never consume the frame
+        // budget while navigating, only during the idle backfill.
+        //
+        // Corners on the wrong side of w = 0 are behind the eye: if all eight
+        // are, the tile cannot be seen; if only some are, the camera straddles
+        // it and it must load first, hence the deliberately huge area.
+        if (_hasViewProj)
+        {
+            const float* m = _viewProj;
+            const float halfW = 0.5f * static_cast<float>(_viewportW);
+            const float halfH = 0.5f * static_cast<float>(_viewportH);
+            const size_t tiles = _tileCenter.size() / 3;
+            for (size_t t = 0; t < tiles; ++t)
+            {
+                // V: AABB vs frustum, p-vertex (furthest corner along the
+                // plane normal); if it is outside any plane the box is out.
+                bool visible = true;
+                if (_hasFrustum)
+                {
+                    for (int p = 0; p < 6 && visible; ++p)
+                    {
+                        const float* pl = &_frustum[p * 4];
+                        const float x = _tileCenter[t * 3 + 0] +
+                                        (pl[0] >= 0.0f ? _tileHalf[t * 3 + 0] : -_tileHalf[t * 3 + 0]);
+                        const float y = _tileCenter[t * 3 + 1] +
+                                        (pl[1] >= 0.0f ? _tileHalf[t * 3 + 1] : -_tileHalf[t * 3 + 1]);
+                        const float z = _tileCenter[t * 3 + 2] +
+                                        (pl[2] >= 0.0f ? _tileHalf[t * 3 + 2] : -_tileHalf[t * 3 + 2]);
+                        if (pl[0] * x + pl[1] * y + pl[2] * z + pl[3] < 0.0f)
+                            visible = false;
+                    }
+                }
+                if (!visible)
+                {
+                    _tilePriority[t] = 0.0f;
+                    continue;
+                }
+
+                // A: projected AABB area in pixels.
+                float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
+                int behind = 0;
+                for (int corner = 0; corner < 8; ++corner)
+                {
+                    const float x = _tileCenter[t * 3 + 0] +
+                                    ((corner & 1) ? _tileHalf[t * 3 + 0] : -_tileHalf[t * 3 + 0]);
+                    const float y = _tileCenter[t * 3 + 1] +
+                                    ((corner & 2) ? _tileHalf[t * 3 + 1] : -_tileHalf[t * 3 + 1]);
+                    const float z = _tileCenter[t * 3 + 2] +
+                                    ((corner & 4) ? _tileHalf[t * 3 + 2] : -_tileHalf[t * 3 + 2]);
+                    const float cx = m[0] * x + m[4] * y + m[8] * z + m[12];
+                    const float cy = m[1] * x + m[5] * y + m[9] * z + m[13];
+                    const float cw = m[3] * x + m[7] * y + m[11] * z + m[15];
+                    if (cw <= 1e-5f)
+                    {
+                        ++behind;
+                        continue;
+                    }
+                    const float px = (cx / cw) * halfW;
+                    const float py = (cy / cw) * halfH;
+                    minX = std::min(minX, px);
+                    maxX = std::max(maxX, px);
+                    minY = std::min(minY, py);
+                    maxY = std::max(maxY, py);
+                }
+                if (behind == 8)
+                    _tilePriority[t] = 0.0f;
+                else if (behind > 0)
+                    _tilePriority[t] = 2.0e9f; // camera inside this tile
+                else
+                    _tilePriority[t] = std::max((maxX - minX) * (maxY - minY), 1e-3f);
+            }
+        }
+
         std::sort(_tileOrder.begin(), _tileOrder.end(), [this, &eye](uint32_t a, uint32_t b) {
+            // Screen-space area first: the budget follows what covers pixels.
+            if (_hasViewProj)
+            {
+                const float pa = _tilePriority[a];
+                const float pb = _tilePriority[b];
+                if (pa != pb) return pa > pb;
+            }
+            // Fallback / tie-break: angular size (half-diagonal over clamped
+            // eye distance). Kept so files without a view-projection input -
+            // legacy buckets, headless callers - still order sensibly.
             float da2 = 0.0f;
             float db2 = 0.0f;
             for (int c = 0; c < 3; ++c)
@@ -1009,16 +1426,33 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         _orderValid = true;
     }
 
-    // Activation is monotonic and order changes never reset already-active
-    // tiles; the cursor walks the (re-sorted) order and budget only limits
-    // how many NEW instances this call may activate. The full active set is
-    // always returned - interaction throttles the budget upstream (frame
-    // loop), it never hides geometry.
+    // Priority traversal, restarted from the top of the order every frame -
+    // exactly NAVISWORKS_PIPELINE 4.1: walk in priority order and stop when
+    // the frame budget is exhausted. A saved cursor is wrong here: after a
+    // re-sort the highest-priority tiles are at the front again, so a cursor
+    // left behind them would starve the region the user just turned to (the
+    // "move the view there and it stays empty" bug). Re-walking is cheap -
+    // active tiles are a boolean test, and the budget counts only new
+    // instances.
+    //
+    // While navigating (_backfill == false) the walk stops at the first
+    // frustum-rejected tile: off-screen geometry is culled outright instead
+    // of competing for the budget. Once the camera is idle, the same walk
+    // continues through them and backfills the model.
     size_t activated = 0;
-    while (_cursor < _tileOrder.size() && activated < _budget)
+    for (size_t i = 0; i < _tileOrder.size() && activated < _budget; ++i)
     {
-        const uint32_t tile = _tileOrder[_cursor++];
+        const uint32_t tile = _tileOrder[i];
         if (_tileActivation[tile]) continue;
+        if (_hasViewProj && !_backfill && _tilePriority[tile] <= 0.0f)
+            break;
+        // Occlusion is the other half of V: a tile the CPU culler proved
+        // hidden must not take budget away from what the user can see.
+        // Skipped, not "break" - the order is by screen area, so visible
+        // tiles can sit further down the list.
+        if (!_backfill && _visibleTileMask && tile < _visibleTileMask->size() &&
+            (*_visibleTileMask)[tile] == 0)
+            continue;
         _tileActivation[tile] = 1;
         activated += _tileInstanceCount[tile];
         _activeInstances += _tileInstanceCount[tile];

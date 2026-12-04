@@ -100,11 +100,11 @@ target_include_directories(gpu_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/taskflow")
 # glm is vendored under third_party/glm (see third_party/glm/VENDORED.md for
 # the exact version) - the viewer headers include <glm/glm.hpp>.
-# The shaders are loaded at runtime. Bake in the build directory so the
-# viewer does not depend on the current working directory.
-target_compile_definitions(gpu_core PUBLIC
-    FVM_EXE_DIR="$<TARGET_FILE_DIR:gpu_core>"
-    FVM_SHADER_DIR="$<TARGET_FILE_DIR:gpu_core>/shaders")
+# The shaders are loaded at runtime. Bake in the runtime directory so the
+# viewer does not depend on the current working directory. These defines are
+# applied per executable (see below): $<TARGET_FILE_DIR:gpu_core> would
+# resolve to the static library's own directory (build/<config>) and leave
+# the viewers looking for shaders that were never copied there.
 target_link_libraries(gpu_core PUBLIC osg_bundle fvm_core)
 
 # -----------------------------------------------------------------------------
@@ -152,6 +152,16 @@ target_include_directories(fbx_direct PRIVATE
 target_link_libraries(fbx_direct PRIVATE gpu_core)
 target_compile_definitions(fbx_direct PRIVATE _ENABLE_EXTENDED_ALIGNED_STORAGE)
 
+# Runtime paths are per executable so $<TARGET_FILE_DIR> resolves to the
+# folder the exe actually lands in (bin/ for Release), which is also where
+# the POST_BUILD steps below copy the shaders to.
+set(FVM_EXECUTABLES gl_probe fbx2fvm fvm_viewer fbx_direct)
+foreach (exe IN LISTS FVM_EXECUTABLES)
+    target_compile_definitions(${exe} PRIVATE
+        FVM_EXE_DIR="$<TARGET_FILE_DIR:${exe}>"
+        FVM_SHADER_DIR="$<TARGET_FILE_DIR:${exe}>/shaders")
+endforeach()
+
 # Copy shaders and OSG runtime DLLs next to executables.
 # CONFIGURE_DEPENDS re-globs at build time, so a newly added shader is
 # picked up without a manual CMake re-run.
@@ -178,6 +188,25 @@ set(OSG_DLLS
     "${OSG_BIN_DIR}/osgViewer.dll"
     "${OSG_BIN_DIR}/zlib1.dll"
 )
+# osgText in the vcpkg build is compiled against fontconfig, so the DLL set
+# above is not self-contained on its own: fontconfig-1 pulls freetype +
+# libexpat, and freetype pulls the brotli/bz2/png decompressors. Missing
+# these shows up as STATUS_DLL_NOT_FOUND before main() ever runs, so add
+# them (only when the vcpkg triplet actually ships them).
+set(OSG_OPTIONAL_DLLS
+    "${OSG_BIN_DIR}/fontconfig-1.dll"
+    "${OSG_BIN_DIR}/freetype.dll"
+    "${OSG_BIN_DIR}/libexpat.dll"
+    "${OSG_BIN_DIR}/brotlidec.dll"
+    "${OSG_BIN_DIR}/brotlicommon.dll"
+    "${OSG_BIN_DIR}/bz2.dll"
+    "${OSG_BIN_DIR}/libpng16.dll"
+)
+foreach (dll IN LISTS OSG_OPTIONAL_DLLS)
+    if (EXISTS "${dll}")
+        list(APPEND OSG_DLLS "${dll}")
+    endif()
+endforeach()
 foreach (exe gl_probe fbx2fvm fvm_viewer fbx_direct)
     add_custom_command(TARGET ${exe} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${OSG_DLLS} "$<TARGET_FILE_DIR:${exe}>"

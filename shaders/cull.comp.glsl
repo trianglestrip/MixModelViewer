@@ -123,10 +123,17 @@ void main()
         // full-view case where every tile passes anyway.
         if (uAllVisible == 0u && tileVisible[tile] == 0u) return;
         if (tile >= uActiveTileCount) return;
-        if (tile < 1024u && tileActivation[tile] == 0u) return;
+        if (tileActivation[tile] == 0u) return;
 
         const uint first = tile * uTileSize + chunk * 128u;
-        const uint idx = first + gl_LocalInvocationID.x;
+        const uint inChunk = gl_LocalInvocationID.x;
+        // uGroupsPerTile is ceil(uTileSize / 128), so a tile smaller than the
+        // workgroup size leaves idle threads. Without this guard those
+        // threads read past their tile into the next one - instances were
+        // appended (and counted) several times, which only stayed correct
+        // while tile-size was a multiple of 128.
+        if (chunk * 128u + inChunk >= uTileSize) return;
+        const uint idx = first + inChunk;
         if (idx < uInstanceCount) {
             const InstanceRecord inst = instances[idx];
             if (inst.visible != 0u) appendVisible(inst, idx);
@@ -139,7 +146,7 @@ void main()
             const InstanceRecord inst = instances[i];
             if (inst.visible == 0u) return;
             if (inst.tileId >= uActiveTileCount) return;
-            if (inst.tileId < 1024u && tileActivation[inst.tileId] == 0u) return;
+            if (tileActivation[inst.tileId] == 0u) return;
             appendVisible(inst, i);
         }
     }

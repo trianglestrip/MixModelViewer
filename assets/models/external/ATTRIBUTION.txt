@@ -1,0 +1,32 @@
+S1 / Sixty5, Strijp-S, Eindhoven -- IFC sample models
+
+Copyright (C) original authors. Dataset made available by Stam + De Koning
+Bouw; original publication contact: ir. S. (Selahattin) Dulger.
+Published through the buildingSMART Community Sample-Test-Files repository.
+Original author and organization details contained in IFC files are retained.
+
+Source and dataset-specific license notice:
+https://github.com/buildingsmart-community/Community-Sample-Test-Files/blob/31eb1dd0a0406fb9ebf0ebd823b48e1ec95afc08/IFC%202.3.0.1%20%28IFC%202x3%29/SDK%20-%20S1/README.md
+
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+The full license text and upstream notice accompany each archive.
+No endorsement by the original authors or buildingSMART is implied.
+
+Packaging by flinker-app, 2026-11-04:
+The 58 source IFCs are copied byte-for-byte from the supplied S1 dataset.
+Only archive layout and download names have changed. The manifest preserves
+the supplied filenames, relative paths, exact sizes and SHA-256 checksums.
+
+S1_Combined.ifc is a modified, derived model, not an original S1 delivery.
+It merges 34 engineering and 8 design IFCs into one IFC2X3 project. Entity
+references were renumbered, duplicate/invalid GlobalIds reassigned, angular
+units normalized, and original property/quantity units made explicit where
+available. See COMBINED-NOTES.txt and the combined report and GUID map.
+The combined IFC and packaging contributions are distributed under CC BY 4.0.
+
+The combined IFC does not include the site, environment or 4D-planning IFCs.
+Design/engineering overlaps are retained. It is not a clash-free model or an
+exact conversion of proprietary Solibri coordination states. SMC-specific
+transforms, historical revisions, checks and annotations were not imported
+or verified. No warranties are provided; see the license.

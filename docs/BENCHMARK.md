@@ -708,3 +708,248 @@ hide-instance PASS（310000→309999 精确减一）；multigeom（64 几何、
 - 属性 blob 随 tile 序置换（3.4）：转换端 `source_mesh` 自检全量通过
   （64000 记录配对无误）；`--tile-size 0` 旧路径不变。
 - 全模型库已用新构建器重转（4 FBX + 4 IFC）。
+
+## 16. 遮挡旁路与遮挡感知调度（第 9 轮，2026-12-04）
+
+资产：`tools/gen_occlusion_scene.py` 默认参数（6 面墙、100x100x2 cubes/
+墙、墙间距 30、120,000 实例），分别以 `--tile-size 1024 / 64 / 16` 转换。
+相机为默认视角（沿墙堆叠方向），`--all-tiles --cpu-occlusion --benchmark 2..4`。
+
+### 16.1 遮挡收益由 tile 粒度决定
+
+| tile 粒度 | tile 数 | 空间 cell | 遮挡后可见 | 剔除率 | CPU/帧 |
+|---|---|---|---|---|---|
+| 1024（默认） | 118 | - | 118 | 0% | 0.97 ms |
+| 64 | 1875 | 19.5 | 1875 | 0% | 4.39 ms |
+| 16 | 7500 | 12.3 | **1250** | **83.3%** | 6.16 ms |
+
+tile 64 的 cell(19.5) 仍大于墙厚+间距的有效分离尺度，tile AABB 跨墙；
+tile 16 时 AABB 落在单面墙内，远深度判据才成立。结论：遮挡收益与
+流式激活粒度由同一个参数（tile-size）决定，默认 1024 优先流式平滑，
+要遮挡收益需按场景尺度调小。
+
+### 16.2 过载旁路（§4.2 第 4 条）
+
+`--occlusion-budget-ms` 默认 3.0。t16 场景实测 5.8 ms/帧：
+
+```
+[occlusion] bypass: 5.76 ms > 3.00 ms budget, GPU tile pass takes over
+[fvm_viewer] frames=168 average=16.500 ms (60.6 fps) p99=17.881
+[fvm_viewer] cpu-occlusion: 1250/7500 tiles passed (avg 5.801 ms/frame, 2 bypass episodes)
+```
+
+3 s 内只探测 2 次（每次旁路 120 帧），帧时间保持 16.5 ms；旁路期间
+`setExternalTileMask` 不被调用，GPU phase 1 正常接管。
+
+### 16.3 遮挡掩码参与流式优先级
+
+`ProgressiveScheduler::setVisibleTileMask()` 后，导航时被遮挡 tile 在
+遍历中跳过（不消耗每帧预算），静止回填阶段照常加载。
+`build/verify/sched_probe` 场景 3（隐藏在 x 正半轴的 4883 个 tile）：
+120 帧后 `visible active=480, hidden active=0`。
+
+## 17. GPU Hi-Z 遮挡剔除（第 10 轮，2026-12-04）
+
+`PARITY_ROADMAP 4.4` 的落地实现，opt-in：`--gpu-hiz`。
+
+### 17.1 实现
+
+1. 场景绘制完成后 `glBlitFramebuffer` 把默认帧缓冲的深度拷到
+   `GL_DEPTH_COMPONENT24` 纹理（`updateHiZ()`，交换缓冲之前）。
+2. 深度是深度格式，不能做 image unit，所以拷到 **R32F** 纹理后建
+   **最大深度金字塔**（8 级，逐级 max(2x2)）；max 而非平均是保守性要求：
+   平均会低估最远面，可能剔掉实际可见的 tile。
+3. 下一帧 phase 1.5：每 tile 一个线程，AABB 投影出屏幕矩形与最近角点
+   深度 zMin，按矩形尺寸选 mip 级（覆盖 ~2x2 texel），取 2x2 采样的
+   **最大**深度；`zMin > maxDepth` 才判为遮挡。跨越相机平面的 tile 一律
+   保留（投影不是矩形）。
+4. 未就绪时自动回退到原有 frustum tile pass；与 CPU 遮挡互斥
+   （CPU mask 优先）。
+
+### 17.2 前置修复（两个）
+
+- **自适应 near 平面**：原来固定 `near=0.1`、`far=radius*20`，450 单位
+  场景的深度全部挤在 `[0.9998, 1.0]`，精度不足以做深度比较。改为
+  `near = max(0.05, orbitDistance * 0.01)`，同样场景深度范围变为
+  `[0.9928, 1.0]`，Hi-Z 可分辨墙层。
+- **tile-size < 128 的越界剔除 bug**（既有缺陷）：phase 2 按
+  `chunk*128 + localId` 取实例，但组大小固定 128，当 tile 只有 16/64
+  个实例时，空闲线程会读到下一个 tile 的实例——同一实例被重复 append
+  与计数（`visible(last)` 在 120k 实例场景报 959,552）。已加
+  `chunk*128 + localId >= uTileSize` 早退；默认 tile-size 1024 不受影响，
+  但第 9 轮的 t16/t64 实验数据受此影响，只有 tile 计数（CPU mask）有效。
+
+### 17.3 实测（RTX 2060 SUPER，`--all-tiles --benchmark 3`）
+
+| 场景 | 模式 | visible(last) | 平均帧时 | fps | Hi-Z 成本 |
+|---|---|---|---|---|---|
+| stress_10m（9766 tile） | frustum | 9,670,166 | 73.1 ms | 13.7 | — |
+| stress_10m | Hi-Z | **7,986,710** | **60.4 ms** | **16.6** | 0.016 ms |
+| occlusion_walls_t16（7500 tile） | frustum | 120,000 | 16.5 ms | 60.5 | — |
+| occlusion_walls_t16 | Hi-Z | 120,000 | 16.5 ms | 60.4 | 0.007 ms |
+
+- 稠密实心视角（10M 立方体充满屏幕）：剔除 17.4% 实例，帧时 −17%，
+  fps +21%，金字塔构建摊到每帧仅 0.016 ms。
+- 稀疏分层墙体：Hi-Z 剔除 0。根因是**用屏幕包围矩形做测试**——墙之间的
+  背景像素深度 = 1.0，`max` 取到背景后永不满足 `zMin > maxDepth`；而 CPU
+  遮挡器光栅化的是 AABB 的 12 个三角形，矩形内没有背景，所以能剔 83%。
+  这是 bbox 级 Hi-Z 的固有短板，不是实现错误。
+- `--validate` 在 Hi-Z 开启下仍双门禁 PASS（S1_Combined 140,100）。
+
+### 17.4 结论与后续
+
+- Hi-Z 适合"闭合/稠密"视角，成本极低；稀疏构件（BIM 墙、管线）上
+  收益不如 CPU 三角形光栅化。两者可共存：默认 CPU 关闭、Hi-Z opt-in，
+  后续可按"屏幕覆盖率"自动选择（稠密用 Hi-Z，稀疏用 CPU）。
+- 提升 Hi-Z 在稀疏场景收益的方向：用每 tile 的实例级 AABB 代替单一
+  tile AABB，或在转换期生成 per-tile 遮挡代理三角形。
+
+## 18. 激活掩码 1024 上限（第 11 轮，2026-12-04）——渐进式流式的真正修复
+
+### 18.1 症状
+
+10M 模型启动后 HUD 显示 `active=177,152 / 10,000,000`，但同一帧
+`visible(last)=8,622,614`——激活了 1.8% 却画了 86%。帧率长期 9–18 fps，
+"渐进式加载"在大模型上等于不存在。
+
+### 18.2 根因（三层叠加）
+
+1. `gpu_resources.cpp`：`tileActivationSsbo` 固定分配 **1024** 个 uint
+   （历史遗留：激活标志曾是 1024 项 uniform 数组）。
+2. `pipeline.cpp`：每帧只 `glBufferSubData` 前 1024 项。
+3. `cull.comp.glsl`：激活门控写成 `if (tile < 1024u && tileActivation[tile] == 0u)`，
+   超过 1024 的 tile **完全不受门控**，永远绘制。
+
+### 18.3 修复
+
+SSBO 按 `tileCount` 分配（至少 1 项），每帧上传完整掩码（9766 tile =
+39 KB，可忽略），着色器去掉 `< 1024u` 条件（tile 路径与 legacy 路径）。
+转换器里"超过 1024 tile 会超出激活 uniform"的过时告警一并删除。
+
+### 18.4 实测（RTX 2060 SUPER，`--benchmark 6`，无 `--all-tiles`）
+
+| 时间 | active | visible | fps |
+|---|---|---|---|
+| 1 s | 182,272 | 167,747 | 48.5 |
+| 2 s | 436,224 | 409,805 | 61.0 |
+| 3 s | 686,080 | 645,483 | 61.0 |
+| 4 s | 935,936 | 872,234 | 61.0 |
+| 5 s | 1,185,792 | 1,106,421 | 60.9 |
+| 6 s | 1,415,168 | 1,325,816 | 60.3 |
+
+- `visible` 现在严格跟随 `active`（差值来自视锥剔除），流式期间稳定
+  60 fps；修复前同场景从第一帧就画 860 万实例、9–18 fps。
+- `--all-tiles` 行为不变：9,670,166 可见、13.8 fps。
+- 流式吞吐：4096 实例/帧 × 60 fps ≈ 245k/s，10M 全量约 41 s；预算仍可
+  通过帧循环 AIMD（`--target-fps`）调节。
+
+## 19. tile-size 自动推荐（第 12 轮，2026-12-04）
+
+`--tile-size auto`：目标 **~8192 个 tile**，取 2 的幂并夹在 `[16, 4096]`。
+这个目标同时满足第 9/17 轮的两个结论——tile 数 ≳8k 时 tile AABB 才能
+在物理空间里分开深度层（遮挡收益的前提），而 2 的幂让每个剔除工作组
+满载。
+
+| 资产 | 实例数 | auto tile-size | tile 数 | 空间 cell |
+|---|---|---|---|---|
+| occlusion_walls | 120,000 | **16** | 7,500 | 12.27 |
+| ifc_S1_architectural | 16,650 | **16** | 1,041 | 7.56 |
+| stress_10m | 10,000,000 | **1024** | 9,766 | —（与默认一致） |
+
+墙体场景的 auto 结果与第 9 轮手工调优的 t16 **完全一致**（7500 tile、
+cell 12.27），验证了启发式：
+
+```
+[fvm_viewer] cpu-occlusion: 1250/7500 tiles passed (avg 5.81 ms/frame, 0 bypass)
+[fvm_viewer] active instances=120000/120000 visible(last)=20000
+```
+
+遮挡掉 83.3% 的 tile，实际绘制实例 120,000 → 20,000。注意默认 3 ms
+预算下该 culler 会被旁路（5.8 ms > 3 ms，见 §17/§16.2），要看遮挡收益
+需 `--occlusion-budget-ms 100` 或换 Hi-Z 路径。
+
+10M 档 auto 仍选 1024，与现有默认一致，说明大场景无需调整；小场景
+（S1 16.6k → 1041 tile）会自动变细，流式粒度更细、遮挡前提更好，代价
+是 tile 表与激活上传增大（1041×4 B ≈ 4 KB/帧，可忽略）。
+
+## 20. per-tile 遮挡代理几何（第 13 轮，2026-12-04）
+
+### 20.1 设计与格式
+
+- 转换期把每个 tile 的实例按**平移**做 2x2x2 划分，每个非空 cell 生成
+  一个 AABB（按实例包围球膨胀），共 8 个/tile，写进新的可选 section
+  `kSectionOcclusionProxy = 12`（`ProxyBox` 32 B：vec4 min / vec4 max）。
+- 旧文件没有该 section：`Model::hasProxies()` 为 false，Hi-Z 回退到
+  tile AABB；读取端对 size 不匹配按"缺失"处理，不拒绝加载。
+- 成本：7500 tile 文件 +1.92 MB（8×32 B×7500）；10M/9766 tile 约 +2.5 MB。
+- Hi-Z 着色器：任一非空代理"可见"则 tile 保留，全部被遮才剔除；
+  每个代理独立做视锥 + 金字塔测试。
+
+### 20.2 实测（occlusion_walls，7500 tile，RTX 2060 SUPER）
+
+| 相机 | 代理 | 可见 tile | 绘制实例 | Hi-Z 成本 |
+|---|---|---|---|---|
+| 默认（远景） | 无 | 7500 / 7500 | 120,000 | 0.008 ms |
+| 默认（远景） | **有** | 7500 / 7500 | 120,000 | 0.010 ms |
+| `--orbit-distance-scale 0.35` | 无 | 2055 / 7500 | 29,961 | 0.084 ms |
+| `--orbit-distance-scale 0.35` | **有** | **1870 / 7500** | **27,677** | 0.079 ms |
+
+- 近景：代理多剔 185 个 tile（约 9% 的可见 tile / 2.3k 实例）。远景
+  两者都是 0——该视角下各层墙在屏幕上基本不重叠（相机俯视，看到的是
+  每层墙的顶面），没有可剔除的遮挡关系，与代理无关。
+- 结论：代理把"单个大 AABB 含背景"的损失补回来了，但收益取决于真实
+  遮挡率；在 tile 已经很小（auto=16）时提升有限（~9%），主要价值在
+  默认/更大 tile 的稀疏场景。
+
+### 20.3 同时发现的 CPU 遮挡过度剔除（重要）
+
+同一场景 `--cpu-occlusion --occlusion-budget-ms 100` 报告
+`1250/7500 tiles passed`、HUD `Vertices drawn 2,160,000 (17%)`，但
+PrintWindow 截图对比（开/关遮挡）有 **9.1% 像素不同**，且开启后前墙
+出现整条缺失（黑色竖条）——**CPU 遮挡器在分层墙体上过度剔除**，会丢
+几何。该路径一直是 opt-in、从未做过画面级验证，现有 `--validate`
+只校验剔除输出与绘制命令的一致性，查不出"剔了不该剔的"。
+
+- 处置：默认不启用 `--cpu-occlusion`；该实现标记为 experimental，
+  待修复（怀疑是 box 体素光栅化把自身背面写入 zMax 后，同墙相邻 tile
+  互相判定为遮挡）。
+- 对照：GPU Hi-Z 在同一帧/同一相机下没有丢几何（截图无差异），
+  且成本 0.08 ms vs CPU 5.8 ms。
+
+## 21. 精简资产集与最终基准（第 14 轮，2026-12-04）
+
+### 21.1 保留的 5 个典型资产
+
+| 资产 | 大小 | 角色 |
+|---|---|---|
+| `stress_310k.fbx` → `.fvm` | 60 MB / 55 MB | 项目目标规模（310k 实例） |
+| `stress_10m.fbx` → `.fvm` | 1.99 GB / 1.80 GB | 亿级顶点 / 极限规模 |
+| `S1_Combined.ifc` → `.fvm` | 1.59 GB / 239 MB | 真实 BIM（42 专业、140k 构件） |
+| `DigitalHub_FM-HZG_v2.ifc` → `.fvm` | 21 MB / 9 MB | 真实 MEP（大量小管件） |
+| `occlusion_walls.fbx` → `_proxy.fvm` | 23 MB | 遮挡对照（6 面墙、120k 实例） |
+
+删除：S1 architectural（与 Combined 重复）、DigitalHub SAN、stress_1m
+（310k 与 10M 之间无额外信息）、所有中间 FBX 与 t16/t64/auto 试验 FVM。
+目录从 6.4 GB 降到 5.5 GB，`assets/output` 只留 5 个可用 FVM。
+
+### 21.2 最终基准（RTX 2060 SUPER）
+
+| 模型 | 模式 | 实例 | 顶点(drawn) | 帧时 | fps | GL 缓冲 |
+|---|---|---|---|---|---|---|
+| stress_310k | `--all-tiles` | 310,000 | 32,481,216 | 16.38 ms | 61.0 | 16.6 MB |
+| stress_10m | `--all-tiles` | 10,000,000 | 1,044,377,928 | 68.2 ms | 14.7 | 534.6 MB |
+| stress_10m | 渐进流式 4 s | 923,648 激活 | 92,431,800 | 16.55 ms | 60.4 | 534.6 MB |
+| S1_Combined | `--all-tiles` | 140,105 | 539,002,917 | 16.56 ms | 60.4 | 217.1 MB |
+| DigitalHub HZG | `--all-tiles` | 1,795 | 5,481,018 | 16.48 ms | 60.7 | 8.9 MB |
+
+### 21.3 隐藏 HUD 的画面对照（occlusion_walls，近景 0.35x）
+
+`--no-hud` 关闭整个 ImGui 帧，只比较几何：
+
+| 对照 | 差异像素 | 比例 | 结论 |
+|---|---|---|---|
+| 基线 vs `--gpu-hiz` | 96 / 1,081,600 | **0.01%** | Hi-Z 保守，无 pop |
+| 基线 vs `--cpu-occlusion` | 96,250 / 1,081,600 | **10.4%** | 过度剔除，前墙成条缺失 |
+
+截图：`build/verify/cmp_base.png`、`cmp_hiz.png`、`cmp_cpu.png`。
+CPU 遮挡因此维持 experimental、默认关闭；Hi-Z 可以安全用于对照基准。

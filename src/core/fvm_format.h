@@ -37,6 +37,7 @@ enum SectionKind : uint32_t
     kSectionStrings = 9,
     kSectionTileTable = 10,
     kSectionInstanceColor = 11,
+    kSectionOcclusionProxy = 12,
 };
 
 // Header.flags bits. The converter writes them; the viewer reads them to
@@ -104,6 +105,24 @@ struct TileRecord
 };
 static_assert(sizeof(TileRecord) == 48, "tile record must stay 48 bytes");
 
+// Per-tile occlusion proxy. A tile's single AABB over-covers: for a sparse
+// wall or pipe rack most of the box is empty space, so a screen-space
+// occlusion test against the AABB always sees "background" and can never
+// cull. Splitting the tile's instances into a 2x2x2 grid of sub-AABBs gives
+// the culler geometry that hugs the actual content: the tile is hidden only
+// when every non-empty proxy is hidden.
+//
+// 8 proxies per tile, 32 bytes each (vec4 min / vec4 max for clean std430
+// addressing). Empty cells keep min > max and are skipped by the shader.
+constexpr uint32_t kProxiesPerTile = 8;
+
+struct ProxyBox
+{
+    float min[4] = {1e30f, 1e30f, 1e30f, 1e30f};
+    float max[4] = {-1e30f, -1e30f, -1e30f, -1e30f};
+};
+static_assert(sizeof(ProxyBox) == 32, "proxy box must stay 32 bytes");
+
 // Read-only view of one geometry, pointing straight into the mapped file.
 struct GeometryView
 {
@@ -163,6 +182,12 @@ public:
     // existed; the viewer then falls back to thread-per-instance culling).
     size_t tileCount() const { return _tileCount; }
     const TileRecord* tileData() const { return _tiles; }
+    // Optional per-tile occlusion proxies (kProxiesPerTile per tile, in tile
+    // order). Null for files written before the section existed; the culler
+    // then falls back to the tile AABB.
+    size_t proxyCount() const { return _proxyCount; }
+    const ProxyBox* proxyData() const { return _proxies; }
+    bool hasProxies() const { return _proxies && _proxyCount > 0; }
     // Per-instance RGBA8 color (uint32 per instance, r in the low byte),
     // aligned with the FINAL instance order after tiling. Null for files
     // without the color section.
@@ -189,6 +214,8 @@ private:
     const Instance* _instances = nullptr;
     const TileRecord* _tiles = nullptr;
     size_t _tileCount = 0;
+    const ProxyBox* _proxies = nullptr;
+    size_t _proxyCount = 0;
     const uint32_t* _colors = nullptr;
     size_t _colorCount = 0;
     // Geometry table entries are an implementation detail of the format; the
@@ -235,6 +262,8 @@ struct ModelBuild
     std::vector<uint32_t> colors;
     std::vector<PropertyBuild> properties;
     std::vector<TileRecord> tiles;
+    // tiles.size() * kProxiesPerTile, empty when the file has no proxies.
+    std::vector<ProxyBox> proxies;
 };
 
 // Streams the model to disk section by section (never builds a full copy of

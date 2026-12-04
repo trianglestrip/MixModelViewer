@@ -104,6 +104,45 @@ use the Visual Studio generator.
 
 ## 6. 当前状态（2026-12-03，第 6 轮，埋点/信号/Taskflow 并行）
 
+### 6.0 第 7 轮补充（2026-12-04，调度优先级按 Navisworks P=f(D,A,V) 重写）
+
+- `ProgressiveScheduler` 旧实现只有 D+A（角尺寸）且激活游标单调前进；
+  重排后新视角 tile 排在游标"身后"，出现"转到某处一直不加载"。
+- 现实现：`setViewProjection()` 提取 6 个视锥平面（与 tile_cull 同语义），
+  优先级 = 投影 AABB 像素面积，视锥外为 0；每帧从队首重新遍历，导航时
+  （`setBackfill(false)`）遇 0 优先级即停，静止 300 ms 后回填全模型。
+  详见 `docs/PARITY_ROADMAP.md` 4.2 与 `docs/NAVISWORKS_PIPELINE.md` 4.1。
+- 另修复 `lastInputTime` 把每帧 `FRAME` 事件当输入 → 预算长期钳在 1024/帧；
+  现在只认 PUSH/RELEASE/DRAG/SCROLL/DOUBLECLICK/KEY，空闲后回到 4096/帧
+  （10M 实例实测 18k/s → 74k/s）。
+- 回归探针：`build/verify/sched_probe`（gitignored）双场景验证"转向后
+  近邻 tile 激活"与"视锥外 tile 不吃预算"。
+- 遮挡对齐（同轮）：CPU 遮挡器保留**近→远**提交顺序（最远面深度缓冲
+  顺序敏感，"最大优先"是给最近深度 z-buffer 的规则，实测会降低命中率）；
+  新增 `--occlusion-budget-ms`（默认 3.0）过载旁路——超预算跳过 compute
+  且不传掩码，GPU phase 1 接管，连续旁路 120 帧；`setVisibleTileMask()`
+  让遮挡掩码参与流式 V 项（导航时被遮 tile 不消耗预算）。
+- 实测：分层墙体 120k 实例，tile 1024/64/16 → 遮挡剔除 0/0/83.3%，
+  印证 tile 粒度同时决定遮挡收益与流式粒度（BENCHMARK §16）。
+- GPU Hi-Z（第 10 轮，`--gpu-hiz`）：深度 blit → R32F 最大深度金字塔
+  （8 级）→ phase 1.5 每 tile 包围矩形 2x2 最大深度测试；10M 稠密场景
+  剔 17.4% 实例、帧时 73.1→60.4 ms、金字塔 0.016 ms/帧；稀疏墙体因
+  包围矩形含背景像素而剔除 0（BENCHMARK §17）。
+- 同轮前置修复：near 平面自适应（`max(0.05, orbitDistance*0.01)`）；
+  cull.comp 在 tile-size < 128 时越界读下一 tile（已加 chunk 早退，
+  影响所有非 128 倍数 tile 的旧数据可信度）。
+- 激活掩码 1024 上限（第 11 轮）：SSBO 与上传按 tileCount 全量化，
+  着色器去掉 `tile < 1024` 门控；10M 档流式期间 visible 跟随 active、
+  稳定 60 fps（修复前第一帧就画 862 万，9–18 fps）。见 BENCHMARK §18。
+- per-tile 遮挡代理（第 13 轮）：FVM 可选 section 12，每 tile 8 个
+  ProxyBox（2x2x2 划分）；Hi-Z 逐代理测试，近景墙体 −9% 可见 tile；
+  旧文件自动回退 tile AABB。BENCHMARK §20。
+- CPU 遮挡（--cpu-occlusion）在墙体场景过度剔除、会丢几何（隐藏 HUD
+  截面对比 9.1% 像素差异），标记 experimental、默认关闭。
+- `--tile-size auto`（第 12 轮）：按 ~8192 tile 目标取 2 的幂（[16,4096]）；
+  墙体场景自动 16（7500 tile）、S1 16.6k→16（1041 tile）、10M→1024。
+  见 BENCHMARK §19。
+
 ### 6.1 第 6 轮新增（埋点宏 + 信号类 + 转换器并行化）
 
 - **profile.h**（`src/core/profile.h`，header-only）：`FVM_SCOPED_TIMER`

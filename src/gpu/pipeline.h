@@ -135,6 +135,13 @@ public:
     // their fence has signalled, so the HUD never stalls the render loop.
     bool pollVisibleCount(osg::GLExtensions* g, uint64_t* out);
 
+    // Per-geometry visible instance counts from the most recent successful
+    // poll. Same data pollVisibleCount sums, but kept per geometry so the HUD
+    // can turn instance counts into vertices/triangles actually submitted.
+    // Empty until the first fence has signalled.
+    const std::vector<uint32_t>& lastVisibleCounts() const { return _ringCounts; }
+    bool hasVisibleCounts() const { return _visibleCountsValid; }
+
     // Collects finished GL_TIME_ELAPSED results for the cull region into the
     // frame stats. Probes the query ring for results the GPU has already
     // produced, so the call never blocks; call it once per frame and read
@@ -158,6 +165,16 @@ public:
 
     void setVisible(uint32_t instanceId, bool visible, osg::GLExtensions* g);
 
+    // --- GPU Hi-Z occlusion (PARITY_ROADMAP 4.4) ---------------------------
+    // The depth buffer of the finished frame is reduced into a max-depth
+    // pyramid; the next frame's phase 1.5 tests every tile AABB against it.
+    // updateHiZ() must be called after the scene draw (the viewer does it
+    // right after render()), before the buffer swap.
+    void setHiZEnabled(bool enabled) { _hizEnabled = enabled; }
+    bool hizEnabled() const { return _hizEnabled; }
+    bool hizReady() const { return _hizReady; }
+    bool updateHiZ(osg::GLExtensions* g, int width, int height);
+
 private:
     // Shader programs are model-independent: compiling them is ~27 ms and
     // doing it on every HUD model switch froze the frame loop. They are
@@ -167,6 +184,8 @@ private:
     struct SharedPrograms
     {
         unsigned int reset = 0, tileCull = 0, cull = 0, draw = 0, pick = 0;
+        // Hi-Z programs: depth->R32F, max reduction, tile test.
+        unsigned int hizInit = 0, hizReduce = 0, hizTest = 0;
         int uViewProjCull = -1, uFrustum = -1, uDisableFrustum = -1;
         int uFrustumTile = -1, uDisableFrustumTile = -1;
         int uHasTiles = -1, uAllVisible = -1, uGroupsPerTile = -1;
@@ -175,6 +194,12 @@ private:
         int uViewProjDraw = -1, uViewProjPick = -1, uCameraPos = -1, uSelectedId = -1;
         int uHasColors = -1, uHasColorsPick = -1;
         int uRoughness = -1, uMetalness = -1;
+        // Hi-Z uniforms.
+        int uHizDepth = -1, uHizOut = -1, uHizSize = -1;
+        int uHizSrc = -1, uHizSrcSize = -1, uHizDst = -1;
+        int uHizViewProj = -1, uHizFrustum = -1, uHizDisableFrustum = -1;
+        int uHizLevels = -1, uHizFullSize = -1, uHizSamplers = -1;
+        int uHizHasProxies = -1;
         bool ready = false;
     };
     static SharedPrograms& sharedPrograms();
@@ -193,6 +218,20 @@ private:
 
     const fvm::Model& _model;
     UploadedBuffers _buffers;
+
+    // Hi-Z resources: one depth copy (GL_DEPTH_COMPONENT24, blitted from the
+    // default framebuffer) and one R32F texture per pyramid level (depth
+    // formats cannot be image units).
+    bool _hizEnabled = false;
+    bool _hizReady = false;
+    int _hizW = 0;
+    int _hizH = 0;
+    int _hizLevels = 0;
+    unsigned int _depthTex = 0;
+    unsigned int _depthFbo = 0;
+    unsigned int _hizTex[8] = {};
+    bool createHiZ(osg::GLExtensions* g, int width, int height);
+    void destroyHiZ(osg::GLExtensions* g);
     unsigned int _resetProgram = 0;
     unsigned int _tileCullProgram = 0;
     unsigned int _cullProgram = 0;
@@ -239,6 +278,7 @@ private:
     // typedef, and the two are distinct types in the same translation unit.
     osg::GLsync _ringFence[UploadedBuffers::kFrameRingSlots] = {};
     std::vector<uint32_t> _ringCounts;
+    bool _visibleCountsValid = false;
     // Staging buffer for the 256-entry tile activation uniform.
     std::vector<uint32_t> _tileUniform;
 
@@ -296,6 +336,28 @@ public:
     ProgressiveScheduler(const fvm::Model& model, size_t budget = 4096);
 
     void setBudget(size_t budget) { _budget = budget; }
+
+    // Screen-space priority input. With the exact view-projection matrix and
+    // viewport, a tile's priority is the area its AABB covers in pixels, and
+    // the frustum derived from the same matrix supplies the V term of
+    // NAVISWORKS_PIPELINE 4.1 (P = f(D, A, V)): tiles completely outside the
+    // frustum are culled outright instead of consuming streaming budget.
+    void setViewProjection(const float viewProj[16], int viewportWidth, int viewportHeight);
+
+    // false while the user navigates: only on-screen tiles may consume the
+    // frame budget ("objects completely outside the frustum are culled
+    // outright"). true once the camera is idle: the remaining tiles stream in
+    // priority order to backfill the model (section 3, "camera stops, fill in
+    // the missing detail"). Activation stays monotonic either way.
+    void setBackfill(bool enabled) { _backfill = enabled; }
+
+    // Optional visibility mask from the CPU occlusion culler (1 = visible,
+    // one entry per tile). This completes the V term of P = f(D, A, V):
+    // while navigating, tiles the culler proved hidden are skipped without
+    // consuming streaming budget, exactly like frustum-rejected ones. The
+    // pointer is only read during update() and may be null.
+    void setVisibleTileMask(const std::vector<uint32_t>* mask) { _visibleTileMask = mask; }
+
     const std::vector<uint8_t>& update(const float eye[3]);
     size_t activeInstanceCount() const { return _activeInstances; }
     bool complete() const { return _activeInstances >= _model.instanceCount(); }
@@ -317,10 +379,22 @@ private:
     // P = f(D, A, V) - half-diagonal over clamped eye distance approximates
     // the on-screen angular size that steers the streaming budget.
     std::vector<float> _tileHalfDiag;
+    // Per-tile projected AABB area in pixels, recomputed on every re-sort.
+    // 0 means "outside the frustum": skipped while navigating, streamed only
+    // when backfilling. This is the priority the budget follows - the user
+    // sees pixels, so the tile covering the most pixels loads first.
+    std::vector<float> _tilePriority;
+    float _viewProj[16] = {};
+    float _frustum[24] = {}; // 6 planes, Gribb-Hartmann, normalized
+    int _viewportW = 0;
+    int _viewportH = 0;
+    bool _hasViewProj = false;
+    bool _hasFrustum = false;
+    bool _backfill = true;
+    const std::vector<uint32_t>* _visibleTileMask = nullptr;
     float _lastEye[3] = {0, 0, 0};
     float _resortRadiusSq = 0.0f;
     bool _orderValid = false;
-    size_t _cursor = 0;
 };
 
 } // namespace gpu

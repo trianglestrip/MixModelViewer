@@ -97,6 +97,10 @@ struct UploadedBuffers
     // instead of a uniform array avoids NVIDIA's 1024 constant-register
     // limit (C6020) that fails the compute program on GeForce GPUs.
     unsigned int tileActivationSsbo = 0;
+    // Per-tile occlusion proxies (kProxiesPerTile AABBs per tile). Static,
+    // straight from the mapped file; absent for files without the section.
+    unsigned int proxySsbo = 0;
+    size_t proxyCount = 0;
     size_t tileCount = 0;
     // Instances per tile (from the first tile record; the last tile may be
     // smaller). Drives the sub-chunked dispatch of the instance pass.

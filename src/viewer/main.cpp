@@ -8,8 +8,9 @@
 // Usage:
 //   fvm_viewer <model.fvm> [--benchmark <seconds>] [--all-tiles] [--no-frustum]
 //             [--pick-test] [--pick-xy <x> <y>] [--validate]
-//             [--orbit-distance-scale <f>] [--cpu-occlusion]
-//             [--occlusion-res <WxH>] [--profile-log <path.csv>]
+//             [--orbit-distance-scale <f>] [--cpu-occlusion] [--gpu-hiz]
+//             [--occlusion-res <WxH>] [--occlusion-budget-ms <f>]
+//             [--profile-log <path.csv>]
 //             [--no-backface] [--target-fps <fps>]
 //             [--switch-to <model> --after <seconds>]   (headless HUD-click test)
 //
@@ -131,12 +132,68 @@ double processRssMb()
     return -1.0;
 }
 
-uint64_t totalTriangles(const fvm::Model& model)
+// Vertex / triangle accounting for the Statistics panel. Three figures per
+// metric, because they answer different questions:
+//   geom*      - what the source meshes contain (unique geometry after the
+//                converter's dedup). This is what the FBX actually stores.
+//   instanced* - every instance unwrapped: the naive per-instance cost, i.e.
+//                what fbx_direct would bake into its float32 VBO.
+//   drawn*     - instances the GPU submitted THIS frame, after tile/frustum
+//                culling and progressive activation (from the cull readback).
+struct ModelStats
 {
-    uint64_t tris = 0;
-    for (size_t g = 0; g < model.geometryCount(); ++g)
-        tris += model.geometry(g).indexCount / 3;
-    return tris;
+    uint64_t geomVertices = 0;
+    uint64_t geomTriangles = 0;
+    uint64_t instancedVertices = 0;
+    uint64_t instancedTriangles = 0;
+    std::vector<uint64_t> verticesPerGeometry;
+    std::vector<uint64_t> trianglesPerGeometry;
+};
+
+// Thousands separators: at 10M instances the vertex counts run into the
+// hundreds of millions and unformatted digits are unreadable in the HUD.
+std::string formatCount(uint64_t value)
+{
+    const std::string digits = std::to_string(value);
+    std::string out;
+    out.reserve(digits.size() + digits.size() / 3);
+    const size_t lead = digits.size() % 3 == 0 ? 3 : digits.size() % 3;
+    for (size_t i = 0; i < digits.size(); ++i)
+    {
+        if (i == lead || (i > lead && (i - lead) % 3 == 0))
+            out.push_back(',');
+        out.push_back(digits[i]);
+    }
+    return out;
+}
+
+ModelStats computeModelStats(const fvm::Model& model)
+{
+    ModelStats stats;
+    const size_t geometryCount = model.geometryCount();
+    stats.verticesPerGeometry.resize(geometryCount);
+    stats.trianglesPerGeometry.resize(geometryCount);
+
+    for (size_t g = 0; g < geometryCount; ++g)
+    {
+        const fvm::GeometryView view = model.geometry(g);
+        stats.verticesPerGeometry[g] = view.positionCount;
+        stats.trianglesPerGeometry[g] = view.indexCount / 3;
+        stats.geomVertices += view.positionCount;
+        stats.geomTriangles += view.indexCount / 3;
+    }
+
+    // One pass over the instance array: 10M instances cost ~20 ms, which is
+    // paid once per load, not per frame.
+    const fvm::Instance* instances = model.instanceData();
+    for (size_t i = 0; i < model.instanceCount(); ++i)
+    {
+        const uint32_t g = instances[i].geometryId;
+        if (g >= geometryCount) continue;
+        stats.instancedVertices += stats.verticesPerGeometry[g];
+        stats.instancedTriangles += stats.trianglesPerGeometry[g];
+    }
+    return stats;
 }
 
 // Navisworks-style box fit: the distance at which the model AABB fills the
@@ -244,8 +301,8 @@ static void printUsage()
     std::fprintf(stderr,
         "Usage: fvm_viewer <model.fvm | model.fbx> [--benchmark <seconds>] "
         "[--all-tiles] [--no-frustum] [--pick-test] [--validate] "
-        "[--orbit-distance-scale <f>] [--cpu-occlusion] "
-        "[--occlusion-res <WxH>] [--profile-log <path.csv>] "
+        "[--orbit-distance-scale <f>] [--cpu-occlusion] [--gpu-hiz] [--no-hud] "
+        "[--occlusion-res <WxH>] [--occlusion-budget-ms <f>] [--profile-log <path.csv>] "
         "[--no-backface] [--target-fps <fps>] [--hud-font-size <px>] "
         "[--switch-to <model> --after <seconds>]\n"
         "[--pbr-rough <0-1>] [--pbr-metal <0-1>]\n"
@@ -281,7 +338,10 @@ int main(int argc, char** argv)
     bool pickTest = false;
     bool validate = false;
     bool cpuOcclusion = false;
+    bool gpuHiz = false;
+    bool showHud = true;
     int occlusionW = 160, occlusionH = 90;
+    double occlusionBudgetMsArg = 3.0;
     float orbitDistanceScale = 1.0f;
     float orbitPitch = 0.35f;
     float hudFontSize = 16.0f; // HUD text size in px (restored default)
@@ -310,6 +370,8 @@ int main(int argc, char** argv)
         else if (arg == "--pick-test") pickTest = true;
         else if (arg == "--validate") validate = true;
         else if (arg == "--cpu-occlusion") cpuOcclusion = true;
+        else if (arg == "--gpu-hiz") gpuHiz = true;
+        else if (arg == "--no-hud") showHud = false;
         else if (arg == "--no-backface") cliNoBackface = true;
         else if (arg == "--pbr-rough" && i + 1 < argc)
             pbrRoughness = std::clamp(std::atof(argv[++i]), 0.0, 1.0);
@@ -317,6 +379,8 @@ int main(int argc, char** argv)
             pbrMetalness = std::clamp(std::atof(argv[++i]), 0.0, 1.0);
         else if (arg == "--target-fps" && i + 1 < argc)
             targetFps = std::atof(argv[++i]);
+        else if (arg == "--occlusion-budget-ms" && i + 1 < argc)
+            occlusionBudgetMsArg = std::atof(argv[++i]);
         else if (arg == "--occlusion-res" && i + 1 < argc)
         {
             // Depth-buffer resolution for the CPU occlusion culler, WxH.
@@ -677,7 +741,7 @@ int main(int argc, char** argv)
 
     // Cached for the Statistics panel. Mutable because the modelLoaded slot
     // recomputes it after a HUD reload (a const copy used to go stale).
-    uint64_t modelTriangles = totalTriangles(model);
+    ModelStats modelStats = computeModelStats(model);
 
     // Adaptive scheduler budget (roadmap 4.2): --target-fps drives an AIMD
     // controller that updates this every frame; 0 keeps the static budget.
@@ -740,8 +804,21 @@ int main(int argc, char** argv)
             osgGA::GUIEventAdapter* ev = dynamic_cast<osgGA::GUIEventAdapter*>(event.get());
             if (!ev) continue;
             // Interactive-degradation marker: any deliberate input (drag,
-            // click, wheel, key) counts; plain pointer moves do not.
-            if (ev->getEventType() != osgGA::GUIEventAdapter::MOVE)
+            // click, wheel, key) counts. FRAME events are enqueued every
+            // iteration and MOVE/RESIZE are not deliberate either - counting
+            // them made "interacting" permanently true, pinning the streaming
+            // budget at kInteractiveBudget and making huge models look like
+            // they never load.
+            const auto eventType = ev->getEventType();
+            const bool deliberateInput =
+                eventType == osgGA::GUIEventAdapter::PUSH ||
+                eventType == osgGA::GUIEventAdapter::RELEASE ||
+                eventType == osgGA::GUIEventAdapter::DRAG ||
+                eventType == osgGA::GUIEventAdapter::SCROLL ||
+                eventType == osgGA::GUIEventAdapter::DOUBLECLICK ||
+                eventType == osgGA::GUIEventAdapter::KEYDOWN ||
+                eventType == osgGA::GUIEventAdapter::KEYUP;
+            if (deliberateInput)
                 lastInputTime = std::chrono::steady_clock::now();
             switch (ev->getEventType())
             {
@@ -976,6 +1053,13 @@ int main(int argc, char** argv)
     size_t frameIndex = 0;
     uint32_t lastFrameVisible = 0;
     uint32_t lastOcclTiles = 0;
+    // Navisworks' escape hatch (NAVISWORKS_PIPELINE 4.2): when the culler
+    // itself becomes the bottleneck, stop consulting it and let the GPU tile
+    // pass do the work. Measured costs on 7500-tile scenes reach ~6 ms/frame,
+    // which is a third of the frame - far more than the draw work it saves.
+    double occlusionBudgetMs = occlusionBudgetMsArg;
+    int occlusionBypassFrames = 0;
+    uint32_t occlusionBypassCount = 0;
     double hudAccum = 0.0;
     // Hoisted out of the frame loop so the validation pass can replay the
     // last camera setup.
@@ -991,7 +1075,7 @@ int main(int argc, char** argv)
     fvm::Connection connModelLoaded = modelLoaded.connect([&](const std::string&) {
         // Recompute the cached triangle count for the newly loaded model and
         // clear counters that still describe the previous frame/model.
-        modelTriangles = totalTriangles(model);
+        modelStats = computeModelStats(model);
         lastFrameVisible = 0;
         lastOcclTiles = 0;
     });
@@ -1102,7 +1186,15 @@ int main(int argc, char** argv)
             FVM_SCOPED_TIMER("camera");
             eyePos = camera.eye();
             const viewer::mat4 viewM = viewer::lookAtRH(eyePos, camera.focus, viewer::vec3(0, 0, 1));
-            const viewer::mat4 projM = viewer::perspectiveZO(0.9f, static_cast<float>(width) / height, 0.1f,
+            // Adaptive near plane. A fixed 0.1 against a far plane of
+            // radius*20 collapses the whole scene into the last 0.02% of the
+            // depth range (measured: [0.9998, 1.0] on a 450-unit scene),
+            // which destroys depth precision and makes Hi-Z occlusion
+            // impossible. 1% of the orbit distance keeps ~5-6 significant
+            // digits at the model while staying outside anything the user
+            // can orbit into (the pivot sits on the model surface).
+            const float nearPlane = std::max(0.05f, camera.distance * 0.01f);
+            const viewer::mat4 projM = viewer::perspectiveZO(0.9f, static_cast<float>(width) / height, nearPlane,
                                        std::max(radius * 20.0f, 100.0f));
             const viewer::mat4 vp = projM * viewM;
             viewer::flatten(viewM, view);
@@ -1111,6 +1203,18 @@ int main(int argc, char** argv)
             viewer::buildFrustum(vp, frustum);
         }
         const float eyeArr[3] = {eyePos.x, eyePos.y, eyePos.z};
+        // Streaming priority is the tile's projected area in pixels, so the
+        // scheduler needs the exact matrix and viewport used for the draw.
+        // While the user navigates only on-screen tiles may consume budget;
+        // once idle the walk continues and backfills the rest
+        // (NAVISWORKS_PIPELINE 4.1 / section 3).
+        if (scheduler)
+        {
+            scheduler->setViewProjection(viewProj, width, height);
+            const auto idleMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - lastInputTime).count();
+            scheduler->setBackfill(idleMs >= kInteractiveMs);
+        }
 
         ::glViewport(0, 0, width, height);
         ::glClearColor(0.055f, 0.065f, 0.085f, 1.0f);
@@ -1118,19 +1222,56 @@ int main(int argc, char** argv)
 
         if (pipeline && scheduler)
         {
+            // Occlusion feeds the V term of the streaming priority. The mask
+            // read here is from the previous iteration (compute runs later in
+            // this block); a one-frame lag is irrelevant for streaming and
+            // keeps the per-frame order unchanged.
+            scheduler->setVisibleTileMask(
+                (occlusion && occlusionBypassFrames == 0) ? &occlusion->mask() : nullptr);
             const std::vector<uint8_t>& activation = scheduler->update(eyeArr);
 
             if (occlusion)
             {
-                FVM_SCOPED_TIMER("occlusion");
-                const viewer::vec3 e = camera.eye();
-                lastOcclTiles = occlusion->compute(viewProj, frustum, &e.x);
-                pipeline->setExternalTileMask(occlusion->mask());
+                // Escape hatch (NAVISWORKS_PIPELINE 4.2): if the culler costs
+                // more than its budget, skip it for a while and let the GPU
+                // tile pass take over. Not calling setExternalTileMask is what
+                // "bypass" means here - cull() then runs its normal phase 1
+                // instead of consuming a CPU-computed mask.
+                if (occlusionBypassFrames > 0)
+                {
+                    --occlusionBypassFrames;
+                }
+                else
+                {
+                    FVM_SCOPED_TIMER("occlusion");
+                    const viewer::vec3 e = camera.eye();
+                    lastOcclTiles = occlusion->compute(viewProj, frustum, &e.x);
+                    pipeline->setExternalTileMask(occlusion->mask());
+                    if (occlusionBudgetMs > 0.0 && occlusion->lastCpuMs() > occlusionBudgetMs)
+                    {
+                        // ~2 s at 60 fps: long enough to recover the frame
+                        // time, short enough to re-probe once things settle.
+                        occlusionBypassFrames = 120;
+                        ++occlusionBypassCount;
+                        std::printf("[occlusion] bypass: %.2f ms > %.2f ms budget, "
+                                    "GPU tile pass takes over\n",
+                                    occlusion->lastCpuMs(), occlusionBudgetMs);
+                    }
+                }
             }
             {
                 FVM_SCOPED_TIMER("render");
                 const gpu::Pipeline::PbrStyle pbr{pbrRoughness, pbrMetalness};
                 pipeline->render(g, viewProj, frustum, &eyePos.x, activation, selectedId, pbr);
+            }
+            if (gpuHiz)
+            {
+                // Capture the just-drawn depth and rebuild the max pyramid;
+                // the next frame's phase 1.5 tile test consumes it. Must run
+                // before the buffer swap, after every scene draw.
+                FVM_SCOPED_TIMER("hiz");
+                pipeline->setHiZEnabled(true);
+                pipeline->updateHiZ(g, width, height);
             }
             {
                 FVM_SCOPED_TIMER("cull_poll");
@@ -1140,7 +1281,10 @@ int main(int argc, char** argv)
         }
 
         // --- HUD -------------------------------------------------------------
-        if (hudReady)
+        // --no-hud skips the whole ImGui frame: screenshots for A/B visual
+        // comparison must not carry HUD text, and it removes HUD cost from
+        // headless benchmarks.
+        if (hudReady && showHud)
         {
             FVM_SCOPED_TIMER("hud");
             ImGui_ImplOpenGL3_NewFrame();
@@ -1157,8 +1301,8 @@ int main(int argc, char** argv)
                 std::sort(intervals.begin(), intervals.end());
                 const double p50 = intervals[intervals.size() / 2];
                 const double fps = 1000.0 / p50;
-                ImGui::SetNextWindowPos(ImVec2(static_cast<float>(width) - 300.0f, 10.0f), ImGuiCond_FirstUseEver);
-                ImGui::SetNextWindowSize(ImVec2(290, 300), ImGuiCond_FirstUseEver);
+                ImGui::SetNextWindowPos(ImVec2(static_cast<float>(width) - 360.0f, 10.0f), ImGuiCond_FirstUseEver);
+                ImGui::SetNextWindowSize(ImVec2(350, 300), ImGuiCond_FirstUseEver);
                 ImGui::Begin("Statistics", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
                 ImGui::Text("FPS            %.1f", fps);
                 ImGui::Text("Frame time     %.3f ms", p50);
@@ -1170,12 +1314,39 @@ int main(int argc, char** argv)
                 else
                     ImGui::Text("No model loaded");
                 ImGui::Separator();
-                ImGui::Text("Triangles      %llu", static_cast<unsigned long long>(modelTriangles));
-                ImGui::Text("Instances      %u / %zu visible", lastFrameVisible, model.instanceCount());
+                // Vertex/triangle accounting. "src" is the unique geometry
+                // the file stores, "inst" unwraps every instance (the naive
+                // cost), "drawn" is what the GPU submitted this frame after
+                // tile/frustum culling and progressive activation.
+                uint64_t drawnVertices = 0;
+                uint64_t drawnTriangles = 0;
+                if (pipeline && pipeline->hasVisibleCounts())
+                {
+                    const std::vector<uint32_t>& counts = pipeline->lastVisibleCounts();
+                    const size_t n = std::min(counts.size(), modelStats.verticesPerGeometry.size());
+                    for (size_t g = 0; g < n; ++g)
+                    {
+                        drawnVertices += static_cast<uint64_t>(counts[g]) * modelStats.verticesPerGeometry[g];
+                        drawnTriangles += static_cast<uint64_t>(counts[g]) * modelStats.trianglesPerGeometry[g];
+                    }
+                }
+                const double drawnPct = modelStats.instancedVertices
+                                            ? 100.0 * static_cast<double>(drawnVertices) /
+                                                  static_cast<double>(modelStats.instancedVertices)
+                                            : 0.0;
+                ImGui::Text("Vertices src   %s", formatCount(modelStats.geomVertices).c_str());
+                ImGui::Text("Vertices inst  %s", formatCount(modelStats.instancedVertices).c_str());
+                ImGui::Text("Vertices drawn %s (%.0f%%)", formatCount(drawnVertices).c_str(), drawnPct);
+                ImGui::Text("Tris src       %s", formatCount(modelStats.geomTriangles).c_str());
+                ImGui::Text("Tris inst      %s", formatCount(modelStats.instancedTriangles).c_str());
+                ImGui::Text("Tris drawn     %s", formatCount(drawnTriangles).c_str());
+                ImGui::Text("Instances      %u / %zu", lastFrameVisible, model.instanceCount());
                 if (model.tileCount() > 0)
                 {
                     if (occlusion)
-                        ImGui::Text("Tiles          %u / %zu (occlusion)", lastOcclTiles, model.tileCount());
+                        ImGui::Text("Tiles          %u / %zu (occlusion%s)", lastOcclTiles,
+                                    model.tileCount(),
+                                    occlusionBypassFrames > 0 ? ", bypass" : "");
                     else
                         ImGui::Text("Tiles          %u / %zu (frustum)",
                                     countVisibleTiles(model, frustum), model.tileCount());
@@ -1199,7 +1370,7 @@ int main(int argc, char** argv)
                 ImGui::Text("Shading        PBR (GGX+ACES)");
                 ImGui::Text("PBR            rough=%.2f metal=%.2f", pbrRoughness, pbrMetalness);
                 if (scheduler)
-                    ImGui::Text("Sched          %llu / %llu active",
+                    ImGui::Text("Sched          %llu / %llu",
                                 static_cast<unsigned long long>(scheduler->activeInstanceCount()),
                                 static_cast<unsigned long long>(model.instanceCount()));
                 if (targetFps > 0.0)
@@ -1365,6 +1536,28 @@ int main(int argc, char** argv)
                     static_cast<uint32_t>(pipeline->readVisibleCount(g)));
         std::printf("[fvm_viewer] gl-buffer=%.1f MB (VBO/EBO compressed + SSBOs + commands)\n",
                     static_cast<double>(pipeline->buffers().glBufferBytes) / (1024.0 * 1024.0));
+        {
+            // Same accounting as the HUD, printed for scripted benchmarks.
+            uint64_t drawnVerts = 0, drawnTris = 0;
+            if (pipeline->hasVisibleCounts())
+            {
+                const std::vector<uint32_t>& counts = pipeline->lastVisibleCounts();
+                const size_t n = std::min(counts.size(), modelStats.verticesPerGeometry.size());
+                for (size_t gi = 0; gi < n; ++gi)
+                {
+                    drawnVerts += static_cast<uint64_t>(counts[gi]) * modelStats.verticesPerGeometry[gi];
+                    drawnTris += static_cast<uint64_t>(counts[gi]) * modelStats.trianglesPerGeometry[gi];
+                }
+            }
+            std::printf("[fvm_viewer] vertices: src=%llu inst=%llu drawn=%llu | "
+                        "tris: src=%llu inst=%llu drawn=%llu\n",
+                        static_cast<unsigned long long>(modelStats.geomVertices),
+                        static_cast<unsigned long long>(modelStats.instancedVertices),
+                        static_cast<unsigned long long>(drawnVerts),
+                        static_cast<unsigned long long>(modelStats.geomTriangles),
+                        static_cast<unsigned long long>(modelStats.instancedTriangles),
+                        static_cast<unsigned long long>(drawnTris));
+        }
         const gpu::GpuMemoryInfo vram = gpu::probeGpuMemory(g);
         if (vram.available && vram.usedMb >= 0.0)
             std::printf("[fvm_viewer] vram: %s used=%.1f MB free=%.1f MB\n",
@@ -1376,8 +1569,10 @@ int main(int argc, char** argv)
             std::printf("[fvm_viewer] vram: unavailable (shared-memory iGPU); "
                         "gl-buffer bytes are the memory metric\n");
         if (occlusion)
-            std::printf("[fvm_viewer] cpu-occlusion: %u/%zu tiles passed (avg %.3f ms/frame)\n",
-                        lastOcclTiles, model.tileCount(), occlusion->lastCpuMs());
+            std::printf("[fvm_viewer] cpu-occlusion: %u/%zu tiles passed (avg %.3f ms/frame, "
+                        "%u bypass episodes)\n",
+                        lastOcclTiles, model.tileCount(), occlusion->lastCpuMs(),
+                        occlusionBypassCount);
         if (model.tileCount() > 0)
             std::printf("[fvm_viewer] tiles visible (last frustum)=%u/%zu\n",
                         countVisibleTiles(model, frustum), model.tileCount());
