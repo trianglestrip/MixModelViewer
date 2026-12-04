@@ -14,8 +14,10 @@
 //             [--switch-to <model> --after <seconds>]   (headless HUD-click test)
 //
 // Controls:
-//   LMB drag   orbit        wheel      zoom
+//   LMB drag   orbit        MMB drag   pan (content follows cursor)
 //   LMB click  pick + print properties
+//   wheel      zoom
+//   F          refocus on the loaded model's bounds center (default distance)
 //   H          hide selected instance
 //   R          restore all instances
 //   P          print selected instance properties
@@ -245,6 +247,8 @@ static void printUsage()
         "opening (output lands next to this exe as uicli_<name>.fvm).\n"
         "Without a model argument the viewer starts empty with a file picker; "
         "select an FVM in the HUD panel (FBX entries are converted on demand).\n"
+        "Controls: LMB drag orbit, MMB drag pan, wheel zoom, LMB click pick, "
+        "F refocus on model bounds center, H hide, R restore, P properties, ESC quit.\n"
         "--switch-to drives that same HUD-click load path headlessly after a "
         "delay, for CI/verification without GUI input.\n");
 }
@@ -642,9 +646,17 @@ int main(int argc, char** argv)
         ? std::max(radius * 2.5f * orbitDistanceScale, 1.0f)
         : 10.0f;
     float minDistance = std::max(radius * 0.01f, 0.001f);
+    // Bounds-center refocus target: F snaps the orbit pivot back to the
+    // loaded model's center at the default framing distance (pan can carry
+    // the camera far away, and loadModel() keeps these in sync on reload).
+    viewer::vec3 modelCenter = center;
+    float modelDefaultDistance = camera.distance;
     uint32_t selectedId = 0xffffffffu;
     bool dragging = false;
     bool dragMoved = false;
+    // Button held when the drag started (OSG button mask). MMB drag pans,
+    // everything else orbits; only an unmoved LMB drag runs the pick.
+    unsigned dragButtonMask = 0;
     float lastX = 0.0f, lastY = 0.0f;
     bool done = false;
 
@@ -702,6 +714,7 @@ int main(int argc, char** argv)
             {
             case osgGA::GUIEventAdapter::PUSH:
                 dragging = true; dragMoved = false;
+                dragButtonMask = ev->getButtonMask();
                 lastX = ev->getX(); lastY = ev->getY();
                 break;
             case osgGA::GUIEventAdapter::DRAG:
@@ -710,12 +723,19 @@ int main(int argc, char** argv)
                     const float dx = ev->getX() - lastX;
                     const float dy = ev->getY() - lastY;
                     if (std::fabs(dx) + std::fabs(dy) > 1.0f) dragMoved = true;
-                    camera.orbit(dx, dy);
+                    // Middle-button drag pans (scene follows the cursor);
+                    // orbit keeps its world-up turntable around the focus.
+                    if (dragButtonMask & osgGA::GUIEventAdapter::MIDDLE_MOUSE_BUTTON)
+                        camera.pan(dx, dy, static_cast<float>(height), 0.9f);
+                    else
+                        camera.orbit(dx, dy);
                     lastX = ev->getX(); lastY = ev->getY();
                 }
                 break;
             case osgGA::GUIEventAdapter::RELEASE:
-                if (dragging && !dragMoved && !hudWantsMouse && pipeline && scheduler)
+                if (dragging && !dragMoved && !hudWantsMouse &&
+                    (dragButtonMask & osgGA::GUIEventAdapter::LEFT_MOUSE_BUTTON) &&
+                    pipeline && scheduler)
                 {
                     const int px = static_cast<int>(ev->getX());
                     const int py = static_cast<int>(ev->getY());
@@ -745,6 +765,7 @@ int main(int argc, char** argv)
                     }
                 }
                 dragging = false;
+                dragButtonMask = 0;
                 break;
             case osgGA::GUIEventAdapter::SCROLL:
                 if (!hudWantsMouse)
@@ -775,6 +796,12 @@ int main(int argc, char** argv)
                 case 'p': case 'P':
                     if (selectedId != 0xffffffffu && properties)
                         printProperties(*properties, selectedId);
+                    break;
+                case 'f': case 'F':
+                    camera.focus = modelCenter;
+                    camera.distance = std::max(modelDefaultDistance, minDistance);
+                    std::printf("[input] refocused on model bounds center "
+                                "(dist %.2f)\n", camera.distance);
                     break;
                 case osgGA::GUIEventAdapter::KEY_Escape:
                     done = true;
@@ -872,6 +899,8 @@ int main(int argc, char** argv)
         minDistance = std::max(radius * 0.01f, 0.001f);
         camera.focus = c;
         camera.distance = std::max(radius * 2.5f * orbitDistanceScale, 1.0f);
+        modelCenter = c;
+        modelDefaultDistance = camera.distance;
         selectedId = 0xffffffffu;
         modelPath = path;
         const double loadTotalMs = std::chrono::duration<double, std::milli>(

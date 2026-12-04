@@ -89,6 +89,24 @@ struct OrbitCamera
 
     // Multiplicative zoom; the caller clamps distance to its scene radius.
     void zoom(float factor) { distance *= factor; }
+
+    // Camera basis vectors (world-up constrained, consistent with eye()).
+    vec3 forward() const { return glm::normalize(focus - eye()); }
+    vec3 right() const { return glm::normalize(glm::cross(forward(), vec3(0.0f, 0.0f, 1.0f))); }
+    vec3 up() const { return glm::cross(right(), forward()); }
+
+    // Screen-space pan (middle-button drag). dx/dy are pixel deltas in OSG's
+    // y-up coordinates; the scene follows the cursor. The world-per-pixel
+    // scale is measured at the focus plane so 1 pixel of drag moves exactly
+    // 1 pixel worth of scene - the pan speed scales with zoom distance.
+    // Moving focus shifts eye() too (it is focus + orbit offset), so focus
+    // stays the pivot the model orbits around.
+    void pan(float dxPixels, float dyPixels, float viewportHeight, float fovYRadians)
+    {
+        const float worldPerPixel = 2.0f * distance * std::tan(fovYRadians * 0.5f) /
+                                    std::max(viewportHeight, 1.0f);
+        focus -= (right() * dxPixels + up() * dyPixels) * worldPerPixel;
+    }
 };
 
 } // namespace viewer
