@@ -112,9 +112,11 @@ use the Visual Studio generator.
 - 开关默认（`src/viewer/features.h`）：FrustumCulling / HizOcclusion /
   WorkingSetEviction / AdaptiveBudget / JumpBurst /
   TargetFpsBudget / LodProxyDegrade / Hud / Present = 开；
-  LodClassification / Telemetry / FrameHash / LodProbe / BackfaceCulling = 关
-  （`--backface` 显式开启背面剔除）。
-  参数默认：`lodProxyPx=2.0`、`maxActive=4,000,000`、`targetFps=60`、`lodPx=0`。
+  LodClassification / Telemetry / FrameHash / LodProbe / BackfaceCulling /
+  AlphaBlend / Edges / Msaa = 关（`--backface`、`--alpha-blend`、`--edges`、
+  `--msaa` 显式开启）。
+  参数默认：`lodProxyPx=2.0`、`maxActive=4,000,000`、`targetFps=60`、`lodPx=0`、
+  `msaaSamples=8`。
 - 已落地 P0：PBR（GGX+ACES+gamma，aa8dd7a，轮次未标）、逐实例颜色（第 7 轮）、
   Hi-Z（第 10/15/20 轮）+ per-tile 代理盒（第 13 轮）、第 26 轮 V 项遮挡回流
   （排序提示，两趟遍历）、第 27 轮交互期 LOD 代理降载、第 33 轮着色加边
@@ -123,9 +125,9 @@ use the Visual Studio generator.
   背面剔除（第 7 轮）、属性 blob tile 序（第 8 轮）、P=f(D,A,V) 调度
   （第 7 轮）、活跃集驱逐（第 21 轮）、feature bus 解耦（第 23 轮）、
   target fps 默认 60 死区换算（第 25 轮）。
-- 开放差距（top）：MSAA（P0）；显示模式、多选/隔离、SSAO、
-  逐面材质/纹理、大网格拆分、预测性 IO/out-of-core（P1）；排序透明、剖切、
-  背景/光控、显存回收（P2）。详见 `PARITY_ROADMAP §2`。
+- 开放差距（top）：显示模式切换、多选/隔离、SSAO、逐面材质/纹理、
+  大网格拆分、预测性 IO/out-of-core（P1）；排序透明、剖切、背景/光控、
+  显存回收（P2）。详见 `PARITY_ROADMAP §2`。
 - 操作约定：
   - 构建命令见 §2；改 C++ 后必须真实编译 Release。
   - 一键门禁：`python tools/run_gates.py`（validate 双模型 + pick-test 相机
@@ -225,6 +227,14 @@ use the Visual Studio generator.
   （stress `0xd5f9527e…`、管网 `0x694e257b…`），run_gates 5/5
   （`BENCHMARK §40`）。stress_310k 与 pipe_network_359k 已用新转换器
   重转（现含 section 12/13）。
+- 第 34 轮：P0 MSAA。`--msaa` 在 traits 请求 samples（默认 8，
+  `--msaa-samples` 覆盖），realize 后查 `GL_SAMPLES` 打印实际值；驱动
+  在 swap 时 resolve，无额外 pass。MSAA 活跃时自动关闭 Hi-Z 与
+  `--frame-hash`：GL 4.6 的 MS→单采样深度 blit 实测可用，但 resolve
+  样本由实现决定，stress_310k 多剔 1 tile（max 深度不再保守，属于第 20
+  轮修过的空洞类风险），故不启用；frame-hash 的多采样深度读取不可逐位
+  比较。实测 stress 8x 仍 60.4 fps，1M 管网因 Hi-Z 关闭降至 41.5 fps；
+  run_gates 5/5 不变（`BENCHMARK §41`）。
 
 ## 7. Git workflow
 

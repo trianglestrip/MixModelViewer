@@ -33,7 +33,8 @@ namespace viewer {
     X(Present,            true,  nullptr,         "--no-present",    nullptr) \
     X(BackfaceCulling,    false, "--backface",    "--no-backface",   nullptr) \
     X(AlphaBlend,         false, "--alpha-blend", "--no-alpha-blend", nullptr) \
-    X(Edges,              false, "--edges",       "--no-edges",      nullptr)
+    X(Edges,              false, "--edges",       "--no-edges",      nullptr) \
+    X(Msaa,               false, "--msaa",        "--no-msaa",       "--msaa-samples")
 
 enum class Feature : std::size_t
 {
@@ -77,6 +78,10 @@ struct FeatureConfig
     std::size_t maxActive = 4000000;
     double targetFps = 60.0;
     std::size_t fixedBudget = 0; // non-zero pins the scheduler budget
+    // MSAA sample count requested from the window's pixel format (feature
+    // Msaa). 8x is the sweet spot for edge quality vs. memory on the
+    // target GPUs; the driver may grant fewer samples.
+    int msaaSamples = 8;
 
     FeatureConfig()
     {
@@ -115,6 +120,10 @@ inline void applyFeatureValue(Feature feature, const char* text, FeatureConfig& 
         cfg.set(Feature::AdaptiveBudget, false);
         cfg.set(Feature::JumpBurst, false);
         cfg.set(Feature::TargetFpsBudget, false);
+        break;
+    case Feature::Msaa:
+        cfg.msaaSamples = std::clamp(static_cast<int>(std::atoi(text)), 2, 16);
+        cfg.set(feature, true);
         break;
     default:
         break;

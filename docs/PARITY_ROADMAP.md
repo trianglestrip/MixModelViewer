@@ -46,7 +46,7 @@
 | 优先级 | 差距 | 现状 | 落地要点 | 依赖 |
 |---|---|---|---|---|
 | **P0** | **着色加边** —— 已落地（第 33 轮） | 转换器按位置邻接抽取边界/非流形/折痕（>30°）边 → 可选 FVM section `kind=13`（`u32` 对，几何区间在 `GeometryEntry.pad0/pad1`）；cull 对 `[G..2G)` 边命令做同样的 `atomicMax`；主 MDI 后追加 `GL_LINES` pass（独立 edgeVao、同一反量化、`gl_BaseInstance` 复用、深度写入关闭） | 边不写深度 ⇒ 所有基线深度哈希不变；`--edges` 默认关 | 无格式破坏；详见 `BENCHMARK §40` |
-| **P0** | **抗锯齿（MSAA）** | OSG traits 未请求 samples，零 AA | `traits->samples = 8` + 帧缓冲 MSAA；pick 为独立 1x1 FBO 不受影响；Hi-Z 深度源改 resolve；显存不足回退 FXAA | 无格式改动；Hi-Z blit 路径 |
+| **P0** | **抗锯齿（MSAA）** —— 已落地（第 34 轮） | `--msaa` 请求 `traits->samples`（默认 8，`--msaa-samples` 可调），驱动在 swap 时 resolve；拾取为独立 1x1 FBO 不受影响 | MSAA 活跃时**强制关闭 Hi-Z**（blit resolve 的样本选择不保证保守，实测多剔 1 tile）与 `--frame-hash`（多采样深度不可逐位比较）；stress_310k 8x 仍 60 fps，1M 管网因 Hi-Z 关闭降至 41.5 fps——MSAA 感知的 compute resolve 是后续优化 | 无格式改动；详见 `BENCHMARK §41` |
 | **P0** | **V 项遮挡回流** —— 已落地（第 26 轮） | Hi-Z `tileVisible` 经 8 槽 staging 环（WGL 解析 `glCopyBufferSubData`）非阻塞回流；调度两趟遍历，mask!=0 先、mask==0 后 | **只重排不丢弃**，回填始终覆盖全模型；导航期 V 项仍由视锥优先级 0 覆盖；allVisible 短路帧掩码全零只损失一次排序 | 无格式改动；详见 `BENCHMARK §33` |
 | **P0** | **渲染级降载** —— 已落地（第 27 轮） | 交互帧（idle<300 ms）低于 `--lod-proxy-px`（默认 2.0）的实例路由到共享代理列表，第二条 MDI 绘制单位立方体；静止帧恢复全量 | 降精度不减内容；`renderPick` 永不降级；静止图像位级不变（`--frame-hash` 同哈希） | 无格式改动；详见 `BENCHMARK §34` |
 | **P1** | 显示模式切换（着色/着色加边/线框/单色） | 仅着色 | 边表落地后：加边=边 pass 开关；线框=LINES 单独提交；单色=fragment uniform 切 albedo | P0 边表 |
@@ -101,6 +101,7 @@
 | 双侧渲染默认 / 闭合网格朝外定向 / 管帽索引修复 | 第 31 轮 | `BENCHMARK §38` |
 | 不透明渲染默认（`--alpha-blend` 可选） | 第 32 轮 | `BENCHMARK §39` |
 | 着色加边（特征边 section 13 + 独立 LINES pass） | 第 33 轮 | `BENCHMARK §40` |
+| MSAA（`--msaa` + 深度子系统隔离） | 第 34 轮 | `BENCHMARK §41` |
 
 **持久决策（不要重新讨论）**
 

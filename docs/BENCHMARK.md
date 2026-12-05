@@ -1872,3 +1872,38 @@ cull 在写入三角形命令 `instanceCount` 后，对 `uEdgeCmdBase + g` 再
 
 **注意**：边表不参与几何去重哈希——它是 positions+indices 的确定性
 函数，输入相同则输出必然相同。
+
+
+## 41. P0 MSAA：8x 默认请求 + 单采样深度子系统隔离（第 34 轮，2026-12-06）
+
+**实现**：`viewer::Feature::Msaa`（默认关，`--msaa` 开启）在创建
+`GraphicsContext::Traits` 时写入 `traits->samples`（默认 8，
+`--msaa-samples <2-16>` 覆盖）；驱动可能降级，`realize()` 后查询
+`GL_SAMPLES` 得到实际值并打印。默认帧缓冲多采样后由驱动在 swap 时
+resolve，帧循环无需额外 pass；拾取仍走独立的 1x1 R32UI FBO。
+
+**深度依赖子系统的隔离**（关键决策）：MSAA 活跃时自动关闭
+
+- **Hi-Z**：深度金字塔由 `glBlitFramebuffer` 从默认帧缓冲取深度。
+  GL 4.6 允许 MS→单采样深度 resolve（实测 blit 成功、深度范围与
+  单采样一致），但 resolve 取哪个样本由实现决定，金字塔的 max 深度
+  不再保证保守。实测 stress_310k 同视角：单采样 culled=1 tile，
+  MSAA culled=2——多剔的那块有可能仍是可见几何，正是第 20 轮修过的
+  空洞类缺陷，因此不在 MSAA 下启用 Hi-Z（等可控 resolve 方案）。
+- **`--frame-hash`**：`glReadPixels` 读多采样深度不可逐位比较，直接
+  跳过并打印原因（门禁本身不带 `--msaa`，哈希口径不变）。
+
+**实测**（RTX 2060 SUPER，1280x720）：
+
+| 场景 | 结果 |
+|---|---|
+| stress_310k `--msaa` 8x | 60.4 fps，p99 19.9 ms；Hi-Z/哈希按规则关闭 |
+| stress_310k `--msaa --msaa-samples 4` | 60.4 fps；GL_SAMPLES=4 |
+| pipe_network_1m `--msaa` 8x（Hi-Z 关） | 41.5 fps，p95 72 ms（全量实例提交） |
+| pipe_network_1m 默认（Hi-Z 开） | 60.3 fps |
+| `run_gates.py` | 5/5 PASS，基线哈希全部不变 |
+
+**结论**：MSAA 本身几乎不花时间（stress 8x 与默认同为 60 fps），大场景
+的代价全部来自 Hi-Z 被关闭后的全量提交。因此 MSAA 与 Hi-Z 的正确组合
+（MSAA 深度用一次 R32F max-resolve compute 代替 blit）是后续优化项，
+不影响当前 `--msaa` 的可用性。

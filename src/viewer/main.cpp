@@ -317,6 +317,7 @@ static void printUsage()
         "[--lod-proxy-px <f>|--no-lod-proxy] "
         "[--max-active <n>|--no-eviction] [--backface|--no-backface] "
         "[--alpha-blend|--no-alpha-blend] [--edges|--no-edges] "
+        "[--msaa|--no-msaa] [--msaa-samples <n>] "
         "[--target-fps <fps>|--no-target-fps] "
         "[--budget <n>|--fixed-budget|--adaptive-budget] "
         "[--no-jump-burst] [--no-frustum]\n"
@@ -327,6 +328,11 @@ static void printUsage()
         "projected pixels (default 2.0) draw as 12-triangle AABB boxes; idle "
         "frames always draw full geometry, so the resting image is unchanged. "
         "--lod-proxy-px 0 or --no-lod-proxy disables the degrade.\n"
+        "Edges: --edges draws converter-extracted boundary/crease lines "
+        "(FVM section 13; depth writes off, so depth hashes are unchanged).\n"
+        "MSAA: --msaa requests 8x samples for the default framebuffer "
+        "(--msaa-samples <n> overrides); Hi-Z and --frame-hash are disabled "
+        "while multisampling is active because both read single-sample depth.\n"
         "Budget: adaptive AIMD on measured GPU draw time is the default; the "
         "shrink/grow deadzone scales from the target fps (--target-fps <fps>, "
         "default 60; 0 or --no-target-fps falls back to the fixed 13.0/10.5 ms "
@@ -549,6 +555,12 @@ int main(int argc, char** argv)
     traits->glContextFlags = 0x02;          // WGL_CONTEXT_FORWARD_COMPATIBLE_BIT_ARB
     traits->glContextProfileMask = 0x01;    // WGL_CONTEXT_CORE_PROFILE_BIT_ARB
     traits->depth = 24;
+    // Multisample antialiasing (roadmap P0): request a multisampled default
+    // framebuffer; the driver resolves it on swap, so no resolve pass is
+    // needed in the frame loop. The driver may silently grant fewer samples
+    // (or none) - the actual count is queried after realize().
+    if (features.is(viewer::Feature::Msaa))
+        traits->samples = features.msaaSamples;
 
     osg::ref_ptr<osg::GraphicsContext> gc =
         osg::GraphicsContext::createGraphicsContext(traits.get());
@@ -578,6 +590,41 @@ int main(int argc, char** argv)
     std::printf("[fvm_viewer] GPU: vendor=%s renderer=%s\n",
                 reinterpret_cast<const char*>(::glGetString(GL_VENDOR)),
                 reinterpret_cast<const char*>(::glGetString(GL_RENDERER)));
+
+    // Multisample antialiasing (roadmap P0, round 34). The window may have
+    // been created with N samples; query what the driver actually granted.
+    // The depth-dependent subsystems are single-sample by contract:
+    //   Hi-Z  - blits the default framebuffer's depth into the pyramid;
+    //   FrameHash - glReadPixels of multisampled depth is not comparable.
+    // Rather than silently degrade, both are switched off with a message when
+    // MSAA is really active (the flags stay usable without --msaa).
+    GLint grantedSamples = 1;
+    ::glGetIntegerv(GL_SAMPLES, &grantedSamples);
+    if (features.is(viewer::Feature::Msaa))
+    {
+        if (grantedSamples <= 1)
+            std::printf("[fvm_viewer] MSAA: requested %d samples, driver granted none\n",
+                        features.msaaSamples);
+        else
+            std::printf("[fvm_viewer] MSAA: %d samples\n", grantedSamples);
+        if (grantedSamples > 1 && features.is(viewer::Feature::HizOcclusion))
+        {
+            // The GL 4.6 depth-resolve blit is technically allowed (measured
+            // working, same depth range), but the resolved sample is
+            // implementation-defined: with MSAA on, the tile test culled one
+            // tile more than the single-sample path on stress_310k. A
+            // non-conservative max-depth pyramid can hide visible geometry,
+            // which is exactly the class of bug round 20 fixed, so Hi-Z stays
+            // single-sample until a controlled resolve lands.
+            features.set(viewer::Feature::HizOcclusion, false);
+            std::printf("[fvm_viewer] MSAA: Hi-Z disabled (resolved depth is not conservative)\n");
+        }
+        if (grantedSamples > 1 && features.is(viewer::Feature::FrameHash))
+        {
+            features.set(viewer::Feature::FrameHash, false);
+            std::printf("[fvm_viewer] MSAA: --frame-hash disabled (multisampled depth read)\n");
+        }
+    }
 
     // Compile the shared shader programs now, while the window is starting
     // up, instead of on the first HUD click (~27 ms stall). Idempotent; if
@@ -1641,6 +1688,8 @@ int main(int argc, char** argv)
                             features.is(viewer::Feature::AlphaBlend) ? "on" : "off (glass opaque)");
                 if (features.is(viewer::Feature::Edges))
                     ImGui::Text("Edges          %s", model.hasEdges() ? "on" : "n/a (no edge section)");
+                if (features.is(viewer::Feature::Msaa))
+                    ImGui::Text("MSAA           %d samples", static_cast<int>(grantedSamples));
                 ImGui::Text("Shading        PBR (GGX+ACES)");
                 ImGui::Text("PBR            rough=%.2f metal=%.2f", pbrRoughness, pbrMetalness);
                 if (scheduler)
