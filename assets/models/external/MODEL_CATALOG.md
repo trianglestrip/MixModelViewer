@@ -1,0 +1,94 @@
+# Benchmark Model Catalog — visual/style coverage
+
+The retained test set is **15 FVM models**: 12 real-world IFC buildings
+(11 S1/Sixty5 disciplines + 2 RWTH DigitalHub systems, one of which overlaps
+a discipline subset) and 3 synthetic stress/functional assets. Every FVM in
+`assets/output/` is verified with the same command:
+
+```
+./bin/fvm_viewer.exe <fvm> --all-tiles --benchmark 3 --frame-hash --no-hud
+```
+
+`--all-tiles` activates every instance so the depth-hash is deterministic;
+these hashes are the correctness baseline for any pipeline change.
+
+## Real-world models (IFC → FVM, ifcopenshell 0.9 / fbx2fvm)
+
+All S1 files come from `S1_Federation_42.zip` (CC BY 4.0, Stam + De Koning
+Bouw via buildingSMART) unless noted. `S1_Combined` is a separate 42-discipline
+merge release; the other S1 FVMs are single disciplines from the federation
+zip. Conversion used `tools/ifc2fvm.py --threads 16` on the 32 GB machine.
+
+| FVM (assets/output/) | Style category | Source IFC | Geom / Inst | FVM | Tessellate | depth-hash (`--all-tiles`) |
+|---|---|---|---|---|---|---|
+| `S1_Architectural.fvm` | high-rise residential architecture | O-S1-BWK-BIM architectural | 3,207 / 16,650 | 14.1 MB | 41.5 s | `0x91f13c2930097e6c` |
+| `S1_Kitchens.fvm` | interior / kitchen fit-out | BIM kitchens total | 393 / 3,099 | 9.3 MB | 16.0 s | `0x9e8657c0859dd0fb` |
+| `S1_Electrical.fvm` | electrical installation | O-S1-INS-E Installatie | 4,789 / 19,875 | 24.1 MB | 24.1 s | `0x4b0dbd796a688d59` |
+| `S1_Plumbing.fvm` | plumbing / sanitary | O-S1-INS-Plumbing - Sanitair | 5,604 / 22,703 | 41.9 MB | 39.5 s | `0x1d1ab081459af33b` |
+| `S1_PrefabConcrete.fvm` | precast concrete structure | E-S1-RWB-Lammers-Prefab beton | 694 / 5,624 | 37.3 MB | 81.1 s | `0x656c03d7905f0133` |
+| `S1_SteelAnchors.fvm` | steel connection / anchor detail | E-S1-RWB-Jordahl-Verankeringsconsoles | 2,352 / 9,492 | 33.0 MB | 123.1 s | `0xd3ac6240e6f2477e` |
+| `S1_CurtainWall.fvm` | curtain wall / aluminium frames | E-S1-RWB-VPG-Aluminium kozijnen | 300 / 5,738 | 7.8 MB | 12.9 s | `0x6af82854d8af915e` |
+| `S1_Structure.fvm` | structural engineering | O-S1-CON-Structural engineering | 1,508 / 2,647 | 4.9 MB | 6.8 s | `0xc23ef6e32a4a47a4` |
+| `S1_4DConstruction.fvm` | 4D construction sequencing | BIM 4D Blok S1_IFC (63 MB zip) | 3,821 / 16,316 | 18.7 MB | 71.0 s | `0x6cddc7dafa1d1c4c` |
+| `S1_Combined.fvm` | full 42-discipline federation (max real scene) | S1_Combined.zip (1.59 GB IFC) | 25,376 / 140,105 | 229 MB | 630.8 s | `0xb76181ef704587fc` |
+| `DigitalHub_HZG.fvm` | HVAC / heating system (RWTH) | DigitalHub_FM-HZG_v2.ifc | 937 / 1,795 | 9.0 MB | 11.1 s | `0xedd1209c7773e123` |
+| `DigitalHub_SAN.fvm` | sanitary / drainage system (RWTH) | DigitalHub_FM-SAN_v2.ifc | 669 / 1,034 | 13.6 MB | 42.3 s | `0x6318a39993d3af49` |
+
+## Synthetic stress / functional assets
+
+| FVM | Style / purpose | Generator | Inst | FVM | depth-hash |
+|---|---|---|---|---|---|
+| `stress_310k.fvm` | medium instancing pressure | `tools/gen_test_fbx.py ... 310000` | 310,000 | 53 MB | `0xd5f9527e26868a90` |
+| `stress_10m.fvm` | extreme instancing / vertex-bound pressure | `tools/gen_test_fbx.py ... 10000000` | 10,000,000 | 1.7 GB | `0x9e107e36b899ac54` |
+| `occlusion_walls_proxy.fvm` | Hi-Z / occlusion test proxy | generated walls | ~120k tris | 23 MB | `0xf4732ad1c2124dae` |
+
+## Style coverage map
+
+- **Whole building, max complexity**: `S1_Combined` (539M instanced vertices).
+- **Architecture envelope**: `S1_Architectural` (tower shell, 16.7k instances).
+- **Interior detail**: `S1_Kitchens` (compact, high-detail per instance).
+- **MEP spread**: `S1_Electrical`, `S1_Plumbing`, `DigitalHub_HZG`, `DigitalHub_SAN`.
+- **Structure**: `S1_Structure`, `S1_PrefabConcrete` (large precast panels), `S1_SteelAnchors` (fine steel brackets).
+- **Facade**: `S1_CurtainWall` (thin frames, high instance count / low geometry).
+- **Construction sequencing**: `S1_4DConstruction` (16.3k block objects).
+- **Synthetic extremes**: `stress_310k`, `stress_10m`, `occlusion_walls_proxy`.
+
+## Verification record (2026-12-05)
+
+All 15 FVMs loaded with `--all-tiles --benchmark 3 --frame-hash --no-hud`,
+exit 0, `active=total` on every real-world model. The 10 new ones held
+60.3–60.5 fps on the RTX 2060 SUPER; GL buffers 4.7–38.6 MB. Per-model logs:
+`build/verify/verify_<name>.log`; conversion logs: `build/verify/conv_<name>.log`.
+
+## Rebuild
+
+```
+python tools/ifc2fvm.py "<source.ifc>" "assets/output/<name>.fvm" --threads 16
+```
+
+The venv at `.venv` has ifcopenshell 0.9.0.post1. Source IFCs are gitignored;
+provenance and SHA-256 are in `SOURCES.md` and `new_batch/SOURCES.md`.
+
+
+## Reconversion (2026-12-05, round 28)
+
+All IFC-derived FVMs above were reconverted with the fixed fbx2fvm after the
+tile-AABB bug (world bounds used `t +- scale*halfDiag`, which does not contain
+geometry whose local frame is off the object origin). Depth hashes above were
+re-verified with `--all-tiles --benchmark 3 --frame-hash --no-hud`; all match
+the previous baselines except `S1_CurtainWall`, whose old baseline had been
+recorded with visible geometry wrongly culled. See BENCHMARK 35.
+
+### Structural audit (2026-12-05, round 29)
+
+All 15 FVMs pass a full binary audit: section directory bounds/strides/no
+overlap, geometry table name/vertex/index ranges, index < vertexCount,
+instance quaternion/scale/geometryId/propertyId/tileId validity, property
+blob tables (== instanceCount, ranges inside the value/string pools), color
+count == instanceCount, tile table contiguity (counts sum == instanceCount),
+tile AABB containment (sampled), proxy count == tileCount*8 and finiteness,
+plus the header AABB covering sampled instance world bounds. All PASS; every
+model carries one property record per instance (the converter's
+`source_mesh` self-check enforces instance/property pairing at build time).
+Note: `stress_310k`/`stress_10m` predate the per-tile proxy section
+(proxies=0) — the optional Hi-Z proxy path falls back to tile AABBs there.

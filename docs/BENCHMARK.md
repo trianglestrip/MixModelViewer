@@ -5,6 +5,48 @@
 以下全部数据均由已提交代码在第 1 节所述机器上实测得出。每个数字都是测量值，
 不是估算值。
 
+## 索引
+
+| 节 | 轮次 / 日期 | 一句话结论 | 涉及模块 |
+|---|---|---|---|
+| §1 | 第 1 轮 / 2026-12-03 | 实测机器与 GL/OSG 口径；iGPU 显存不可观测，以精确 GL 字节为权威 | viewer / 工具链 |
+| §2 | 第 1 轮 / 2026-12-03 | stress_310k 与 multigeom 基线；第 4 轮修复 cube 拓扑 | converter / gen_test_fbx |
+| §3 | 第 1 轮 / 2026-12-03 | 转换 1.64–1.76 s，ufbx 解析约 87% 主导；线程池 AB 输出一致 | converter |
+| §4 | 第 1 轮 / 2026-12-03 | mmap 加载 0.2–0.7 ms，RSS 289→120.9 MB | mapped_file / viewer |
+| §5 | 第 1 轮 / 2026-12-03 | 310k 101 fps、64k 377 fps；p99 31→12 ms | pipeline |
+| §6 | 第 1 轮 / 2026-12-03 | validate/pick/property 门禁；面错乱三根因与修复 | pipeline / converter / shaders |
+| §7 | 第 1 轮 / 2026-12-03 | 复现命令清单 | tools |
+| §8 | 第 1 轮 / 2026-12-03 | 历史 backlog；tile 项已落地，其余为材质/实例压缩等 | — |
+| §9 | 第 3 轮 / 2026-12-03 | 空间 tile 正确但 iGPU 净收益噪声级；待 dGPU 抓帧 | converter / pipeline |
+| §10 | 第 4 轮 / 2026-12-03 | fbx_direct 对照：310k FVM 加载 4022x、内存 16.9x、FPS 15.8x | fbx_direct / gpu |
+| §11 | 第 5 轮 / 2026-12-04 | CPU 遮挡机制正确但零增益，根因是 Morton 分桶深度交错 | occlusion（后删）/ converter |
+| §12 | 第 6 轮 / 2026-12-03 | 埋点 + Taskflow 并行：merge+tile 110→44 ms，输出字节一致 | profile / converter |
+| §13 | 第 7 轮 / 2026-12-04 | 物理 Cell 分桶 + 颜色 + 网格整形；跨模型 FPS 全面提升 | converter / pipeline / scheduler |
+| §14 | 第 7 轮 / 2026-12-04 | r7 对 r6 全模型 avg/worst 无回归，背面剔除为主因 | viewer |
+| §15 | 第 8 轮 / 2026-12-04 | 去重 64→8 几何；交互永不隐藏几何；角尺寸优先级 | converter / scheduler |
+| §16 | 第 9 轮 / 2026-12-04 | t16 遮挡剔 83%；3 ms 过载旁路；mask 参与导航预算 | scheduler / occlusion（后删） |
+| §17 | 第 10 轮 / 2026-12-04 | GPU Hi-Z 10M 剔 17.4%、帧时 −17%（§27 修正为约 6%/5%） | pipeline / shaders |
+| §18 | 第 11 轮 / 2026-12-04 | 修复激活掩码 1024 上限；visible 跟随 active，流式稳定 60 fps | gpu_resources / pipeline / cull |
+| §19 | 第 12 轮 / 2026-12-04 | `--tile-size auto` 目标 ~8192 tile；walls→16、10M→1024 | converter |
+| §20 | 第 13 轮 / 2026-12-04 | per-tile 代理盒近景多剔 ~9%；发现 CPU 遮挡过度剔除 | converter / Hi-Z / shaders |
+| §21 | 第 14 轮 / 2026-12-04 | 5 资产定版；深度哈希取代截图作门禁 | assets / pipeline |
+| §22 | 第 15 轮 / 2026-12-04 | Hi-Z 默认开启；CPU 遮挡丢几何被强制停用 | viewer |
+| §23 | 第 16 轮 / 2026-12-04 | 运动遥测：交互 1024/静止 4096；瞬移突发快 8.5x | scheduler / telemetry / tools |
+| §24 | 第 17 轮 / 2026-12-04 | GPU-draw AIMD：settle 1.9x；稳态由 GPU 饱和决定 | pipeline / budget |
+| §25 | 第 18 轮 / 2026-12-04 | LOD 探测：10M 100% <2 px；索引量度量修正 | viewer / tools |
+| §26 | 第 19 轮 / 2026-12-04 | GPU LOD 分类与 CPU 抽样一致；新增 `vs=` 真实索引量 | cull / viewer |
+| §27 | 第 20 轮 / 2026-12-04 | Hi-Z 三缺陷修正；真实保守收益约 6% 实例 / 5% 帧时 | pipeline / shaders / main |
+| §28 | 第 21 轮 / 2026-12-04 | 删除 CPU 遮挡整链；`--max-active` 软上限 4M | viewer / scheduler |
+| §29 | 第 22 轮 / 2026-12-05 | 8 采样中位数 + 冷却 + 自适应钳制；瞬移恢复 1.44→1.10 s | budget / pipeline |
+| §30 | 第 23 轮 / 2026-12-05 | features X-macro + feature bus + 独立 controller/telemetry | viewer |
+| §31 | 未标轮次 / 2026-12-05 | PUSH 即拾取设 pivot，未命中回退；哈希不变 | viewer |
+| §32 | 第 25 轮 / 2026-12-05 | target fps 默认 60；死区 0.78/0.63×1000/fps，默认数值不变 | budget / features |
+| §33 | 第 26 轮 / 2026-12-05 | tileVisible 8 槽回流 + 两趟排序；deferred 3788→0 | pipeline / scheduler |
+| §34 | 第 27 轮 / 2026-12-05 | 交互 LOD 代理：GPU draw+cull −49%；静止哈希位级不变 | pipeline / shaders / gpu_resources |
+
+> 本索引只用于定位；各节正文是测量档案，不做改写。实现事实见
+> `ARCHITECTURE.md`，差距与优先级见 `PARITY_ROADMAP.md`。
+
 ## 1. 环境
 
 | 项目 | 取值 |
@@ -1405,3 +1447,307 @@ orbit 177k/s、瞬移恢复 1.10 s、预算反转 3 次，与 §29 的 451k / 17
 | 310k 开关组合冒烟 | `analyze_sched_log.py` PASS |
 
 无鼠标事件时相机路径不变，三场景深度哈希逐位一致。
+
+## 32. 目标帧率默认 60：死区随 target fps 换算（第 25 轮，2026-12-05）
+
+> 编号说明：任务书原文写 §31，但 §31 已被「点击聚焦操作器」占用，本节顺延为 §32。
+
+### 32.1 动机与机制
+
+§24/§29 已确立：**GPU draw 实测的 8 采样中位数 AIMD 是经过验证的默认控制器**，
+而 `--target-fps` 的帧时 AIMD（frameMs 超 deadline×1.10 收缩 / 低于 ×0.75
+增长）是被 present/捕获抖动污染的遗留路径。本轮将帧时分支**整体退役**，
+改为让 target fps 换算 GPU-draw AIMD 的死区：
+
+```
+deadline = 1000.0 / max(1.0, targetFps)
+shrinkAbove = deadline * 0.78     // 60 fps -> 13.0 ms
+growBelow  = deadline * 0.63     // 60 fps -> 10.5 ms
+```
+
+60 fps 时死区 = **13.0 / 10.5 ms，与旧固定值完全一致**——即默认行为数值
+不变，`--target-fps <fps>` 现在语义是"把 GPU-draw 控制器重定向到任意帧率"。
+`update()` 只剩单条 AIMD 路径（非 fixed-budget 钉死时运行），帧时分支连同
+`minBudget=256` / `maxBudget=500k` 配置项一起删除。
+
+CLI 语义变化（`features.h` X 表）：
+
+| 开关 | 语义 |
+|---|---|
+| `TargetFpsBudget` 默认值 | `false → true`，`targetFps` 默认 `0 → 60` |
+| `--target-fps <fps>` | 重定死区；**不再**关闭 AdaptiveBudget（二者协作） |
+| `--target-fps 0` / `--no-target-fps` | 回退固定死区 13.0/10.5 ms |
+| `--budget <n>` / `--fixed-budget` | 钉死预算（AIMD 不运行），语义不变 |
+| `--adaptive-budget` | 现在会**解除**此前的钉死（`--fixed-budget --adaptive-budget` 真正恢复自适应；此前是静默 no-op） |
+
+HUD Statistics 面板新增一行（钉死/关闭时不显示）：
+
+```
+Sched target    60 fps (GPU-draw deadzone 13.0-10.5 ms)
+```
+
+### 32.2 验证（RTX 2060 SUPER，目标 GPU 实测）
+
+| 门禁 | 结果 |
+|---|---|
+| stress_310k `--validate`（`--benchmark 6 --all-tiles`） | cull-outputs **PASS** visible=300752 submitted=300752；hide-instance **PASS** 300751（exit 0） |
+| occlusion_walls_proxy `--validate` | cull-outputs **PASS** 120000；hide-instance **PASS** 119999（exit 0） |
+| 310k `--motion-test --benchmark 6`（默认 60） | 预算 4096 → 7259 → 8192 单调爬到上限后稳定，ctrl 0.5–4.0 ms 全程低于 10.5，**零收缩、无振荡**——与 §29/§30 轨迹同型 |
+| 10M `--target-fps 240` 探针 | 死区换算 3.25/2.63 ms；ctrl 在 t≈1.28 s 越过 3.25 → 预算 8192 → 5030 → 1024 落到下限并钉住——证明死区确实随 target fps 生效 |
+| 310k `--budget 2000` | 预算恒 2000，AIMD 关闭（钉死语义不变） |
+| 310k `--fixed-budget --adaptive-budget` | 预算 4096 → 7259 → 8192 恢复爬坡（`--adaptive-budget` 解除钉死生效） |
+
+默认 60 fps 下的真实 `[sched]` 样例（310k settle 段）：
+
+```
+[sched] t=0.00 phase=settle active=4096 visible=0 total=310000 budget=4096 eff=1024 burst=0 draw=0.00 evict=0 evtotal=0 atiles=4 interacting=1 actual=1024 gpu=0.00 ctrl=0.00
+[sched] t=0.47 phase=settle active=78848 visible=66484 total=310000 budget=7259 eff=7259 burst=0 draw=0.35 evict=0 evtotal=0 atiles=77 interacting=0 actual=7259 gpu=0.71 ctrl=0.51
+[sched] t=0.72 phase=settle active=202480 visible=185040 total=310000 budget=8192 eff=8192 burst=0 draw=0.85 evict=0 evtotal=0 atiles=198 interacting=0 actual=8192 gpu=1.97 ctrl=1.67
+[sched] t=0.97 phase=settle active=310000 visible=300752 total=310000 budget=8192 eff=8192 burst=0 draw=1.45 evict=0 evtotal=0 atiles=303 interacting=0 actual=8192 gpu=3.26 ctrl=2.97
+```
+
+10M `--target-fps 240` 的收缩段（对比样例）：
+
+```
+[sched] t=1.03 phase=settle active=357376 ... budget=8192 ... ctrl=2.52
+[sched] t=1.28 phase=settle active=474112 ... budget=5030 ... ctrl=3.41   <- ctrl > 3.25 触发 ×0.85
+[sched] t=1.53 phase=settle active=507904 ... budget=1024 ... ctrl=3.87   <- 落到下限并钉住
+```
+
+注：本轮数据出自目标 GPU（RTX 2060 SUPER，GL 4.6.0 NVIDIA 610.88），
+非旧记录的 Intel iGPU 口径；`--validate` 单独运行不会自退出，须配合
+`--benchmark <n>`（文档 §7 协议）。
+
+## 33. Hi-Z tileVisible 回流调度（V 项遮挡，第 26 轮，2026-12-05）
+
+### 33.1 设计
+
+PARITY_ROADMAP §8.2 的 P0「V 项遮挡回流」：Hi-Z 每帧算出的
+`tileVisible` 此前只喂绘制 pass，调度（`ProgressiveScheduler`）拿不
+到遮挡信息，被遮 tile 与可见 tile 平等竞争流入预算。
+
+- **读回（Pipeline）**：`render()` 在 cull fence 之后立即用
+  `glCopyBufferSubData` 把 `tileVisibleSsbo` 快照进 **8-slot staging
+  环**（`tileCount × 4 B`/槽，GL_STREAM_READ，随该槽独立 fence）。
+  OSG 3.6.5 的 GLExtensions 未暴露该入口点，经 `wglGetProcAddress`
+  一次解析；解析失败 = 静默关闭回流（纯 hint 路径，不影响正确性）。
+- **消费（`pollTileVisibleMask`）**：从最旧槽起取第一个「fence 已
+  signalling 且未消费」的槽，`glGetBufferSubData` 转 0/1 字节；绝不
+  阻塞，过期若干帧属预期。allVisible 短路帧（phase 1 跳过）掩码全零
+  → 该次 poll 退化为"全部延后到第二趟"，仅损失排序收益，无正确性
+  影响。
+- **调度（`setTileOcclusionMask` + 两趟遍历）**：掩码是**纯排序输入**。
+  `update()` 的预算遍历分两趟过同一个优先序：第一趟激活 mask!=0 的
+  tile，第二趟收 mask==0 的余量；两趟均保留导航停走规则
+  （`_backfill == false` 遇 0 优先级即停）与工作集上限规则。
+  **永不因掩码跳过任何 tile**——回填始终覆盖全模型。这是外部调研
+  （PARITY_ROADMAP §8.4）的直接结论：遮挡掩码逐帧突变，硬门控会饿
+  死转向后的新区域（Cesium 语义 "stop refinement, not cull"）。
+- **接线**：帧循环在 `setViewProjection` 之后 poll（Hi-Z 特性开启
+  且模型有 tile 表才启用），成功即喂 scheduler；无每帧 GL 同步。
+- **遥测**：`occludedDeferredTiles()` = 未激活且掩码为 0 的 tile 数
+  （第二趟 backlog），基准结束摘要打印 `[sched] occlusion-deferred=%zu`。
+
+### 33.2 门禁与实测（RTX 2060 SUPER）
+
+| 门禁 | 结果 |
+|---|---|
+| stress_310k `--validate --benchmark 6 --all-tiles` | cull-outputs **PASS**（visible=300752 submitted=300752），hide-instance **PASS**（300751），exit 0 |
+| occlusion_walls_proxy `--validate --benchmark 6 --all-tiles` | cull-outputs **PASS**（visible=120000 submitted=120000），hide-instance **PASS**（119999），exit 0 |
+| occlusion_walls_proxy `--frame-hash --benchmark 4` × 2 | depth-hash 两次均为 `0xf4732ad1c2124dae`——**调度顺序变化不改变全激活后的深度图像**（激活单调 ⇒ 哈希一致） |
+| occlusion_walls_proxy `--motion-test --benchmark 10` | 结束时 `occlusion-deferred=0`（回填完成 + 结束相机为全视野无遮挡，符合预期） |
+| 近墙回填中：`--orbit-distance-scale 0.2 --budget 500 --benchmark 2` | `occlusion-deferred=3788`（第二趟 backlog 为真实遮挡：Hi-Z used=107/skipped=0，frustum 可见 1624/7500；active=59392/120000 时预算先落在可见 tile 上） |
+| 近墙充分回填：`--orbit-distance-scale 0.2 --benchmark 6` | active=120000/120000、`occlusion-deferred=0`——被遮 tile 只是**延后**，最终全部激活（"只重排不丢弃"端到端验证） |
+| 全视野（默认相机） | `occlusion-deferred=0`（无被遮 tile） |
+
+开销：`cull_poll` zone 平均 0.0095 ms/帧（310k，含掩码 poll 与既有
+GPU query poll）；staging 环显存 `tileCount × 4 × 8 B`（7.5k tile =
+240 KB），已计入 `glBufferBytes` 精确统计。
+
+注：Hi-Z 仅静止相机生效（运动期掩码退化为纯视锥 tile pass 输出），
+因此回流的真实收益在**静止回填排序**——用户空闲时被遮 tile 最后加
+载；导航期的 V 项由 `setViewProjection` 的视锥优先级 0 已覆盖。
+
+## 34. 交互期 LOD 代理降载（第 27 轮，2026-12-05）
+
+### 34.1 设计
+
+PARITY_ROADMAP §8.2 的 P0「渲染级降载」：Navisworks 语义
+"detail degrades while you interact, restores when idle"——预算只管
+流入，存量实例在交互期无降载，弱 GPU 回填完成后交互帧时超标。
+
+- **触发门（每帧）**：`main.cpp` 在 `setBackfill` 旁按
+  `idleMs < kInteractiveMs`（300 ms）判定交互，交互帧
+  `pipeline->setLodProxy(lodProxyPx)`（`--lod-proxy-px`，默认 2.0，
+  `--no-lod-proxy`/0 关闭），静止帧 arm 0——**静止图像位级不变**。
+  `renderPick` 恒 `allowProxy=false`，拾取永不降级。
+- **代理几何（零拷贝保留）**：upload 时构建 24 顶点单位立方体
+  （4 顶点/面、平面 oct 法线、外向 CCW 绕序），**独立 VAO/VBO/EBO**
+  （location 0/1 同布局），绝不触碰文件背书的 VBO。角点按模型顶点
+  同编码 `q = round(n·16383) − 16384`（q ∈ {−16384, −1}）——对**任意**
+  几何的 AABB 帧解码即得该几何 min / min+extent 角点，一个静态立方
+  体即成为所有实例几何的包围盒，无需逐几何代理网格。
+- **共享代理列表（binding 10）**：`proxyListSsbo`（instanceCount+1
+  uint，元素 0=计数）动态 SSBO，同帧由 cull 填充、draw 消费；
+  `reset.comp` 每帧清零计数。命令数组每槽扩为 geometryCount+1 条：
+  尾部追加 {count=36, baseInstance=0} 代理命令，绘制期经 MDI 字节
+  偏移（geometryCount×20 B）选取；`resetSlot` 派发随命令数组扩为
+  `max(geometryCount+1, tileCount)` 以覆盖代理命令的 instanceCount
+  清零（否则 legacy 文件 tileCount=0 时永不清零、逐帧累加）。
+- **cull 路由**：`appendVisible` 既有 `uLodPx` 分类块内，命中
+  （px < uLodPx）且 `uProxyCmdIndex != 0xFFFFFFFF` 时
+  `atomicAdd(proxy[0]) → proxy[1+slot]=i → atomicMax(代理命令
+  instanceCount)` 后 **return**——低于阈值的实例完全不进逐几何
+  compact 列表，紧凑列表占用只减不增。代理激活时 uLodPx 取代理阈值
+  （覆盖纯遥测值）。
+- **draw 二连 MDI**：主 MDI 照旧 drawcount=geometryCount；代理激活帧
+  追加 `uProxyDraw=0` + 立方体 VAO + 同一命令缓冲偏移处的单命令
+  MDI，随后复位 uProxyDraw=−1。`instance.vert` 代理路径经
+  `proxy[1+gl_InstanceID]` 解析实例、经 `inst.geometryId` 取几何记录
+  （全量路径二者恒等）——变换/颜色/法线/拾取 id 全部沿用，代理盒保
+  逐实例颜色与拾取语义。混合（hasColors）状态覆盖两条 MDI；
+  GL_TIME_ELAPSED 绘制查询覆盖两条 MDI（AIMD 看到真实绘制成本）。
+- **遥测**：`pollVisibleCount` 消费已 signalling 槽时顺带读回代理命令
+  instanceCount → `FrameStats::lastProxyCount`/`proxyCountMax`；基准
+  结束打印 `[lod-proxy] px=<f> last=<n> max=<n>`；HUD Statistics 新增
+  `LOD proxy <px> (interact)` 行。
+
+同轮修复（第 7 轮遗留，legacy 闸门暴露）：legacy 文件（无 tile 表）
+的激活 SSBO 按 `max(1, tileCount)` 分配（1 项），而 cull 旧路径按
+`tileActivation[inst.tileId]` 读 bucketId，逐帧 `glBufferSubData` 上
+传超尺寸失败（GL_INVALID_BUFFER_SIZE）→ 全场景静默剔为
+visible=0。现按 `max(tileCount, maxTileId+1)` 分配（实例扫描并入既
+有容量统计单趟）。tiled 文件 maxTileId < tileCount，行为与字节账目
+不变（回归已验证）。
+
+### 34.2 门禁与实测（RTX 2060 SUPER）
+
+| 门禁 | 结果 |
+|---|---|
+| stress_310k `--validate --benchmark 6 --all-tiles` | cull-outputs **PASS**（visible=300752 submitted=300752），hide-instance **PASS**（300751），exit 0 |
+| occlusion_walls_proxy `--validate --benchmark 6 --all-tiles` | cull-outputs **PASS**（visible=120000 submitted=120000），hide-instance **PASS**（119999），exit 0 |
+| **静止奇偶（Gate 2）**：stress_310k `--frame-hash --benchmark 4` A/B（默认代理开 vs `--no-lod-proxy`） | depth-hash 两次均为 **`0xd5f9527e26868a90`**——静止帧绝不降载，图像位级不变 |
+| **降载真实生效**：stress_10m `--motion-test --benchmark 10 --lod-proxy-px 4` | `[lod-proxy] px=4.0 last=2256973 max=2256973`（结束相位 pitch 交互中），`drawCalls=2`；交互帧 [sched] visible=0（全部走代理列表），静止段恢复 visible≈active |
+| **交互帧时 A/B**（同 motion 脚本，stress_10m） | orbit 期 t≈4.06：GPU draw+cull 最近采样 **5.35 ms（代理开）vs 10.45 ms（`--no-lod-proxy`）**（−49%，active 数相当 1.33M/1.30M）；pitch 末 t≈9.91：**9.09 ms vs 14.37 ms**（−37%），且代理开运行因绘制头寸释放，交互期激活多流 ~0.5M（结束 2.46M vs 1.96M）、AIMD 交互预算钳在 2845–4096 vs 跌至 1024 地板。墙钟两跑均 ~60 fps（present 封顶），收益体现在 GPU 绘制时间与预算头寸 |
+| legacy 文件（`--tile-size 0` 转换，无 tile 表）engagement | 修复前：`visible=0`、hide-instance FAIL（**先于本特性即坏**，代理关亦复现——激活 SSBO 尺寸 bug）；修复后：`--motion-test --lod-proxy-px 8 --orbit-distance-scale 10` → `[lod-proxy] last=120000 max=120000`、`drawCalls=2`、交互 visible=0 / 静止恢复 120000；`--validate` 双门禁 **PASS**（120000 / 119999） |
+| 彩色模型（DigitalHub_HZG，kFlagHasColors） | motion-test + 代理二连 MDI 正常（drawCalls=2），混合路径无异常；pick-test 文档坐标 `--pick-xy 500 300` 命中 instance=299124（stress_310k，拾取路径不降级） |
+
+开销：立方体静态 336 B 顶点/索引；`proxyListSsbo` 动态
+instanceCount×4 B（10M=40 MB，与 compact 列表同量级，已计入
+glBufferBytes）；交互帧 cull 每实例多一次 atomicAdd + 一次 SSBO 写
+（10M orbit 期 gpu-cull 0.32→0.33 ms，无感）。静止帧全路径零改动
+（reset 多清 1 条命令 + 代理计数）。
+
+语义边界：代理仅**交互期**降精度，永不减内容（Navisworks
+"degrades precision, not content"）；分类阈值 2 px 下 310k 默认视角
+无命中（`[lod-proxy] max=0`，符合 19 轮 0.6% 探测口径），10M 稠密
+场景 100% 命中（18 轮 <2 px=100% 口径）——收益随场景密度与视距
+自动出现。
+
+
+
+## 35. 空间 AABB 修复：tile/代理/排序与实例视锥（第 28 轮，2026-12-05）
+
+**症状**：S1_Electrical 近距观看时整批构件消失（远看正常），S1_Combined
+近距 Hi-Z 相比 --no-hiz 多剔 8,942 实例；用户报告"部分模型靠近反而没显示"。
+
+**根因**（两层，均已用文件级审计证实）：
+
+1. **转换器把世界空间包围当成"以实例平移点 t 为中心的球"**。
+   世界变换是 `world = R * (local * scale) + t`，而 IFC 管线（ifc2fbx）
+   把世界坐标烘进网格局部坐标——几何局部 AABB 可以离对象原点几十米
+   （S1_Electrical 实测最大 55.6 m）。旧代码按 `t ± scale*半对角线`
+   生成 tile AABB、2x2x2 代理盒与 Morton/物理 Cell 分桶，导出结果里
+   **6,629/19,875（33%）实例落在自己 tile 的 AABB 之外**、S1_Combined
+   **31,223/140,105（22%）**。远看整场景在视锥内（`uAllVisible` 捷径跳过
+   tile 门控）所以正常；近看 tile 门控生效 → 整 tile（约 1024 实例）
+   被误剔 → "靠近反而没显示"。这正是用户观察到的调度错觉。
+2. **viewer 的实例级视锥测试同样假设几何以 t 为中心**
+   （`dot(plane,t) < -2*scale`）。对局部坐标系远离原点的资产，真实
+   几何在视锥内而 t 在视锥外时实例被误剔；反之过绘。
+   修复过程中还发现新增的 GeometryRecords 块在 cull 程序里与既有
+   binding 5（tile 表）冲突——先绑几何再绑 tile，几何记录实际读到
+   tile 记录，剔除结果随机。几何记录改绑 binding 7（draw 程序仍用 5）。
+
+**修复**：
+- 转换器：Morton/物理 Cell 分桶、tile AABB、代理盒全部改用
+  `expandInstanceAabb`（8 角旋转的变换后局部 AABB；该函数已存在于
+  header 边界计算）。
+- viewer `cull.comp.glsl`：实例视锥改为真实世界包围球
+  （center = R*(localCenter*scale)+t，radius = 0.5*|extent|*|scale|，
+  保守），拾取路径共用同一测试。
+- 用修复后的 `fbx2fvm` 重转 11 个 IFC 资产（S1_* 与 DigitalHub_*，
+  含 S1_Combined 631 s 镶嵌）。
+
+**证据**：
+
+| 检查 | 修复前 | 修复后 |
+|---|---|---|
+| tile AABB 覆盖（S1_Electrical / S1_Combined） | 6,629 / 31,223 越界 | **0 / 0** |
+| 近距四配置深度哈希（Electrical 0.15×；默认/--no-hiz/--no-frustum/两者全关） | 不一致（误剔会改变图像） | **全部 `0x10de1a116ddbb14c`** |
+| S1_Combined 0.1×：默认 vs --no-hiz | 56,537 vs 65,479（−13.7%） | 37,160 vs 37,251，哈希同为 `0x267e9cfc5d87f7e1`（仅遮 91 实例） |
+| 合成模型回归（stress_310k / occlusion_walls_proxy） | `0xd5f9527e…` / `0xf4732ad1…` | **同左，未变** |
+| validate（310k / walls / Electrical / Combined / CurtainWall） | — | 全部 cull-outputs + hide-instance **PASS** |
+
+**资产目录刷新**：15 个 FVM 全部用
+`--all-tiles --benchmark 3 --frame-hash --no-hud` 重算基线；除
+`S1_CurtainWall`（旧基线来自误剔可见几何的构建，新基线
+`0x6af82854d8af915e`）外，其余哈希与旧目录一致——说明修复只恢复
+了本该可见的几何，没有改变正确画面。
+
+**持久决策**：任何世界空间包围（tile、代理、调度距离、实例剔除）
+必须使用变换后的局部 AABB（`expandInstanceAabb` / 着色器内等价的
+包围球），**不得假设几何以实例原点为中心**；FBX/IFC 资产的局部
+坐标系是任意物模型局部系。cull 程序的 binding 5 是 tile 表，
+几何记录在 binding 7。
+
+## 36. 交互手感对齐：轨道中心解耦 + 光标缩放（第 29 轮，2026-12-05）
+
+**需求**（用户验收口径）：
+- 左键点击点 = 旋转中心，但点击瞬间**不得改变视角**（eye/focus/朝向全部不动）。
+- 滚轮以**鼠标位置**为缩放中心（Navisworks 手感）。
+- 中键按下即开始平移，同样不得跳变。
+
+**根因**：旧 `setPivot` 重推 yaw/pitch/distance 保持 `eye()` 不变，但
+把 `focus` 移到点击点；viewer 的看向方向是 `eye -> focus`，所以点击
+非屏幕中心的点会让整幅画面瞬间转向该点——这就是"左键点击改变视角"。
+（第 31 轮只验证了 eye 不动，没有验证朝向。）
+
+**修复**：把**轨道中心 `pivot` 与看向目标 `focus` 解耦**：
+- `setPivot(p)` 只写 `pivot = p`，eye/focus/yaw/pitch/distance 全不动，
+  点击前后图像逐位一致；未命中恢复上次轨道中心，同样不动视角。
+- `orbit(dx,dy)` 改为绕 `pivot` 的刚体旋转：yaw 绕世界 Z、pitch 绕
+  偏航后的相机右轴，eye 与 focus 同时绕 pivot 旋转
+  （`focus' = pivot + q*(focus-pivot)`），yaw/pitch 由旋转后的方向重建。
+  `pivot == focus` 时与旧参数化逐位等价（数值验证 1e-16；符号修正：
+  世界 Z 角取 -dyaw）。
+- `pan` 同时平移 focus 与 pivot；`zoomAt` 以光标视线与焦点平面交点 P
+  做相似变换（focus/pivot/eye 同因子），视方向不变；中心缩放保 pivot。
+- 模型加载与 `F` 键重置 pivot = focus = 模型中心。
+
+**点击语义（第 29 轮最终版，用户验收口径）**：
+- **按下（PUSH）即拾取并设轨道中心**为按下位置对应的表面点（未命中则
+  保持当前中心）；`setPivot` 只写 pivot，eye/focus/朝向不变，所以按下
+  不改变视角，后续拖拽精确绕"按下的位置"旋转；
+- **拖拽只导航**：手势期间中心恒定（不再在拖拽中重拾中心），也不改变
+  选中高亮；
+- **点击（按下+抬起、位移 ≤3 px）才提交 pick**：选中高亮 + 属性打印
+  （使用按下时的拾取结果，不重复渲染 pick pass）；
+- 在 HUD 上按下不启动相机手势、光标跨过面板不累积位移增量。
+
+**注入验证**（Win32 PostMessage 到 viewer 窗口，S1_Electrical）：
+- 点击 (533,426)：`[pick] click -> instance 16912, orbit-centre
+  (22.26, 51.65, 32.34)`，视角不动；
+- 按下 (600,400)→拖到 (630,415)→松开：**无拾取日志**，中心不变，
+  仅旋转；
+- 再点击 (533,426)：`miss (centre kept)`，中心保持 (22.26, 51.65,
+  32.34)。
+
+**门禁**：Release 构建通过；`--pick-test` 新增 eye-drift / view-drift
+输出——S1_Electrical 在 pitch 0.15/0.35/1.2/1.45/1.5 rad、命中与未命中
+场景下均为 **eye-drift 0.000000 / view-drift 0.000000 deg**（命中时
+orbit-centre 变为拾取点，focus 不变）；`stress_310k --validate` 双 PASS。
+
+**说明**：此前"左键不跳变"的描述只对 eye 成立——朝向跳变正是本次
+修复的对象。轨道旋转改为绕拾取点后，`--motion-test` 脚本不受影响
+（脚本直接赋值 yaw/pitch，不经 `orbit`）。
