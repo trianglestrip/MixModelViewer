@@ -1934,3 +1934,31 @@ resolve，帧循环无需额外 pass；拾取仍走独立的 1x1 R32UI FBO。
 
 **说明**：显示模式是纯输出端状态，不改 FVM、剔除与调度；默认 shaded 的
 深度哈希与门禁口径完全不变（run_gates 5/5）。
+
+
+## 43. P1 多选 / 隔离：per-instance SSBO 掩码（第 36 轮，2026-12-06）
+
+**实现**：选择状态从 `uSelectedId` 单值升级为 **per-instance uint 掩码**
+（`UploadedBuffers::selectionSsbo`，binding 11）：
+
+- 只在选择变化时整块 `glBufferSubData`（310k 实例 = 1.2 MB），帧循环零上传；
+- 绘制 program 的 fragment 阶段按 `vInstanceId` 读掩码做高亮 tint
+  （替代原 `uSelectedId` uniform，`Pipeline::render` 不再收 selectedId）；
+- cull program 新增 `uIsolate`：为 1 时非选中实例在 tile/legacy 两条路径
+  都被提前丢弃，`allowProxy` 与剔除外的一切逻辑不变；
+- 交互：点击=替换集合；**Ctrl+点击=切换成员**（修饰键在 PUSH 捕获）；
+  `I` 切换隔离、`C` 清空、`H` 隐藏所有选中、`R` 全部恢复；HUD 显示
+  `Selected N (isolated)`；
+- 模型加载时清空掩码并关闭隔离，避免新场景带着旧选择打开。
+
+**门禁**：新增 `--isolate-test`（已并入 `run_gates.py`）：
+
+| 检查 | 结果 |
+|---|---|
+| 选择全部 + 隔离 | 可见数 == 无隔离基线（stress_310k：299,728） |
+| 只选 1 个实例 + 隔离 | 可见数 ≤ 1（实测 1） |
+| 清空掩码 + 关闭隔离 | 恢复基线 |
+| `run_gates.py` | 6/6 PASS（新增 isolate-test） |
+
+**已知边界**：矩形框选、子树选择未做（需要全尺寸 id pass 与转换器节点
+路径）；当前逐点多选已覆盖选择集/隔离的核心工作流。

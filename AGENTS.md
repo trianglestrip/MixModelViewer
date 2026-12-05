@@ -124,15 +124,16 @@ use the Visual Studio generator.
 - 已落地 P1：物理 Cell 分桶（第 7 轮）、几何去重（第 8 轮）、网格整形/自动
   背面剔除（第 7 轮）、属性 blob tile 序（第 8 轮）、P=f(D,A,V) 调度
   （第 7 轮）、活跃集驱逐（第 21 轮）、feature bus 解耦（第 23 轮）、
-  target fps 默认 60 死区换算（第 25 轮）、显示模式（第 35 轮）。
-- 开放差距（top）：多选/隔离、SSAO、逐面材质/纹理、大网格拆分、
+  target fps 默认 60 死区换算（第 25 轮）、显示模式（第 35 轮）、
+  多选/隔离（第 36 轮，矩形框选与子树仍开放）。
+- 开放差距（top）：矩形框选/子树选择、SSAO、逐面材质/纹理、大网格拆分、
   预测性 IO/out-of-core（P1）；排序透明、剖切、背景/光控、显存回收（P2）。
   详见 `PARITY_ROADMAP §2`。
 - 操作约定：
   - 构建命令见 §2；改 C++ 后必须真实编译 Release。
-  - 一键门禁：`python tools/run_gates.py`（validate 双模型 + pick-test 相机
-    漂移 + frame-hash 确定性，任一失败退出码非 0）。`--validate` /
-    `--pick-test` 现在也以退出码报告 PASS/FAIL，脚本可直接依赖。
+  - 一键门禁：`python tools/run_gates.py`（validate 三模型 + isolate-test +
+    pick-test 相机漂移 + frame-hash 确定性，任一失败退出码非 0）。`--validate` /
+    `--pick-test` / `--isolate-test` 现在也以退出码报告 PASS/FAIL，脚本可直接依赖。
   - 剔除/复位/调度改动后跑
     `fvm_viewer.exe <model>.fvm --validate --benchmark 6 --all-tiles`
     （stress_310k 与 occlusion_walls_proxy），要求 cull-outputs + hide-instance
@@ -240,6 +241,12 @@ use the Visual Studio generator.
   语义不变，跳过特征边叠加）；单色在 frag 用 `uMono` 把 albedo 换成中性
   灰、保留 PBR；`--display shaded|edges|wireframe|mono`，HUD 增设单选 +
   Feature edges 复选框。四种模式均 60 fps（`BENCHMARK §42`）。
+- 第 36 轮：P1 多选/隔离。选择状态升级为 per-instance uint 掩码
+  （`selectionSsbo`，binding 11），仅在变化时整块上传；fragment 按
+  `vInstanceId` 做 tint（`uSelectedId` 移除），cull 新增 `uIsolate`
+  丢弃非选中实例。交互：点击替换、Ctrl+点击切换、`I` 隔离、`C` 清空、
+  `H` 隐藏全部选中；模型加载清空掩码。新增 `--isolate-test` 门禁
+  （全选=基线、单选≤1），`run_gates.py` 6/6（`BENCHMARK §43`）。
 
 ## 7. Git workflow
 

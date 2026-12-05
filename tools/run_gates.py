@@ -55,6 +55,18 @@ def main():
         report(f"validate {model}", ok,
                f" ({lines[0].strip() if lines else 'no validate output'})")
 
+    # 1b) Multi-select / isolate: select-all must reproduce the baseline
+    #     visible count and a one-instance selection may leave at most one.
+    iso_model = OUT / "stress_310k.fvm"
+    if not iso_model.exists():
+        print("[gates] isolate-test: SKIP (missing asset)")
+    else:
+        proc = run([str(iso_model), "--isolate-test", "--benchmark", "4",
+                    "--all-tiles", "--no-hud"])
+        ok = proc.returncode == 0 and "[isolate-test]" in proc.stdout and \
+            "PASS" in proc.stdout
+        report("isolate-test stress_310k.fvm", ok)
+
     # 2) Pick: the picked click must not move eye or view direction.
     pick_model = next((OUT / m for m in ("stress_310k.fvm",
                                          "occlusion_walls_proxy.fvm",

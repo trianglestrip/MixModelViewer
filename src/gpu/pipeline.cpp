@@ -247,7 +247,6 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uViewProjDraw = uniformLocation(g, s.draw, "uViewProj");
     s.uViewProjPick = uniformLocation(g, s.pick, "uViewProj");
     s.uCameraPos = uniformLocation(g, s.draw, "uCameraPos");
-    s.uSelectedId = uniformLocation(g, s.draw, "uSelectedId");
     s.uHasColors = uniformLocation(g, s.draw, "uHasColors");
     s.uHasColorsPick = uniformLocation(g, s.pick, "uHasColors");
     s.uLodPx = uniformLocation(g, s.cull, "uLodPx");
@@ -259,6 +258,7 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uEdgeCmdBase = uniformLocation(g, s.cull, "uEdgeCmdBase");
     s.uEdgeMode = uniformLocation(g, s.draw, "uEdgeMode");
     s.uMono = uniformLocation(g, s.draw, "uMono");
+    s.uIsolate = uniformLocation(g, s.cull, "uIsolate");
     s.uRoughness = uniformLocation(g, s.draw, "uRoughness");
     s.uMetalness = uniformLocation(g, s.draw, "uMetalness");
     s.ready = true;
@@ -301,7 +301,6 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _uViewProjDraw = s.uViewProjDraw;
         _uViewProjPick = s.uViewProjPick;
         _uCameraPos = s.uCameraPos;
-        _uSelectedId = s.uSelectedId;
         _uHasColors = s.uHasColors;
         _uRoughness = s.uRoughness;
         _uMetalness = s.uMetalness;
@@ -311,6 +310,7 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _uEdgeCmdBase = s.uEdgeCmdBase;
         _uEdgeMode = s.uEdgeMode;
         _uMono = s.uMono;
+        _uIsolate = s.uIsolate;
     }
 
     _ringCounts.assign(std::max<size_t>(1, _buffers.geometryCount), 0);
@@ -644,6 +644,9 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
     // Shared proxy list (binding 10): only written when uProxyCmdIndex is
     // enabled, always bound so the block is never unbound.
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, _buffers.proxyListSsbo);
+    // Selection mask (binding 11): isolate mode gates the per-instance work
+    // in this dispatch, so it must be bound here and in the draw pass.
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, _buffers.selectionSsbo);
     {
         const SharedPrograms& sp = sharedPrograms();
         // Interaction LOD proxy: while armed this frame, uLodPx becomes the
@@ -687,6 +690,8 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
             (_buffers.tileSize + 127) / 128);
         g->glUniform1ui(_uGroupsPerTile, std::max<uint32_t>(groupsPerTile, 1u));
     }
+    if (_uIsolate >= 0)
+        g->glUniform1ui(_uIsolate, _isolate ? 1u : 0u);
     if (!tileActivation.empty())
     {
         // Activation flags go through an SSBO (binding 8) instead of a
@@ -733,7 +738,7 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
 void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
                       const float frustum[24], const float cameraPos[3],
                       const std::vector<uint8_t>& tileActivation,
-                      uint32_t selectedId, const PbrStyle& pbr)
+                      const PbrStyle& pbr)
 {
     if (!_initialized) return;
 
@@ -810,7 +815,6 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     g->glUseProgram(_drawProgram);
     if (_uViewProjDraw >= 0) g->glUniformMatrix4fv(_uViewProjDraw, 1, GL_FALSE, viewProj);
     if (_uCameraPos >= 0) g->glUniform3fv(_uCameraPos, 1, cameraPos);
-    if (_uSelectedId >= 0) g->glUniform1ui(_uSelectedId, selectedId);
     if (_uHasColors >= 0) g->glUniform1i(_uHasColors, _buffers.hasColors ? 1 : 0);
     if (_uRoughness >= 0) g->glUniform1f(_uRoughness, pbr.roughness);
     if (_uMetalness >= 0) g->glUniform1f(_uMetalness, pbr.metalness);
@@ -825,6 +829,9 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, _buffers.colorSsbo);
     // Proxy instance list (binding 10), read by the proxy vertex path only.
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, _buffers.proxyListSsbo);
+    // Selection mask (binding 11), read by the fragment stage for the
+    // multi-select highlight tint.
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, _buffers.selectionSsbo);
 
     // Interaction LOD proxy (PARITY_ROADMAP 8.2 P0): same decision the cull
     // pass used, so the routing and the draw can never disagree.
@@ -1236,6 +1243,17 @@ void Pipeline::setVisible(uint32_t instanceId, bool visible, osg::GLExtensions* 
     g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.instanceSsbo);
     g->glBufferSubData(GL_SHADER_STORAGE_BUFFER,
                        static_cast<GLintptr>(offset), sizeof(uint32_t), &value);
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+}
+
+void Pipeline::uploadSelection(osg::GLExtensions* g, const uint32_t* mask, size_t count)
+{
+    if (!_initialized || !_buffers.selectionSsbo) return;
+    const size_t n = std::min(count, _buffers.instanceCount);
+    if (n == 0) return;
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.selectionSsbo);
+    g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                       static_cast<GLsizeiptr>(n * sizeof(uint32_t)), mask);
     g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 }
 

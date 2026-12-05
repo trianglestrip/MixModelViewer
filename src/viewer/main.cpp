@@ -310,7 +310,7 @@ static void printUsage()
         "[--all-tiles] [--pick-test] [--validate] "
         "[--orbit-distance-scale <f>] [--hud-font-size <px>] "
         "[--profile-log <path.csv>] "
-        "[--switch-to <model> --after <seconds>]\n"
+        "[--switch-to <model> --after <seconds>] [--isolate-test]\n"
         "Optimization switches (see features.h / FVM_VIEWER_FEATURES): "
         "[--gpu-hiz|--no-hiz] [--no-hud] [--frame-hash] [--motion-test|"
         "--no-telemetry] [--no-present] [--lod-probe] [--lod-px <f>] "
@@ -347,8 +347,10 @@ static void printUsage()
         "Without a model argument the viewer starts empty with a file picker; "
         "select an FVM in the HUD panel (FBX entries are converted on demand).\n"
         "Controls: LMB press sets the orbit centre (view unchanged), "
-        "LMB drag orbit, LMB click pick+highlight, MMB drag pan, wheel zoom at cursor, "
-        "F refocus on model bounds center, H hide, R restore, P properties, ESC quit.\n"
+        "LMB drag orbit, LMB click pick+highlight, Ctrl+click toggle selection, "
+        "MMB drag pan, wheel zoom at cursor, "
+        "F refocus on model bounds center, H hide selected, I isolate selection, "
+        "C clear selection, R restore, P properties, ESC quit.\n"
         "--switch-to drives that same HUD-click load path headlessly after a "
         "delay, for CI/verification without GUI input.\n");
 }
@@ -378,6 +380,7 @@ int main(int argc, char** argv)
     bool allTiles = false;
     bool pickTest = false;
     bool validate = false;
+    bool isolateTest = false;
     float orbitDistanceScale = 1.0f;
     float orbitPitch = 0.35f;
     float hudFontSize = 16.0f; // HUD text size in px (restored default)
@@ -407,6 +410,7 @@ int main(int argc, char** argv)
         else if (arg == "--all-tiles") allTiles = true;
         else if (arg == "--pick-test") pickTest = true;
         else if (arg == "--validate") validate = true;
+        else if (arg == "--isolate-test") isolateTest = true;
         else if (arg == "--pbr-rough" && i + 1 < argc)
             pbrRoughness = std::clamp(std::atof(argv[++i]), 0.0, 1.0);
         else if (arg == "--pbr-metal" && i + 1 < argc)
@@ -828,6 +832,16 @@ int main(int argc, char** argv)
     viewer::vec3 modelCenter = center;
     float modelDefaultDistance = camera.distance;
     uint32_t selectedId = 0xffffffffu;
+    // Multi-select (roadmap P1): one uint per instance, uploaded on change.
+    // selectedId remains "last picked" for the property panel/HUD; the mask
+    // is the multi-selection truth used for the tint and isolate mode.
+    std::vector<uint32_t> selectionMask;
+    size_t selectionCount = 0;
+    bool isolateMode = false;
+    // Ctrl held when the current press started: click toggles membership
+    // instead of replacing the set (captured at PUSH because the release
+    // event may arrive with different modifiers).
+    bool pressAdditive = false;
     bool dragging = false;
     // Button held when the drag started (OSG button mask). MMB drag pans,
     // everything else orbits. A LEFT press sets the orbit centre at the
@@ -862,6 +876,39 @@ int main(int argc, char** argv)
     fvm::Signal<const std::string&> modelLoaded;
     fvm::Signal<> conversionFinished;
     fvm::Signal<uint32_t> instancePicked;
+
+    // Selection commit shared by the interactive click and the headless
+    // pick test. additive=false replaces the whole set (Navisworks "select");
+    // additive=true (Ctrl held at press time) toggles one instance. The mask
+    // uploads immediately - once per click, never per frame.
+    auto selectInstance = [&](uint32_t id, bool additive) {
+        if (id >= model.instanceCount()) return;
+        if (selectionMask.size() != model.instanceCount())
+            selectionMask.assign(model.instanceCount(), 0);
+        if (!additive)
+        {
+            if (selectionCount > 0)
+                std::fill(selectionMask.begin(), selectionMask.end(), 0u);
+            selectionMask[id] = 1u;
+            selectionCount = 1;
+        }
+        else if (selectionMask[id] != 0u)
+        {
+            selectionMask[id] = 0u;
+            if (selectionCount > 0) --selectionCount;
+        }
+        else
+        {
+            selectionMask[id] = 1u;
+            ++selectionCount;
+        }
+        selectedId = id;
+        if (pipeline)
+            pipeline->uploadSelection(g, selectionMask.data(), selectionMask.size());
+        std::printf("[select] instance %u %s, selected=%zu%s\n", id,
+                    additive ? "toggled" : "replaced", selectionCount,
+                    isolateMode ? " (isolate on)" : "");
+    };
 
     // Pixel pick: resolve a screen pixel to an instance and a world point,
     // and re-seat the orbit pivot there (the camera view does not change).
@@ -906,7 +953,7 @@ int main(int argc, char** argv)
         }
         if (commitSelection)
         {
-            selectedId = encoded - 1u;
+            selectInstance(encoded - 1u, false);
             instancePicked.emit(selectedId);
         }
         viewer::vec3 hitWorld;
@@ -981,6 +1028,8 @@ int main(int argc, char** argv)
                 }
                 dragging = true;
                 dragButtonMask = ev->getButtonMask();
+                pressAdditive =
+                    (ev->getModKeyMask() & osgGA::GUIEventAdapter::MODKEY_CTRL) != 0;
                 lastX = ev->getX(); lastY = ev->getY();
                 pressX = ev->getX(); pressY = ev->getY();
                 gestureMoved = false;
@@ -1049,7 +1098,7 @@ int main(int argc, char** argv)
                 {
                     if (pressEncoded != 0)
                     {
-                        selectedId = pressEncoded - 1u;
+                        selectInstance(pressEncoded - 1u, pressAdditive);
                         instancePicked.emit(selectedId);
                         std::printf("[pick] click (%d,%d) -> instance %u, orbit-centre "
                                     "(%.2f, %.2f, %.2f) dist %.2f\n",
@@ -1089,11 +1138,39 @@ int main(int argc, char** argv)
                 switch (ev->getKey())
                 {
                 case 'h': case 'H':
-                    if (selectedId != 0xffffffffu && pipeline)
+                    if (pipeline && selectionCount > 0 &&
+                        selectionMask.size() == model.instanceCount())
+                    {
+                        for (uint32_t i = 0; i < model.instanceCount(); ++i)
+                            if (selectionMask[i] != 0u)
+                                pipeline->setVisible(i, false, g);
+                        std::printf("[input] hid %zu selected instance(s)\n",
+                                    selectionCount);
+                    }
+                    else if (selectedId != 0xffffffffu && pipeline)
                     {
                         pipeline->setVisible(selectedId, false, g);
                         std::printf("[input] hid instance %u\n", selectedId);
                     }
+                    break;
+                case 'i': case 'I':
+                    // Isolate = the cull pass drops everything outside the
+                    // selection. Highlight-only when off; the mask itself is
+                    // untouched, so toggling back restores the full scene.
+                    isolateMode = !isolateMode;
+                    if (pipeline) pipeline->setIsolate(isolateMode);
+                    std::printf("[input] isolate %s (%zu selected)\n",
+                                isolateMode ? "on" : "off", selectionCount);
+                    break;
+                case 'c': case 'C':
+                    if (!selectionMask.empty())
+                        std::fill(selectionMask.begin(), selectionMask.end(), 0u);
+                    selectionCount = 0;
+                    selectedId = 0xffffffffu;
+                    if (pipeline)
+                        pipeline->uploadSelection(g, selectionMask.data(),
+                                                  selectionMask.size());
+                    std::printf("[input] selection cleared\n");
                     break;
                 case 'r': case 'R':
                     if (pipeline)
@@ -1209,6 +1286,16 @@ int main(int argc, char** argv)
         modelCenter = c;
         modelDefaultDistance = camera.distance;
         selectedId = 0xffffffffu;
+        // Multi-select belongs to the previous model: drop the mask and the
+        // isolate flag so the scene never opens half-selected.
+        selectionMask.assign(model.instanceCount(), 0);
+        selectionCount = 0;
+        isolateMode = false;
+        if (pipeline)
+        {
+            pipeline->setIsolate(false);
+            pipeline->uploadSelection(g, selectionMask.data(), selectionMask.size());
+        }
         modelPath = path;
         const double loadTotalMs = std::chrono::duration<double, std::milli>(
             std::chrono::high_resolution_clock::now() - loadStart).count();
@@ -1563,7 +1650,7 @@ int main(int argc, char** argv)
             {
                 FVM_SCOPED_TIMER("render");
                 const gpu::Pipeline::PbrStyle pbr{pbrRoughness, pbrMetalness};
-                pipeline->render(g, viewProj, frustum, &eyePos.x, activation, selectedId, pbr);
+                pipeline->render(g, viewProj, frustum, &eyePos.x, activation, pbr);
             }
             if (features.is(viewer::Feature::HizOcclusion))
             {
@@ -1709,6 +1796,8 @@ int main(int argc, char** argv)
                     ImGui::Text("Edges          %s", model.hasEdges() ? "on" : "n/a (no edge section)");
                 if (features.is(viewer::Feature::Msaa))
                     ImGui::Text("MSAA           %d samples", static_cast<int>(grantedSamples));
+                ImGui::Text("Selected       %zu%s", selectionCount,
+                            isolateMode ? " (isolated)" : "");
                 // Display mode (roadmap P1): shaded / wireframe / monochrome,
                 // plus an independent feature-edge overlay checkbox.
                 ImGui::Separator();
@@ -2044,7 +2133,7 @@ int main(int argc, char** argv)
             const gpu::Pipeline::PbrStyle pbr{pbrRoughness, pbrMetalness};
             pipeline->render(g, viewProj, frustum, &eyePos.x,
                              drainActivation ? *drainActivation : std::vector<uint8_t>(),
-                             selectedId, pbr);
+                             pbr);
         }
 
         // Consistency gate for the cull outputs. The per-frame reset must
@@ -2079,7 +2168,7 @@ int main(int argc, char** argv)
             pipeline->render(g, viewProj, frustum, &eyePos.x,
                              scheduler ? scheduler->update(drainEye)
                                        : std::vector<uint8_t>(),
-                             selectedId, pbr);
+                             pbr);
             uint64_t afterHide = 0;
             uint64_t afterHideSubmitted = 0;
             const bool hideOk = pipeline->validateVisibleCounts(g, &validationError,
@@ -2098,6 +2187,56 @@ int main(int argc, char** argv)
             }
             pipeline->setVisible(victim, true, g);
         }
+    }
+
+    if (isolateTest && pipeline && model.instanceCount() > 0)
+    {
+        // Multi-select / isolate gate (roadmap P1): the selection mask is a
+        // GPU SSBO, so the only trustworthy check is the cull output itself.
+        // Select-all must reproduce the baseline exactly; a single-instance
+        // selection can leave at most one visible instance.
+        const float isoEye[3] = {eyePos.x, eyePos.y, eyePos.z};
+        const std::vector<uint8_t>* isoAct = nullptr;
+        if (scheduler)
+        {
+            for (int guard = 0; guard < 65536 && !scheduler->complete(); ++guard)
+                isoAct = &scheduler->update(isoEye);
+            if (!isoAct) isoAct = &scheduler->update(isoEye);
+        }
+        const gpu::Pipeline::PbrStyle pbr{pbrRoughness, pbrMetalness};
+        auto renderAndCount = [&]() -> uint64_t {
+            pipeline->render(g, viewProj, frustum, &eyePos.x,
+                             isoAct ? *isoAct : std::vector<uint8_t>(), pbr);
+            return pipeline->readVisibleCount(g);
+        };
+        std::vector<uint32_t> mask(model.instanceCount(), 0);
+        pipeline->setIsolate(false);
+        pipeline->uploadSelection(g, mask.data(), mask.size());
+        const uint64_t baseline = renderAndCount();
+
+        std::fill(mask.begin(), mask.end(), 1u);
+        pipeline->uploadSelection(g, mask.data(), mask.size());
+        pipeline->setIsolate(true);
+        const uint64_t allSelected = renderAndCount();
+
+        std::fill(mask.begin(), mask.end(), 0u);
+        const uint32_t one = static_cast<uint32_t>(model.instanceCount() / 2);
+        mask[one] = 1u;
+        pipeline->uploadSelection(g, mask.data(), mask.size());
+        const uint64_t single = renderAndCount();
+
+        std::fill(mask.begin(), mask.end(), 0u);
+        pipeline->uploadSelection(g, mask.data(), mask.size());
+        pipeline->setIsolate(false);
+        renderAndCount();
+
+        const bool isoOk = allSelected == baseline && single <= 1;
+        std::printf("[isolate-test] baseline=%llu all-selected=%llu single=%llu %s\n",
+                    static_cast<unsigned long long>(baseline),
+                    static_cast<unsigned long long>(allSelected),
+                    static_cast<unsigned long long>(single),
+                    isoOk ? "PASS" : "FAIL");
+        if (!isoOk) exitCode = 1;
     }
 
     if (hudReady)

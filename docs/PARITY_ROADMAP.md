@@ -50,7 +50,7 @@
 | **P0** | **V 项遮挡回流** —— 已落地（第 26 轮） | Hi-Z `tileVisible` 经 8 槽 staging 环（WGL 解析 `glCopyBufferSubData`）非阻塞回流；调度两趟遍历，mask!=0 先、mask==0 后 | **只重排不丢弃**，回填始终覆盖全模型；导航期 V 项仍由视锥优先级 0 覆盖；allVisible 短路帧掩码全零只损失一次排序 | 无格式改动；详见 `BENCHMARK §33` |
 | **P0** | **渲染级降载** —— 已落地（第 27 轮） | 交互帧（idle<300 ms）低于 `--lod-proxy-px`（默认 2.0）的实例路由到共享代理列表，第二条 MDI 绘制单位立方体；静止帧恢复全量 | 降精度不减内容；`renderPick` 永不降级；静止图像位级不变（`--frame-hash` 同哈希） | 无格式改动；详见 `BENCHMARK §34` |
 | **P1** | 显示模式切换 —— 已落地（第 35 轮） | `gpu::DisplayMode`：Shaded / Wireframe（`glPolygonMode GL_LINE`）/ Mono（`uMono` 中性 albedo）；`--display` + HUD 单选；特征边为独立叠加开关 | 纯输出端状态：不改 FVM、剔除与调度；线框自动跳过特征边叠加 | 无格式改动；详见 `BENCHMARK §42` |
-| **P1** | 多选 / 选择集 / 隔离 / 子树操作 | 单实例 pick + `uSelectedId` 单值 tint + 单实例 hidden 位 | 选择状态升级为 per-instance SSBO 位掩码；矩形选择用临时全尺寸 id pass 或 skew 逐像素；隔离=掩码取反批量写；子树依赖转换器保留节点路径 | 选中色覆盖可沿用 tint；与流式/剔除不冲突 |
+| **P1** | 多选 / 选择集 / 隔离 —— 部分落地（第 36 轮） | per-instance uint 掩码 SSBO（binding 11），仅在选择变化时上传；fragment 按实例 id 做高亮 tint，cull 按 `uIsolate` 丢弃非选中；点击替换、Ctrl+点击切换、`I` 隔离、`C` 清空、`H` 隐藏选中；`--isolate-test` 门禁 | 矩形框选与子树选择仍开放（需全尺寸 id pass、转换器节点路径）；选择集持久化未做 | 详见 `BENCHMARK §43` |
 | **P1** | SSAO / 环境光遮蔽 | 无 | 复用 Hi-Z 深度金字塔 + 顶点 oct 法线，半分辨率 AO pass + blur 乘 ambient | Hi-Z 金字塔已存在 |
 | **P1** | 逐面材质 / 纹理（完整渲染模式） | 实例颜色取首个材质 base color；无纹理 | 按材质分片几何（face group → sub-geometry）；纹理需 atlas/bindless 材质表；dedup 键需纳入材质 id | 影响几何分段与去重键 |
 | **P1** | 大网格拆分 | tile 粒度受单个大网格限制 | 先流形拆分再空间拆分，使真实 CAD 资产的 tile AABB 保持紧致 | 转换器；边抽取可复用邻接分析 |
@@ -103,6 +103,7 @@
 | 着色加边（特征边 section 13 + 独立 LINES pass） | 第 33 轮 | `BENCHMARK §40` |
 | MSAA（`--msaa` + 深度子系统隔离） | 第 34 轮 | `BENCHMARK §41` |
 | 显示模式（着色 / 线框 / 单色 + HUD 单选） | 第 35 轮 | `BENCHMARK §42` |
+| 多选掩码 + 隔离（`--isolate-test` 门禁） | 第 36 轮 | `BENCHMARK §43` |
 
 **持久决策（不要重新讨论）**
 

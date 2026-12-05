@@ -7,16 +7,18 @@ flat in vec4 vColor;
 flat in uint vTriColorFirst;
 flat in uint vTriColorCount;
 
-layout(std430, binding = 12) readonly buffer Selection {
-    uint selectedMask[];
-};
 layout(std430, binding = 9) readonly buffer TriColors {
     uint triColors[];
 };
 
+// Per-instance selection mask (binding 11), uploaded on selection changes.
+// Multi-select highlight reads it by the flat instance id the vertex stage
+// forwards, so no per-frame uniform is needed.
+layout(std430, binding = 11) readonly buffer Selection {
+    uint selection[];
+};
+
 uniform vec3 uCameraPos;
-uniform uint uSelectedId;
-uniform int uUseSelectionMask;
 // Feature-edge pass (roadmap P0 "shaded with edges"): 1 = flat edge color,
 // no lighting. The edge pass shares program/vertex stage with the triangle
 // pass, so this switch is cheaper than a second draw program.
@@ -151,11 +153,7 @@ void main()
     // Tone map and encode gamma; alpha stays authored sRGB.
     vec3 color = linearToSrgb(acesTonemap(linear));
 
-    bool isSel = (vInstanceId == uSelectedId);
-    if (uUseSelectionMask != 0 && vInstanceId < selectedMask.length()) {
-        isSel = isSel || (selectedMask[vInstanceId] != 0u);
-    }
-    if (isSel) {
+    if (selection[vInstanceId] != 0u) {
         color = mix(color, vec3(1.0, 0.65, 0.15), 0.65);
     }
 

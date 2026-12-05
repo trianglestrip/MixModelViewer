@@ -134,7 +134,6 @@ public:
     void render(osg::GLExtensions* g, const float viewProj[16],
                 const float frustum[24], const float cameraPos[3],
                 const std::vector<uint8_t>& tileActivation,
-                uint32_t selectedId = 0xffffffffu,
                 const PbrStyle& pbr = {});
 
     // Offscreen pass; writes instanceId+1 into the R32UI target (0 = miss).
@@ -243,6 +242,16 @@ public:
     // from the feature-edge switch, which overlays the shaded mode.
     void setDisplayMode(DisplayMode mode) { _displayMode = mode; }
     DisplayMode displayMode() const { return _displayMode; }
+
+    // Per-instance selection mask (roadmap P1 multi-select). Uploads only
+    // when the selection changes; the cull pass uses it for isolate mode and
+    // the draw fragment shader for the highlight tint. count is clamped to
+    // the instance count.
+    void uploadSelection(osg::GLExtensions* g, const uint32_t* mask, size_t count);
+    // Isolate mode: cull only selected instances. The mask must have been
+    // uploaded for this to have any effect (all-zero = empty frame).
+    void setIsolate(bool enabled) { _isolate = enabled; }
+    bool isolate() const { return _isolate; }
     bool hizEnabled() const { return _hizEnabled; }
     // eye is the camera position of the frame that was just drawn: the
     // pyramid is only valid for that viewpoint. When the camera moved since,
@@ -267,7 +276,7 @@ private:
         int uHasTiles = -1, uAllVisible = -1, uGroupsPerTile = -1;
         int uTileCount = -1, uTileSize = -1, uInstanceCount = -1;
         int uActiveTiles = -1;
-        int uViewProjDraw = -1, uViewProjPick = -1, uCameraPos = -1, uSelectedId = -1;
+        int uViewProjDraw = -1, uViewProjPick = -1, uCameraPos = -1;
         int uHasColors = -1, uHasColorsPick = -1;
         int uRoughness = -1, uMetalness = -1;
         int uLodPx = -1, uPixelScale = -1, uCameraPosCull = -1;
@@ -277,6 +286,7 @@ private:
         int uEdgeCmdBase = -1;     // cull: first edge command, 0xFFFFFFFFu = off
         int uEdgeMode = -1;        // draw: 1 = flat feature-edge color
         int uMono = -1;            // draw: 1 = neutral albedo (monochrome mode)
+        int uIsolate = -1;         // cull: 1 = draw only selected instances
         // Hi-Z uniforms.
         int uHizDepth = -1, uHizOut = -1, uHizSize = -1;
         int uHizSrc = -1, uHizSrcSize = -1, uHizDst = -1;
@@ -363,7 +373,6 @@ private:
     int _uViewProjDraw = -1;
     int _uViewProjPick = -1;
     int _uCameraPos = -1;
-    int _uSelectedId = -1;
     // Draw-path vertex-color gate (uHasColors). Resolved on every program
     // that links the instance vertex shader; set explicitly per frame.
     int _uHasColors = -1;
@@ -377,6 +386,8 @@ private:
     int _uEdgeCmdBase = -1;
     int _uEdgeMode = -1;
     int _uMono = -1;
+    int _uIsolate = -1;
+    bool _isolate = false;
     FrameStats _stats;
     bool _initialized = false;
     bool _frustumCulling = true;

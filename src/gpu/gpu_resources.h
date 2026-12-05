@@ -143,6 +143,13 @@ struct UploadedBuffers
     unsigned int edgeVao = 0;
     bool hasEdges = false;
 
+    // Per-instance selection mask (1 uint per instance; 0 = not selected).
+    // Written from the CPU only when the selection changes and read by the
+    // cull pass (isolate) and the draw fragment shader (highlight tint), so
+    // multi-select needs no per-frame upload. Always allocated with at least
+    // one entry so the SSBO bindings are never empty.
+    unsigned int selectionSsbo = 0;
+
     // Indirect command layout in commandSsbo:
     //   [0 .. G)    triangles, one command per geometry
     //   [G .. 2G)   edges, one command per geometry

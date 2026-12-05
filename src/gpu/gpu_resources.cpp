@@ -12,7 +12,7 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
     if (cubeVao) g->glDeleteVertexArrays(1, &cubeVao);
     if (edgeVao) g->glDeleteVertexArrays(1, &edgeVao);
     const unsigned int buffers[] = {positionVbo, normalVbo, ebo, edgeEbo, instanceSsbo, compactSsbo,
-                                    colorSsbo,
+                                    colorSsbo, selectionSsbo,
                                     pickCountSsbo, pickCommandSsbo,
                                     geometrySsbo, geomOffsetSsbo,
                                     tileSsbo, tileVisibleSsbo, tileActivationSsbo,
@@ -36,6 +36,7 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
     vao = positionVbo = normalVbo = ebo = instanceSsbo = compactSsbo = 0;
     edgeEbo = edgeVao = 0;
     hasEdges = false;
+    selectionSsbo = 0;
     colorSsbo = 0;
     hasColors = false;
     pickCountSsbo = pickCommandSsbo = geometrySsbo = geomOffsetSsbo = 0;
@@ -192,8 +193,7 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     // Same vertex attributes, different element buffer. The edge blob holds
     // local vertex pairs per geometry; baseVertex in each edge command lifts
     // them into the shared vertex array, so the mapped bytes upload as-is.
-    out->hasEdges = model.hasEdges() && totalEdgeIndices > 0;
-    if (out->hasEdges)
+    out->hasEdges = model.hasEdges() && totalEdgeIndices > 0;    if (out->hasEdges)
     {
         out->edgeEbo = makeBuffer(g, GL_ELEMENT_ARRAY_BUFFER,
                                   model.edgeBytes(), model.edgesBase(),
@@ -321,6 +321,13 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
                                     deferGeometry ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
     }
 
+    // Selection mask: one uint per instance, zero-initialised. Uploaded on
+    // selection changes only (see Pipeline::uploadSelection); the cull pass
+    // reads it for isolate mode and the fragment shader for the tint.
+    out->selectionSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                    std::max<size_t>(1, model.instanceCount()) * sizeof(uint32_t),
+                                    nullptr, GL_DYNAMIC_DRAW);
+
     // Ring of cull outputs. Each slot owns its own count and command buffer
     // so that the CPU can read back an older frame while the GPU is still
     // working on a newer one. Only `instanceCount` is mutated at runtime and
@@ -414,6 +421,7 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
         (out->hasEdges ? model.edgeBytes() : 0) +
         model.instanceBytes() +
         (out->hasColors ? model.instanceCount() : 1) * sizeof(uint32_t) +
+        std::max<size_t>(1, model.instanceCount()) * sizeof(uint32_t) +
         static_cast<uint64_t>(running) * sizeof(uint32_t) +
         (model.instanceCount() + 1) * sizeof(uint32_t) +
         sizeof(int16_t) * 24 * 3 + sizeof(int8_t) * 24 * 2 + sizeof(uint32_t) * 36 +

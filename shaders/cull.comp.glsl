@@ -72,6 +72,12 @@ layout(std430, binding = 9) buffer LodCounts {
 layout(std430, binding = 10) buffer ProxyList {
     uint proxy[];
 };
+// Per-instance selection mask (1 uint per instance). Isolate mode drops the
+// instances that are not selected; the same buffer drives the highlight tint
+// in the draw shader, so selection state has one source of truth on the GPU.
+layout(std430, binding = 11) readonly buffer Selection {
+    uint selection[];
+};
 
 uniform vec4 uFrustum[6];
 uniform uint uDisableFrustum;
@@ -97,6 +103,10 @@ uniform uint uProxyCmdIndex;
 // edge command of geometry g. 0xFFFFFFFFu = feature edges are not drawn this
 // frame, so the cull pass skips the extra atomic.
 uniform uint uEdgeCmdBase;
+// Isolate mode (roadmap P1 multi-select): 1 = only selected instances are
+// culled in, 0 = selection is highlight-only. The selection mask lives in
+// binding 11 and is uploaded on change, never per frame.
+uniform uint uIsolate;
 
 // Tile activation flags. This used to be `uniform uint uTileActivation[1024]`,
 // but NVIDIA's GLSL->HLSL translator caps constant registers at 1024: the
@@ -231,7 +241,9 @@ void main()
         const uint idx = first + inChunk;
         if (idx < uInstanceCount) {
             const InstanceRecord inst = instances[idx];
-            if (inst.visible != 0u) appendVisible(inst, idx);
+            if (inst.visible != 0u &&
+                (uIsolate == 0u || selection[idx] != 0u))
+                appendVisible(inst, idx);
         }
     } else {
         // Legacy path: one thread per instance over the whole array. The
@@ -242,6 +254,7 @@ void main()
             if (inst.visible == 0u) return;
             if (inst.tileId >= uActiveTileCount) return;
             if (tileActivation[inst.tileId] == 0u) return;
+            if (uIsolate != 0u && selection[i] == 0u) return;
             appendVisible(inst, i);
         }
     }
