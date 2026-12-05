@@ -1,6 +1,7 @@
 #include "gpu_resources.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace gpu {
@@ -8,12 +9,15 @@ namespace gpu {
 void UploadedBuffers::destroy(osg::GLExtensions* g)
 {
     if (vao) g->glDeleteVertexArrays(1, &vao);
+    if (cubeVao) g->glDeleteVertexArrays(1, &cubeVao);
     const unsigned int buffers[] = {positionVbo, normalVbo, ebo, instanceSsbo, compactSsbo,
                                     colorSsbo,
                                     pickCountSsbo, pickCommandSsbo,
                                     geometrySsbo, geomOffsetSsbo,
                                     tileSsbo, tileVisibleSsbo, tileActivationSsbo,
-                                    proxySsbo, lodCountSsbo};
+                                    proxySsbo, lodCountSsbo,
+                                    cubePositionVbo, cubeNormalVbo, cubeEbo,
+                                    proxyListSsbo};
     for (unsigned int b : buffers)
     {
         if (b) g->glDeleteBuffers(1, &b);
@@ -33,6 +37,8 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
     hasColors = false;
     pickCountSsbo = pickCommandSsbo = geometrySsbo = geomOffsetSsbo = 0;
     tileSsbo = tileVisibleSsbo = tileActivationSsbo = proxySsbo = lodCountSsbo = 0;
+    cubeVao = cubePositionVbo = cubeNormalVbo = cubeEbo = 0;
+    proxyListSsbo = 0;
     tileCount = 0;
     initialCommands.clear();
 }
@@ -68,7 +74,12 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     commands.reserve(model.geometryCount());
 
     // Per-geometry instance capacity drives the compact buffer layout.
+    // The same scan collects the instance tileId space: legacy files (no
+    // tile table) still bucket instances by tileId, and the cull shader's
+    // legacy path gates on tileActivation[inst.tileId] - see the
+    // activation buffer sizing below.
     std::vector<uint32_t> capacity(model.geometryCount(), 0);
+    uint32_t maxTileId = 0;
     const fvm::Instance* instances = model.instanceData();
     if (instances)
     {
@@ -76,6 +87,7 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
         {
             const uint32_t gid = instances[i].geometryId;
             if (gid < capacity.size()) ++capacity[gid];
+            maxTileId = std::max(maxTileId, instances[i].tileId);
         }
     }
     out->geometryCapacity = capacity;
@@ -109,6 +121,22 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
         geomOffsets[g] = running;
         running += capacity[g];
     }
+
+    // Trailing proxy command at index geometryCount (interaction LOD
+    // degrade): count = 36 cube indices, instanceCount is mutated by the
+    // cull shader (atomicMax against the shared proxy list) and cleared by
+    // the reset pass like every per-geometry command. The draw pass
+    // selects it through the MDI byte offset, so the main drawcount stays
+    // geometryCount and legacy paths never see it.
+    DrawElementsIndirectCommand proxyCmd{};
+    proxyCmd.count = 36;
+    proxyCmd.instanceCount = 0;
+    proxyCmd.firstIndex = 0;
+    proxyCmd.baseVertex = 0;
+    // baseInstance = 0: the proxy vertex path resolves the geometry through
+    // the instance record, so gl_BaseInstance carries no meaning there.
+    proxyCmd.baseInstance = 0;
+    commands.push_back(proxyCmd);
     out->initialCommands = commands;
 
     out->positionVbo = makeBuffer(g, GL_ARRAY_BUFFER,
@@ -136,14 +164,100 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out->ebo);
     g->glBindVertexArray(0);
 
+    // --- Interaction LOD proxy cube ----------------------------------------
+    // 24 verts (4 per face, flat face normals), 36 indices. Winding is CCW
+    // seen from outside, so backface culling (enabled for winding-unified
+    // scenes) keeps the boxes visible. Oct encoding mirrors the converter
+    // (quantizeMesh): e = n.xy / (|x|+|y|+|z|) for z >= 0, the mirrored
+    // hemisphere fold otherwise, both scaled to int8 by 127.
+    {
+        struct CubeFace
+        {
+            float n[3];
+            float v[4][3];
+        };
+        static const CubeFace faces[6] = {
+            {{1.0f, 0.0f, 0.0f},  {{1, 0, 0}, {1, 1, 0}, {1, 1, 1}, {1, 0, 1}}},
+            {{-1.0f, 0.0f, 0.0f}, {{0, 0, 0}, {0, 0, 1}, {0, 1, 1}, {0, 1, 0}}},
+            {{0.0f, 1.0f, 0.0f},  {{0, 1, 0}, {0, 1, 1}, {1, 1, 1}, {1, 1, 0}}},
+            {{0.0f, -1.0f, 0.0f}, {{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1}}},
+            {{0.0f, 0.0f, 1.0f},  {{0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}}},
+            {{0.0f, 0.0f, -1.0f}, {{0, 0, 0}, {0, 1, 0}, {1, 1, 0}, {1, 0, 0}}},
+        };
+        int16_t cubePos[24 * 3];
+        int8_t cubeNrm[24 * 2];
+        uint32_t cubeIdx[36];
+        for (int f = 0; f < 6; ++f)
+        {
+            const float* n = faces[f].n;
+            const float denom = std::fabs(n[0]) + std::fabs(n[1]) + std::fabs(n[2]) + 1e-8f;
+            const float ex = n[0] / denom;
+            const float ey = n[1] / denom;
+            float ox, oy;
+            if (n[2] >= 0.0f)
+            {
+                ox = ex;
+                oy = ey;
+            }
+            else
+            {
+                ox = (1.0f - std::fabs(ey)) * (ex >= 0.0f ? 1.0f : -1.0f);
+                oy = (1.0f - std::fabs(ex)) * (ey >= 0.0f ? 1.0f : -1.0f);
+            }
+            const int8_t nx8 = static_cast<int8_t>(
+                std::lround(std::clamp(ox, -1.0f, 1.0f) * 127.0f));
+            const int8_t ny8 = static_cast<int8_t>(
+                std::lround(std::clamp(oy, -1.0f, 1.0f) * 127.0f));
+            for (int v = 0; v < 4; ++v)
+            {
+                for (int c = 0; c < 3; ++c)
+                {
+                    // Same encoding as the converter: q = round(n*16383)-16384
+                    // (q in {-16384, -1}); decodes to geom.min / min+extent.
+                    cubePos[(f * 4 + v) * 3 + c] = static_cast<int16_t>(
+                        std::lround(faces[f].v[v][c] * 16383.0f) - 16384);
+                }
+                cubeNrm[(f * 4 + v) * 2 + 0] = nx8;
+                cubeNrm[(f * 4 + v) * 2 + 1] = ny8;
+            }
+            static const int kPattern[6] = {0, 1, 2, 0, 2, 3};
+            for (int t = 0; t < 6; ++t)
+                cubeIdx[f * 6 + t] = static_cast<uint32_t>(f * 4 + kPattern[t]);
+        }
+        out->cubePositionVbo = makeBuffer(g, GL_ARRAY_BUFFER,
+                                          sizeof(cubePos), cubePos, GL_STATIC_DRAW);
+        out->cubeNormalVbo = makeBuffer(g, GL_ARRAY_BUFFER,
+                                        sizeof(cubeNrm), cubeNrm, GL_STATIC_DRAW);
+        out->cubeEbo = makeBuffer(g, GL_ELEMENT_ARRAY_BUFFER,
+                                  sizeof(cubeIdx), cubeIdx, GL_STATIC_DRAW);
+        g->glGenVertexArrays(1, &out->cubeVao);
+        g->glBindVertexArray(out->cubeVao);
+        // Same attribute layout as the model VAO, so the shared vertex
+        // shader dequantizes the cube exactly like file geometry.
+        g->glBindBuffer(GL_ARRAY_BUFFER, out->cubePositionVbo);
+        g->glEnableVertexAttribArray(0);
+        g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
+        g->glBindBuffer(GL_ARRAY_BUFFER, out->cubeNormalVbo);
+        g->glEnableVertexAttribArray(1);
+        g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
+        g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out->cubeEbo);
+        g->glBindVertexArray(0);
+    }
+
     // The instance array has exactly the std430 layout of InstanceRecord, so
     // the mapped bytes go straight to the GPU with no conversion step.
     out->instanceSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
                                    model.instanceBytes(), instances,
                                    GL_DYNAMIC_DRAW);
     out->compactSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                  static_cast<size_t>(running) * sizeof(uint32_t),
-                                  nullptr, GL_DYNAMIC_DRAW);
+                                   static_cast<size_t>(running) * sizeof(uint32_t),
+                                   nullptr, GL_DYNAMIC_DRAW);
+    // Shared proxy instance list (binding 10): instanceCount + 1 uints,
+    // element 0 = count. Dynamic like the compact list - the cull pass
+    // fills it and the draw pass consumes it in the same frame.
+    out->proxyListSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                    (model.instanceCount() + 1) * sizeof(uint32_t),
+                                    nullptr, GL_DYNAMIC_DRAW);
 
     // Optional per-instance colors (4 bytes, RGBA8 packed in a uint32). A
     // dummy entry keeps the binding valid for files without the section.
@@ -208,9 +322,21 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     // 8. This used to be capped at 1024 entries (the old uniform array
     // limit); any tile beyond 1024 then had no activation gate at all, which
     // silently disabled progressive streaming for large tile tables.
-    out->tileActivationSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                         std::max<size_t>(1, out->tileCount) * sizeof(uint32_t),
-                                         nullptr, GL_DYNAMIC_DRAW);
+    // The array is sized by the larger of the tile table and the instance
+    // tileId space: legacy files (no tile table) still bucket instances by
+    // tileId and the shader's legacy path gates on
+    // tileActivation[inst.tileId]. Sizing by tileCount alone left that path
+    // reading past a 1-entry buffer, and the per-frame upload failed with
+    // GL_INVALID_BUFFER_SIZE, silently rendering legacy files empty (found
+    // by round 27's legacy-file gate).
+    {
+        const size_t activationEntries = std::max<size_t>(
+            {static_cast<size_t>(1), out->tileCount,
+             static_cast<size_t>(maxTileId) + 1});
+        out->tileActivationSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                             activationEntries * sizeof(uint32_t),
+                                             nullptr, GL_DYNAMIC_DRAW);
+    }
 
     // Per-tile occlusion proxies. One always-allocated dummy keeps the
     // binding valid for files from before the section existed.
@@ -229,17 +355,22 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     // Exact accounting of every byte we asked the driver to allocate. This
     // is the authoritative device-memory metric on iGPUs (no NVX/ATI
     // reporting) and a cross-check against the VRAM probe elsewhere.
+    const size_t activationEntries = std::max<size_t>(
+        {static_cast<size_t>(1), out->tileCount,
+         static_cast<size_t>(maxTileId) + 1});
     out->glBufferBytes =
         model.positionBytes() + model.normalBytes() + model.indexBytes() +
         model.instanceBytes() +
         (out->hasColors ? model.instanceCount() : 1) * sizeof(uint32_t) +
         static_cast<uint64_t>(running) * sizeof(uint32_t) +
+        (model.instanceCount() + 1) * sizeof(uint32_t) +
+        sizeof(int16_t) * 24 * 3 + sizeof(int8_t) * 24 * 2 + sizeof(uint32_t) * 36 +
         (1ull + UploadedBuffers::kFrameRingSlots) *
             (out->countSlotBytes + commands.size() * sizeof(DrawElementsIndirectCommand)) +
         geomRecords.size() * sizeof(GeometryRecord) +
         geomOffsets.size() * sizeof(uint32_t) +
         std::max<size_t>(1, out->tileCount) * (sizeof(fvm::TileRecord) + sizeof(uint32_t)) +
-        std::max<size_t>(1, out->tileCount) * sizeof(uint32_t) +
+        activationEntries * sizeof(uint32_t) +
         std::max<size_t>(1, out->proxyCount) * sizeof(fvm::ProxyBox) +
         std::max<size_t>(1, out->geometryCount) * sizeof(uint32_t);
 

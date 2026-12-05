@@ -10,13 +10,17 @@
 //             [--pick-test] [--pick-xy <x> <y>] [--validate]
 //             [--orbit-distance-scale <f>] [--gpu-hiz|--no-hiz]
 //             [--profile-log <path.csv>]
-//             [--no-backface] [--target-fps <fps>]
+//             [--no-backface] [--target-fps <fps>|--no-target-fps]
 //             [--switch-to <model> --after <seconds>]   (headless HUD-click test)
 //
 // Controls:
-//   LMB press  pick + set orbit/zoom pivot (hit point, else last/default center)
-//   LMB drag   orbit around that pivot   MMB drag   pan (content follows cursor)
-//   wheel      zoom toward/away from the pivot
+//   LMB press  set the orbit centre at the pressed point (view unchanged;
+//              the depth under the cursor becomes the rotation centre)
+//   LMB drag   orbit around that centre
+//   LMB click  press+release without movement = pick + highlight + properties
+//   MMB drag   pan (content follows cursor)
+//   wheel      zoom toward/away from the cursor (the point under the mouse
+//              stays put on screen; the view direction never changes)
 //   F          refocus on the loaded model's bounds center (default distance)
 //   H          hide selected instance
 //   R          restore all instances
@@ -310,18 +314,30 @@ static void printUsage()
         "Optimization switches (see features.h / FVM_VIEWER_FEATURES): "
         "[--gpu-hiz|--no-hiz] [--no-hud] [--frame-hash] [--motion-test|"
         "--no-telemetry] [--no-present] [--lod-probe] [--lod-px <f>] "
+        "[--lod-proxy-px <f>|--no-lod-proxy] "
         "[--max-active <n>|--no-eviction] [--no-backface] "
-        "[--target-fps <fps>] [--budget <n>|--fixed-budget|--adaptive-budget] "
+        "[--target-fps <fps>|--no-target-fps] "
+        "[--budget <n>|--fixed-budget|--adaptive-budget] "
         "[--no-jump-burst] [--no-frustum]\n"
         "[--pbr-rough <0-1>] [--pbr-metal <0-1>]\n"
         "PBR shading (GGX specular + ACES tone mapping + gamma-correct output) "
         "is always on; --pbr-rough/--pbr-metal tune the material response.\n"
+        "LOD proxy: while the camera interacts, instances below --lod-proxy-px "
+        "projected pixels (default 2.0) draw as 12-triangle AABB boxes; idle "
+        "frames always draw full geometry, so the resting image is unchanged. "
+        "--lod-proxy-px 0 or --no-lod-proxy disables the degrade.\n"
+        "Budget: adaptive AIMD on measured GPU draw time is the default; the "
+        "shrink/grow deadzone scales from the target fps (--target-fps <fps>, "
+        "default 60; 0 or --no-target-fps falls back to the fixed 13.0/10.5 ms "
+        "deadzone). --budget <n> pins the per-frame streaming budget and "
+        "disables the AIMD; --fixed-budget is --budget 4096; --adaptive-budget "
+        "re-enables the adaptive controller after --fixed-budget/--budget.\n"
         "A .fbx path is converted with fbx2fvm.exe automatically before "
         "opening (output lands next to this exe as uicli_<name>.fvm).\n"
         "Without a model argument the viewer starts empty with a file picker; "
         "select an FVM in the HUD panel (FBX entries are converted on demand).\n"
-        "Controls: LMB press pick + set orbit/zoom pivot (hit point, else last "
-        "or model center), LMB drag orbit, MMB drag pan, wheel zoom, "
+        "Controls: LMB press sets the orbit centre (view unchanged), "
+        "LMB drag orbit, LMB click pick+highlight, MMB drag pan, wheel zoom at cursor, "
         "F refocus on model bounds center, H hide, R restore, P properties, ESC quit.\n"
         "--switch-to drives that same HUD-click load path headlessly after a "
         "delay, for CI/verification without GUI input.\n");
@@ -722,6 +738,7 @@ int main(int argc, char** argv)
 
     viewer::OrbitCamera camera;
     camera.focus = center;
+    camera.pivot = center;
     camera.pitch = orbitPitch;
     // Box-fit the model AABB (viewer::fitViewDistance in viewer_math.cpp);
     // an empty start parks the camera at 10 until loadModel() refocuses on
@@ -741,16 +758,19 @@ int main(int argc, char** argv)
     // the camera far away, and loadModel() keeps these in sync on reload).
     viewer::vec3 modelCenter = center;
     float modelDefaultDistance = camera.distance;
-    // Pivot from the last successful pick. A press that misses restores this
-    // center (initially the model bounds center) instead of leaving a
-    // pan-drifted focus behind. Orbit and zoom always revolve around focus.
-    viewer::vec3 lastPickPivot = center;
     uint32_t selectedId = 0xffffffffu;
     bool dragging = false;
     // Button held when the drag started (OSG button mask). MMB drag pans,
-    // everything else orbits; only an unmoved LMB drag runs the pick.
+    // everything else orbits. A LEFT press sets the orbit centre at the
+    // pressed point; only a completed click (press+release within 3 px)
+    // commits the selection highlight, so drags never touch it.
     unsigned dragButtonMask = 0;
     float lastX = 0.0f, lastY = 0.0f;
+    float pressX = 0.0f, pressY = 0.0f;
+    bool gestureMoved = false;
+    // Instance encoded+1 under the press point (0 = miss). Committed as the
+    // selection on RELEASE only when the gesture was a click.
+    uint32_t pressEncoded = 0;
     bool done = false;
 
     // Cached for the Statistics panel. Mutable because the modelLoaded slot
@@ -771,12 +791,16 @@ int main(int argc, char** argv)
     fvm::Signal<> conversionFinished;
     fvm::Signal<uint32_t> instancePicked;
 
-    // Click-to-focus: resolve a screen pixel to a world point and re-seat the
-    // orbit pivot there so the drag/zoom that follows revolves around the
-    // picked point. Returns false on a miss, leaving the pivot decision to the
-    // caller (last valid center, or the model center before any pick).
+    // Pixel pick: resolve a screen pixel to an instance and a world point,
+    // and re-seat the orbit pivot there (the camera view does not change).
+    // commitSelection=false is used by the press half of a gesture: the
+    // pivot must move at press time so a drag revolves around the pressed
+    // point, but the selection highlight is only committed for a real click
+    // (press+release without movement). Returns false on a miss, leaving the
+    // pivot untouched.
     auto pickAt = [&](int px, int py, uint32_t* outEncoded = nullptr,
-                      float* outDepth = nullptr) -> bool {
+                      float* outDepth = nullptr,
+                      bool commitSelection = true) -> bool {
         if (!pipeline || !scheduler) return false;
         // Near rides on the scene radius: a fixed 0.1 near burns 24-bit depth
         // precision on large models and the unprojected pivot would wobble.
@@ -800,18 +824,20 @@ int main(int argc, char** argv)
         if (outDepth) *outDepth = depth;
         if (encoded == 0)
         {
-            // Miss: restore the last valid center (model bounds until the
-            // first hit). Keeps the eye fixed, so the view does not jump.
-            camera.setPivot(lastPickPivot);
+            // Miss: keep the current orbit centre untouched. Reverting to a
+            // remembered point desynced from pan/zoom and made the next drag
+            // swing around a stale spot.
             return false;
         }
-        selectedId = encoded - 1u;
-        instancePicked.emit(selectedId);
+        if (commitSelection)
+        {
+            selectedId = encoded - 1u;
+            instancePicked.emit(selectedId);
+        }
         viewer::vec3 hitWorld;
         if (viewer::unprojectPickPixel(depth, px, py, width, height,
                                        vp, &hitWorld))
         {
-            lastPickPivot = hitWorld;
             camera.setPivot(hitWorld);
         }
         return true;
@@ -873,58 +899,117 @@ int main(int argc, char** argv)
             switch (ev->getEventType())
             {
             case osgGA::GUIEventAdapter::PUSH:
+                // A press over the HUD never starts a camera gesture: the
+                // drag that leaves the panel would otherwise apply the whole
+                // panel-crossing delta in one step.
+                if (hudWantsMouse)
+                {
+                    dragging = false;
+                    break;
+                }
                 dragging = true;
                 dragButtonMask = ev->getButtonMask();
                 lastX = ev->getX(); lastY = ev->getY();
-                // Re-seat the orbit pivot at press time, not on RELEASE:
-                // a press that turns into a drag must already rotate around
-                // the picked point. Clicking empty space restores the last
-                // picked center (or the model bounds center before any pick).
+                pressX = ev->getX(); pressY = ev->getY();
+                gestureMoved = false;
+                pressEncoded = 0;
+                // Pick at press time: the orbit centre becomes the point
+                // under the cursor so the drag that follows revolves around
+                // the pressed position. Selection is NOT committed here - a
+                // drag must not change the highlight; only a completed click
+                // does (RELEASE without movement).
                 if (!hudWantsMouse &&
                     (dragButtonMask & osgGA::GUIEventAdapter::LEFT_MOUSE_BUTTON) &&
                     pipeline && scheduler)
                 {
-                    const int px = static_cast<int>(ev->getX());
-                    const int py = static_cast<int>(ev->getY());
-                    if (pickAt(px, py))
-                        std::printf("[pick] press (%d,%d) -> instance %u, pivot "
-                                    "(%.2f, %.2f, %.2f) dist %.2f\n",
-                                    px, py, selectedId,
-                                    camera.focus.x, camera.focus.y, camera.focus.z,
-                                    camera.distance);
-                    else
-                        std::printf("[pick] press (%d,%d) -> miss (last center), pivot "
-                                    "(%.2f, %.2f, %.2f) dist %.2f\n",
-                                    px, py, camera.focus.x, camera.focus.y,
-                                    camera.focus.z, camera.distance);
+                    const int px = static_cast<int>(pressX);
+                    const int py = static_cast<int>(pressY);
+                    pickAt(px, py, &pressEncoded, nullptr, /*commitSelection=*/false);
                 }
+                if (std::getenv("FVM_INPUT_DEBUG"))
+                    std::printf("[input-debug] PUSH mask=%u at (%.1f, %.1f) hud=%d "
+                                "pressEncoded=%u pivot=(%.3f, %.3f, %.3f)\n",
+                                dragButtonMask, pressX, pressY, hudWantsMouse ? 1 : 0,
+                                pressEncoded,
+                                camera.pivot.x, camera.pivot.y, camera.pivot.z);
                 break;
             case osgGA::GUIEventAdapter::DRAG:
-                if (dragging && !hudWantsMouse)
+                if (dragging)
                 {
                     const float dx = ev->getX() - lastX;
                     const float dy = ev->getY() - lastY;
-                    // Middle-button drag pans (scene follows the cursor);
-                    // orbit keeps its world-up turntable around the focus.
-                    if (dragButtonMask & osgGA::GUIEventAdapter::MIDDLE_MOUSE_BUTTON)
-                        camera.pan(dx, dy, static_cast<float>(height), 0.9f);
-                    else
-                        camera.orbit(dx, dy);
+                    // Advance the anchor even while the cursor is over the
+                    // HUD, or re-entering the scene applies the accumulated
+                    // panel-crossing delta in one jump.
                     lastX = ev->getX(); lastY = ev->getY();
+                    if (std::fabs(ev->getX() - pressX) +
+                            std::fabs(ev->getY() - pressY) > 3.0f)
+                        gestureMoved = true;
+                    if (!hudWantsMouse)
+                    {
+                        // Middle-button drag pans (scene follows the cursor);
+                        // orbit keeps its world-up turntable around the picked
+                        // orbit centre (the look target rides along).
+                        if (dragButtonMask & osgGA::GUIEventAdapter::MIDDLE_MOUSE_BUTTON)
+                            camera.pan(dx, dy, static_cast<float>(height), 0.9f);
+                        else
+                            camera.orbit(dx, dy);
+                        if (std::getenv("FVM_INPUT_DEBUG"))
+                        {
+                            const viewer::vec3 e = camera.eye();
+                            std::printf("[input-debug] DRAG d=(%.1f, %.1f) yaw=%.6f "
+                                        "pitch=%.6f dist=%.3f eye=(%.3f, %.3f, %.3f) "
+                                        "pivot=(%.3f, %.3f, %.3f)\n",
+                                        dx, dy, camera.yaw, camera.pitch,
+                                        camera.distance, e.x, e.y, e.z,
+                                        camera.pivot.x, camera.pivot.y, camera.pivot.z);
+                        }
+                    }
                 }
                 break;
             case osgGA::GUIEventAdapter::RELEASE:
-                // Pick + pivot change happens on PUSH so drag/orbit starts
-                // around the pressed point. RELEASE only ends the gesture.
+                // A click (press+release at the same position) commits the
+                // pick made at press time: selection highlight + properties.
+                // The press already moved the orbit centre; a drag therefore
+                // never changes the selection.
+                if (dragging && !hudWantsMouse && !gestureMoved &&
+                    (dragButtonMask & osgGA::GUIEventAdapter::LEFT_MOUSE_BUTTON))
+                {
+                    if (pressEncoded != 0)
+                    {
+                        selectedId = pressEncoded - 1u;
+                        instancePicked.emit(selectedId);
+                        std::printf("[pick] click (%d,%d) -> instance %u, orbit-centre "
+                                    "(%.2f, %.2f, %.2f) dist %.2f\n",
+                                    static_cast<int>(pressX), static_cast<int>(pressY),
+                                    selectedId,
+                                    camera.pivot.x, camera.pivot.y, camera.pivot.z,
+                                    camera.distance);
+                    }
+                }
                 dragging = false;
                 dragButtonMask = 0;
+                pressEncoded = 0;
                 break;
             case osgGA::GUIEventAdapter::SCROLL:
                 if (!hudWantsMouse)
                 {
-                    // Wheel up = zoom out, wheel down = zoom in (user's
-                    // felt direction; the previous mapping felt inverted).
-                    camera.zoom(ev->getScrollingMotion() == osgGA::GUIEventAdapter::SCROLL_UP ? 1.14f : 0.88f);
+                    // Standard convention (same as fbx_direct): wheel up =
+                    // zoom in, wheel down = zoom out. Zoom toward the cursor:
+                    // the point under the mouse stays put on screen and the
+                    // view direction does not change, so the image never jumps.
+                    const float factor =
+                        ev->getScrollingMotion() == osgGA::GUIEventAdapter::SCROLL_UP
+                            ? 0.88f : 1.14f;
+                    const float glow = static_cast<float>(height - 1) - ev->getY();
+                    const float ndcX = 2.0f * (ev->getX() + 0.5f) /
+                                           static_cast<float>(width) - 1.0f;
+                    const float ndcY = 2.0f * (glow + 0.5f) /
+                                           static_cast<float>(height) - 1.0f;
+                    camera.zoomAt(factor, ndcX, ndcY,
+                                  static_cast<float>(width) /
+                                      static_cast<float>(height),
+                                  0.9f);
                     camera.distance = std::max(camera.distance, minDistance);
                 }
                 break;
@@ -953,7 +1038,7 @@ int main(int argc, char** argv)
                     break;
                 case 'f': case 'F':
                     camera.focus = modelCenter;
-                    lastPickPivot = modelCenter;
+                    camera.pivot = modelCenter;
                     camera.distance = std::max(modelDefaultDistance, minDistance);
                     std::printf("[input] refocused on model bounds center "
                                 "(dist %.2f)\n", camera.distance);
@@ -1043,6 +1128,7 @@ int main(int argc, char** argv)
             (model.header().max[2] - model.header().min[2]) * (model.header().max[2] - model.header().min[2]));
         minDistance = std::max(radius * 0.01f, 0.001f);
         camera.focus = c;
+        camera.pivot = c;
         camera.distance = std::max(
             viewer::fitViewDistance(model.header().min, model.header().max,
                                     static_cast<float>(width),
@@ -1050,7 +1136,6 @@ int main(int argc, char** argv)
                 orbitDistanceScale,
             1.0f);
         modelCenter = c;
-        lastPickPivot = c;
         modelDefaultDistance = camera.distance;
         selectedId = 0xffffffffu;
         modelPath = path;
@@ -1086,6 +1171,9 @@ int main(int argc, char** argv)
     // last camera setup.
     float view[16], proj[16], viewProj[16], frustum[24];
     viewer::vec3 eyePos = center;
+    // Scratch buffer for the per-frame tile-visibility poll: the scheduler
+    // copies the data, so one buffer serves every frame.
+    std::vector<uint8_t> tileMask;
 
     // Number of completed profiled frames (one endFrame() per iteration).
     uint64_t profileFrames = 0;
@@ -1339,6 +1427,32 @@ int main(int argc, char** argv)
             const auto idleMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - lastInputTime).count();
             scheduler->setBackfill(idleMs >= kInteractiveMs);
+            // Interaction-only LOD proxy degrade (PARITY_ROADMAP 8.2 P0):
+            // while the user navigates, instances below lodProxyPx projected
+            // pixels draw as 12-triangle AABB boxes through the proxy pass;
+            // idle frames arm 0 and draw full geometry, so the image at rest
+            // is bit-identical to the pre-feature path (Gate: --frame-hash
+            // A/B). Picking never degrades (renderPick ignores this).
+            if (pipeline)
+            {
+                const bool interactingNow = idleMs < kInteractiveMs;
+                pipeline->setLodProxy(
+                    features.is(viewer::Feature::LodProxyDegrade) && interactingNow
+                        ? features.lodProxyPx
+                        : 0.0f);
+            }
+            // Hi-Z tile-visibility readback (PARITY_ROADMAP 8.2 P0, round
+            // 26): feed the freshest completed GPU mask to the scheduler as
+            // an ORDERING hint - visible tiles consume the budget first,
+            // masked-out tiles stream in the second pass and backfill still
+            // completes the model. The poll is fence-gated and never
+            // blocks; the data is a few frames stale by design.
+            if (pipeline && features.is(viewer::Feature::HizOcclusion) &&
+                model.tileCount() > 0)
+            {
+                while (pipeline->pollTileVisibleMask(g, &tileMask))
+                    scheduler->setTileOcclusionMask(&tileMask);
+            }
         }
 
         ::glViewport(0, 0, width, height);
@@ -1531,9 +1645,13 @@ int main(int argc, char** argv)
                     ImGui::Text("Sched          %llu / %llu",
                                 static_cast<unsigned long long>(scheduler->activeInstanceCount()),
                                 static_cast<unsigned long long>(model.instanceCount()));
+                ImGui::Text("Budget         %zu", budgetController.rawBudget());
                 if (budgetController.targetFpsEnabled())
-                    ImGui::Text("Budget         %zu @ %.0f fps",
-                                budgetController.rawBudget(), budgetController.targetFps());
+                    ImGui::Text("Sched target    %.0f fps (GPU-draw deadzone %.1f-%.1f ms)",
+                                budgetController.targetFps(),
+                                budgetController.shrinkAboveMs(), budgetController.growBelowMs());
+                if (features.is(viewer::Feature::LodProxyDegrade))
+                    ImGui::Text("LOD proxy     %.1f px (interact)", features.lodProxyPx);
                 ImGui::Separator();
                 if (pipeline)
                     ImGui::Text("GL memory      %.1f MB",
@@ -1603,7 +1721,7 @@ int main(int argc, char** argv)
             std::chrono::steady_clock::now() - lastInputTime).count();
         const bool interacting = sinceInputMs < kInteractiveMs && scheduler != nullptr;
         budgetController.update(interacting,
-                                scheduler ? scheduler->complete() : true, frameMs);
+                                scheduler ? scheduler->complete() : true);
         if (scheduler)
             scheduler->setBudget(budgetController.budgetFor(interacting));
 
@@ -1664,6 +1782,12 @@ int main(int argc, char** argv)
 
     if (frameTimes.size() > 2)
     {
+        // Drain any fence-signalled ring slot before the summary so the
+        // proxy/visible readbacks describe the freshest completed frame.
+        {
+            uint64_t drainVisible = 0;
+            if (pipeline) pipeline->pollVisibleCount(g, &drainVisible);
+        }
         std::vector<double> intervals;
         intervals.reserve(frameTimes.size() - 1);
         for (size_t i = 1; i < frameTimes.size(); ++i)
@@ -1693,6 +1817,22 @@ int main(int argc, char** argv)
                     [&] { const float e[3] = {eyePos.x, eyePos.y, eyePos.z};
                           return scheduler->update(e).size(); }(),
                     static_cast<uint32_t>(pipeline->readVisibleCount(g)));
+        // Occlusion-deferred backlog at benchmark end (PARITY_ROADMAP 8.2
+        // P0, round 26): inactive tiles the Hi-Z mask still reports hidden.
+        // Near a wall with the camera idle it is > 0; in a fully visible
+        // view it collapses to 0 as the second pass backfills everything.
+        if (scheduler)
+            std::printf("[sched] occlusion-deferred=%zu\n",
+                        scheduler->occludedDeferredTiles());
+        // Interaction LOD proxy (PARITY_ROADMAP 8.2 P0, round 27): instances
+        // routed to the box pass by the most recent completed cull, plus the
+        // run peak. A pure-idle run reports 0/0 (the degrade never engages);
+        // a motion-test run shows the orbit/zoom funnel.
+        if (features.is(viewer::Feature::LodProxyDegrade))
+            std::printf("[lod-proxy] px=%.1f last=%llu max=%llu\n",
+                        features.lodProxyPx,
+                        static_cast<unsigned long long>(pipeline->stats().lastProxyCount),
+                        static_cast<unsigned long long>(pipeline->stats().proxyCountMax));
         std::printf("[fvm_viewer] gl-buffer=%.1f MB (VBO/EBO compressed + SSBOs + commands)\n",
                     static_cast<double>(pipeline->buffers().glBufferBytes) / (1024.0 * 1024.0));
         {
@@ -1767,17 +1907,26 @@ int main(int argc, char** argv)
         // the matrices the interactive PUSH path would. One implementation,
         // one pivot rule for both GUI and headless verification.
         const viewer::vec3 eyeNow = camera.eye();
+        const viewer::vec3 focusNow = camera.focus;
+        const viewer::vec3 dirNow = glm::normalize(focusNow - eyeNow);
         uint32_t encoded = 0;
         float dbgDepth = 1.0f;
         const bool hit = pickAt(pickX, pickY, &encoded, &dbgDepth);
+        const viewer::vec3 eyeAfter = camera.eye();
+        const viewer::vec3 dirAfter = glm::normalize(camera.focus - eyeAfter);
         std::printf("[pick-test] x=%d y=%d encoded=%u instance=%u depth=%.6f\n",
                     pickX, pickY, encoded, encoded ? encoded - 1u : 0xffffffffu,
                     dbgDepth);
-        std::printf("[pick-test] %s pivot (%.3f, %.3f, %.3f) dist %.3f "
-                    "(was eye %.3f, %.3f, %.3f)\n",
-                    hit ? "hit " : "miss (last center)",
+        std::printf("[pick-test] %s orbit-centre (%.3f, %.3f, %.3f) focus "
+                    "(%.3f, %.3f, %.3f) dist %.3f eye-drift %.6f view-drift %.6f deg\n",
+                    hit ? "hit " : "miss (last centre)",
+                    camera.pivot.x, camera.pivot.y, camera.pivot.z,
                     camera.focus.x, camera.focus.y, camera.focus.z, camera.distance,
-                    eyeNow.x, eyeNow.y, eyeNow.z);
+                    glm::length(eyeAfter - eyeNow),
+                    // 2*asin(|a-b|/2) is stable near zero; acos(dot) reports
+                    // ~0.02 deg of pure rounding when the vectors are equal.
+                    glm::degrees(2.0f * std::asin(std::min(1.0f,
+                        0.5f * glm::length(dirAfter - dirNow)))));
     }
 
     if (validate)

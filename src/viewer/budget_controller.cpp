@@ -6,11 +6,24 @@ namespace viewer {
 
 void BudgetController::configure(const FeatureConfig& features)
 {
-    _targetFpsMode = features.is(Feature::TargetFpsBudget);
+    _targetFpsScaling = features.is(Feature::TargetFpsBudget);
     _targetFps = features.targetFps;
     _fixedBudget = features.fixedBudget;
-    _adaptive = features.is(Feature::AdaptiveBudget) && !_targetFpsMode &&
-                _fixedBudget == 0;
+    // Target fps cooperates with the adaptive controller: it only moves the
+    // deadzone the GPU-draw AIMD reacts to. 60 fps reproduces the historic
+    // fixed values exactly (0.78*16.67 = 13.0, 0.63*16.67 = 10.5).
+    if (_targetFpsScaling && _targetFps > 0.0)
+    {
+        const double deadlineMs = 1000.0 / std::max(_targetFps, 1.0);
+        _shrinkAboveMs = deadlineMs * 0.78;
+        _growBelowMs = deadlineMs * 0.63;
+    }
+    else
+    {
+        _shrinkAboveMs = _cfg.shrinkAboveMs;
+        _growBelowMs = _cfg.growBelowMs;
+    }
+    _adaptive = features.is(Feature::AdaptiveBudget) && _fixedBudget == 0;
     _jumpBurst = features.is(Feature::JumpBurst);
     if (_fixedBudget != 0)
         _schedBudget = _fixedBudget;
@@ -51,32 +64,25 @@ void BudgetController::onCameraJump()
         _burstFrames = _cfg.burstFrames;
 }
 
-void BudgetController::update(bool interacting, bool complete, double frameMs)
+void BudgetController::update(bool interacting, bool complete)
 {
     (void)interacting; // the clamp is applied in budgetFor(), not here
 
-    if (_targetFpsMode && !complete)
-    {
-        const double deadlineMs = 1000.0 / std::max(_targetFps, 1.0);
-        if (frameMs > deadlineMs * 1.10)
-            _schedBudget = std::max<size_t>(_cfg.minBudget,
-                static_cast<size_t>(static_cast<double>(_schedBudget) * 0.8));
-        else if (frameMs < deadlineMs * 0.75)
-            _schedBudget = std::min<size_t>(_cfg.maxBudget,
-                static_cast<size_t>(static_cast<double>(_schedBudget) * 1.25) + 1);
-    }
-    else if (_adaptive && !complete &&
-             _totalSamples > 8 && _historyCount >= 4)
+    // Single AIMD path: median of the last 8 GPU draw+cull samples, deadzone
+    // scaled from the target fps when set. The retired frame-time branch
+    // reacted to present/capture jitter instead (BENCHMARK §24/§29).
+    if (_adaptive && !complete &&
+        _totalSamples > 8 && _historyCount >= 4)
     {
         // Median of the last 8 draw+cull samples instead of one spike; the
         // cooldown stops an 8192 -> 1024 -> 8192 ping-pong.
-        if (_controllerMs > _cfg.shrinkAboveMs)
+        if (_controllerMs > _shrinkAboveMs)
         {
             _schedBudget = std::max<size_t>(_cfg.budgetFloor,
                 static_cast<size_t>(static_cast<double>(_schedBudget) * 0.85));
             _cooldown = _cfg.cooldownFrames;
         }
-        else if (_controllerMs > 0.0 && _controllerMs < _cfg.growBelowMs &&
+        else if (_controllerMs > 0.0 && _controllerMs < _growBelowMs &&
                  _cooldown == 0)
         {
             _schedBudget = std::min<size_t>(_cfg.streamingCap,

@@ -37,6 +37,11 @@ layout(std430, binding = 2) writeonly buffer TileVisible {
 layout(std430, binding = 9) writeonly buffer LodCounts {
     uint lodCounts[];
 };
+// Shared proxy list (interaction LOD degrade): only the count at element 0
+// is mutated by the cull pass, so only that word needs clearing.
+layout(std430, binding = 10) writeonly buffer ProxyList {
+    uint proxy[];
+};
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -63,5 +68,11 @@ void main()
 
     if (i < lodCounts.length()) {
         lodCounts[i] = 0u;
+    }
+
+    // Proxy list count (element 0). Thread 0 of the dispatch clears it;
+    // the launch always covers at least one thread.
+    if (i == 0u) {
+        proxy[0] = 0u;
     }
 }

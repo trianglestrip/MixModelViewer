@@ -1,7 +1,17 @@
+// windows.h first: wglGetProcAddress (see copyBufferSubData below) needs
+// it, and putting it before the GL headers gives glcorearb.h the canonical
+// Windows APIENTRY. NOMINMAX is also set globally in CMakeLists.txt; the
+// guard keeps this translation unit safe when compiled outside the project.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
 #include "pipeline.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -108,6 +118,19 @@ bool boxInFrustum(const float frustum[24], const float boxMin[3], const float bo
             return false;
     }
     return true;
+}
+
+// OSG 3.6.5's GLExtensions does not expose glCopyBufferSubData, but the
+// tile-mask staging ring needs a GPU-side snapshot copy (a glGetBufferSubData
+// on the live buffer would stall on the in-flight compute dispatches). The
+// core GL 3.1 entry point is resolved through WGL once per process; the
+// resolution is lazy because wglGetProcAddress needs a current GL context,
+// which render() guarantees. A null result simply disables the readback.
+PFNGLCOPYBUFFERSUBDATAPROC copyBufferSubData()
+{
+    static PFNGLCOPYBUFFERSUBDATAPROC fn = reinterpret_cast<PFNGLCOPYBUFFERSUBDATAPROC>(
+        wglGetProcAddress("glCopyBufferSubData"));
+    return fn;
 }
 
 } // namespace
@@ -234,6 +257,9 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uLodPx = uniformLocation(g, s.cull, "uLodPx");
     s.uPixelScale = uniformLocation(g, s.cull, "uPixelScale");
     s.uCameraPosCull = uniformLocation(g, s.cull, "uCameraPos");
+    s.uProxyCmdIndex = uniformLocation(g, s.cull, "uProxyCmdIndex");
+    s.uProxyDraw = uniformLocation(g, s.draw, "uProxyDraw");
+    s.uProxyDrawPick = uniformLocation(g, s.pick, "uProxyDraw");
     s.uRoughness = uniformLocation(g, s.draw, "uRoughness");
     s.uMetalness = uniformLocation(g, s.draw, "uMetalness");
     s.ready = true;
@@ -281,9 +307,37 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _uRoughness = s.uRoughness;
         _uMetalness = s.uMetalness;
         _uHasColorsPick = s.uHasColorsPick;
+        _uProxyDraw = s.uProxyDraw;
+        _uProxyDrawPick = s.uProxyDrawPick;
     }
 
     _ringCounts.assign(std::max<size_t>(1, _buffers.geometryCount), 0);
+
+    // Staging ring for the tile-visibility readback (scheduler ordering
+    // hint, PARITY_ROADMAP 8.2 P0). One slot per ring generation: render()
+    // copies tileVisible into the next slot every frame, so a poll can read
+    // a completed frame's mask while newer cull passes are still in flight.
+    if (_buffers.tileCount > 0 && _buffers.tileVisibleSsbo != 0 &&
+        g->glGenBuffers && g->glBindBuffer && g->glBufferData)
+    {
+        const GLsizeiptr slotBytes = static_cast<GLsizeiptr>(
+            std::max<size_t>(_buffers.tileCount, 1) * sizeof(uint32_t));
+        for (int i = 0; i < UploadedBuffers::kFrameRingSlots; ++i)
+        {
+            g->glGenBuffers(1, &_tileMaskReadSsbo[i]);
+            g->glBindBuffer(GL_COPY_WRITE_BUFFER, _tileMaskReadSsbo[i]);
+            g->glBufferData(GL_COPY_WRITE_BUFFER, slotBytes, nullptr, GL_STREAM_READ);
+            _tileMaskFence[i] = nullptr;
+            _tileMaskConsumed[i] = true; // nothing written yet
+        }
+        g->glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+        _tileMaskSlot = 0;
+        _tileMaskValid = true;
+        // Keep the exact-bytes accounting honest: the staging ring is owned
+        // here, not by UploadedBuffers, so add it after upload().
+        _buffers.glBufferBytes += static_cast<uint64_t>(slotBytes) *
+                                  UploadedBuffers::kFrameRingSlots;
+    }
 
     // Union of the tile AABBs: the CPU-side "everything is visible" test.
     if (_buffers.tileCount > 0 && _model.tileData())
@@ -330,6 +384,17 @@ void Pipeline::release(osg::GLExtensions* g)
         if (fence) g->glDeleteSync(fence);
         fence = nullptr;
     }
+    for (osg::GLsync& fence : _tileMaskFence)
+    {
+        if (fence) g->glDeleteSync(fence);
+        fence = nullptr;
+    }
+    for (unsigned int& buf : _tileMaskReadSsbo)
+    {
+        if (buf) g->glDeleteBuffers(1, &buf);
+        buf = 0;
+    }
+    _tileMaskValid = false;
     for (unsigned int& q : _timerQuery)
     {
         if (q) g->glDeleteQueries(1, &q);
@@ -372,10 +437,17 @@ void Pipeline::resetSlot(osg::GLExtensions* g, unsigned int countBuffer, unsigne
     // touches an unbound SSBO.
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, _buffers.tileVisibleSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, _buffers.lodCountSsbo);
-    // One thread per geometry or per tile, whichever array is larger: the
-    // count array and the command array have the same element count, and the
-    // tile visibility flags ride along in the same dispatch.
-    const size_t resetItems = std::max(_buffers.geometryCount, _buffers.tileCount);
+    // Shared proxy list count (interaction LOD degrade): cleared here so
+    // the next cull pass starts from an empty list. The buffer is shared
+    // across ring slots - safe because reset/cull/draw of consecutive
+    // frames execute strictly in command-stream order.
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, _buffers.proxyListSsbo);
+    // One thread per geometry or per tile, whichever array is larger. The
+    // command array holds one entry MORE than the count array (the proxy
+    // command at index geometryCount), so the dispatch must cover
+    // geometryCount + 1 for its instanceCount to be cleared every frame -
+    // a legacy file (tileCount 0) would otherwise keep accumulating it.
+    const size_t resetItems = std::max(_buffers.geometryCount + 1, _buffers.tileCount);
     const uint32_t groups = (static_cast<uint32_t>(std::max<size_t>(resetItems, 1)) + 63) / 64;
     if (groups > 0) g->glDispatchCompute(groups, 1, 1);
     g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
@@ -383,7 +455,8 @@ void Pipeline::resetSlot(osg::GLExtensions* g, unsigned int countBuffer, unsigne
 
 void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
                     const float frustum[24], const std::vector<uint8_t>& tileActivation,
-                    unsigned int countBuffer, unsigned int commandBuffer)
+                    unsigned int countBuffer, unsigned int commandBuffer,
+                    bool allowProxy)
 {
     // --- Phase 1: tile-level frustum test -----------------------------------
     // Skipped when the whole scene box is inside the frustum (or frustum
@@ -487,14 +560,34 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
     // reference real buffers regardless of the file's tile table.
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.tileSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, _buffers.tileVisibleSsbo);
+    // Per-geometry AABB for the world-space instance bound (the frustum test
+    // must not assume geometry is centred on the instance translation).
+    // Binding 7: 5 is the tile table in this program (the draw program keeps
+    // the geometry records at 5; binding points are per-program usage).
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, _buffers.geometrySsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, _buffers.tileActivationSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, _buffers.lodCountSsbo);
+    // Shared proxy list (binding 10): only written when uProxyCmdIndex is
+    // enabled, always bound so the block is never unbound.
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, _buffers.proxyListSsbo);
     {
         const SharedPrograms& sp = sharedPrograms();
-        if (sp.uLodPx >= 0) g->glUniform1f(sp.uLodPx, _lodPx);
+        // Interaction LOD proxy: while armed this frame, uLodPx becomes the
+        // proxy threshold (overriding the telemetry-only value) and
+        // below-px instances are routed to the proxy list + the extra
+        // command instead of their geometry's compact list. renderPick
+        // passes allowProxy = false, so picking always sees full geometry.
+        const bool proxyActive = allowProxy && lodProxyActive();
+        if (sp.uLodPx >= 0)
+            g->glUniform1f(sp.uLodPx, proxyActive ? _lodProxyPx : _lodPx);
         if (sp.uPixelScale >= 0) g->glUniform1f(sp.uPixelScale, _pixelScale);
         if (sp.uCameraPosCull >= 0)
             g->glUniform3fv(sp.uCameraPosCull, 1, _lastCameraPos);
+        if (sp.uProxyCmdIndex >= 0)
+            g->glUniform1ui(sp.uProxyCmdIndex,
+                            proxyActive
+                                ? static_cast<unsigned int>(_buffers.geometryCount)
+                                : 0xFFFFFFFFu);
     }
 
     if (_uFrustum >= 0) g->glUniform4fv(_uFrustum, 6, frustum);
@@ -578,7 +671,8 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     }
     resetSlot(g, _buffers.countSsbo[slot], _buffers.commandSsbo[slot]);
     const auto t1 = std::chrono::high_resolution_clock::now();
-    cull(g, viewProj, frustum, tileActivation, _buffers.countSsbo[slot], _buffers.commandSsbo[slot]);
+    cull(g, viewProj, frustum, tileActivation,
+         _buffers.countSsbo[slot], _buffers.commandSsbo[slot], /*allowProxy=*/true);
     const auto t2 = std::chrono::high_resolution_clock::now();
     if (_timerActive)
     {
@@ -599,6 +693,35 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         }
     }
 
+    // Snapshot tileVisible into the staging ring for the scheduler's
+    // ordering hint (PARITY_ROADMAP 8.2 P0). Copied every frame: phase 1
+    // may have been skipped through the all-visible shortcut, in which case
+    // the snapshot reads back as all-zero - that merely drops the ordering
+    // benefit for one poll, it never gates activation. The fence below
+    // covers the cull writes AND the copy, so a signalled slot is final.
+    if (_tileMaskValid && g->glFenceSync && g->glClientWaitSync && g->glDeleteSync)
+    {
+        const PFNGLCOPYBUFFERSUBDATAPROC copyFn = copyBufferSubData();
+        if (copyFn)
+        {
+            const int maskSlot = _tileMaskSlot;
+            if (_tileMaskFence[maskSlot]) g->glDeleteSync(_tileMaskFence[maskSlot]);
+            g->glBindBuffer(GL_COPY_READ_BUFFER, _buffers.tileVisibleSsbo);
+            g->glBindBuffer(GL_COPY_WRITE_BUFFER, _tileMaskReadSsbo[maskSlot]);
+            copyFn(GL_COPY_READ_BUFFER, 0, GL_COPY_WRITE_BUFFER, 0,
+                   static_cast<GLsizeiptr>(_buffers.tileCount * sizeof(uint32_t)));
+            g->glBindBuffer(GL_COPY_READ_BUFFER, 0);
+            g->glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+            osg::GLsync fence = g->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            if (fence)
+            {
+                _tileMaskFence[maskSlot] = fence;
+                _tileMaskConsumed[maskSlot] = false;
+            }
+            _tileMaskSlot = (maskSlot + 1) % UploadedBuffers::kFrameRingSlots;
+        }
+    }
+
     // --- Draw pass -------------------------------------------------------
     g->glUseProgram(_drawProgram);
     if (_uViewProjDraw >= 0) g->glUniformMatrix4fv(_uViewProjDraw, 1, GL_FALSE, viewProj);
@@ -613,6 +736,12 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.geomOffsetSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.geometrySsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, _buffers.colorSsbo);
+    // Proxy instance list (binding 10), read by the proxy vertex path only.
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, _buffers.proxyListSsbo);
+
+    // Interaction LOD proxy (PARITY_ROADMAP 8.2 P0): same decision the cull
+    // pass used, so the routing and the draw can never disagree.
+    const bool proxyDrawn = lodProxyActive();
 
     g->glBindVertexArray(_buffers.vao);
     // Critical: indirect commands come from GL_DRAW_INDIRECT_BUFFER, not SSBO.
@@ -622,6 +751,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     // the blend an identity), transparent-on-top still blends, but a
     // transparent surface drawn BEFORE something behind it hides that
     // geometry - no sort, documented v1 limitation (roadmap 3.2a).
+    // The proxy MDI below shares the same blend state.
     if (_buffers.hasColors)
     {
         ::glEnable(GL_BLEND);
@@ -635,8 +765,27 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     g->glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr,
                                    static_cast<GLsizei>(_buffers.geometryCount),
                                    static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+    if (proxyDrawn)
+    {
+        // Second MDI: one command at index geometryCount, selected via the
+        // byte offset. The cube VAO owns its index buffer; the indirect
+        // binding still points at this slot's command buffer. Proxy boxes
+        // keep per-instance color and pick-id semantics (identical vertex
+        // shader), so the visual language of the scene is preserved.
+        if (_uProxyDraw >= 0) g->glUniform1i(_uProxyDraw, 0);
+        g->glBindVertexArray(_buffers.cubeVao);
+        g->glMultiDrawElementsIndirect(
+            GL_TRIANGLES, GL_UNSIGNED_INT,
+            reinterpret_cast<const void*>(
+                _buffers.geometryCount * sizeof(DrawElementsIndirectCommand)),
+            1, static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+        if (_uProxyDraw >= 0) g->glUniform1i(_uProxyDraw, -1);
+        // VAO 0 (unbind) happens in the shared tail below.
+    }
     if (_timerActive)
     {
+        // The query covers BOTH indirect draws: the proxy pass is part of
+        // the draw cost the budget controller targets.
         g->glEndQuery(GL_TIME_ELAPSED);
         _drawSlot = (_drawSlot + 1) % kTimerSlots;
     }
@@ -646,7 +795,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
 
     const auto t3 = std::chrono::high_resolution_clock::now();
     _stats.totalInstances = _buffers.instanceCount;
-    _stats.drawCalls = 1;
+    _stats.drawCalls = proxyDrawn ? 2 : 1;
     _stats.resetMs = std::chrono::duration<float, std::milli>(t1 - t0).count();
     _stats.cullMs = std::chrono::duration<float, std::milli>(t2 - t1).count();
     _stats.drawMs = std::chrono::duration<float, std::milli>(t3 - t2).count();
@@ -664,8 +813,10 @@ void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
 
     // The pick pass uses its own count/command buffers so that a click never
     // disturbs the ring slot that the main draw is about to consume.
+    // Picking never degrades: full geometry for every visible instance.
     resetSlot(g, _buffers.pickCountSsbo, _buffers.pickCommandSsbo);
-    cull(g, viewProj, frustum, tileActivation, _buffers.pickCountSsbo, _buffers.pickCommandSsbo);
+    cull(g, viewProj, frustum, tileActivation,
+         _buffers.pickCountSsbo, _buffers.pickCommandSsbo, /*allowProxy=*/false);
 
     float pickViewProj[16];
     makePickViewProj(viewProj, target->width(), target->height(), pickX, pickY, pickViewProj);
@@ -679,14 +830,17 @@ void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
     if (_uViewProjPick >= 0) g->glUniformMatrix4fv(_uViewProjPick, 1, GL_FALSE, pickViewProj);
     // The pick program shares instance.vert; colors are never read here
     // (pick.frag writes the instance id only, and the R32UI target must
-    // never blend).
+    // never blend). uProxyDraw stays -1 so the proxy path is dead code in
+    // this pass even while an interaction frame armed it.
     if (_uHasColorsPick >= 0) g->glUniform1i(_uHasColorsPick, 0);
+    if (_uProxyDrawPick >= 0) g->glUniform1i(_uProxyDrawPick, -1);
 
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.instanceSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.compactSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.geomOffsetSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.geometrySsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, _buffers.colorSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, _buffers.proxyListSsbo);
 
     g->glBindVertexArray(_buffers.vao);
     g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.pickCommandSsbo);
@@ -750,8 +904,69 @@ bool Pipeline::pollVisibleCount(osg::GLExtensions* g, uint64_t* out)
         _visibleCountsValid = true;
         if (out) *out = total;
 
+        // Interaction LOD proxy: the extra command's instanceCount of the
+        // SAME completed frame (the fence above already guaranteed the cull
+        // finished, so this read cannot stall). Tracks the last value and
+        // the run peak for the benchmark summary.
+        if (_buffers.cubeVao != 0 && _buffers.geometryCount > 0)
+        {
+            const GLintptr proxyOffset = static_cast<GLintptr>(
+                _buffers.geometryCount * sizeof(DrawElementsIndirectCommand) +
+                offsetof(DrawElementsIndirectCommand, instanceCount));
+            uint32_t proxyCount = 0;
+            g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.commandSsbo[slot]);
+            g->glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, proxyOffset,
+                                  sizeof(uint32_t), &proxyCount);
+            g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+            _stats.lastProxyCount = proxyCount;
+            _stats.proxyCountMax = std::max(_stats.proxyCountMax,
+                                            _stats.lastProxyCount);
+        }
+
         g->glDeleteSync(fence);
         _ringFence[slot] = nullptr;
+        return true;
+    }
+    return false;
+}
+
+bool Pipeline::pollTileVisibleMask(osg::GLExtensions* g, std::vector<uint8_t>* out)
+{
+    if (!_initialized || !_tileMaskValid || _buffers.tileCount == 0 || !out)
+        return false;
+    if (!g->glClientWaitSync || !g->glGetBufferSubData) return false;
+
+    // Walk the ring oldest-first: _tileMaskSlot points at the NEXT slot to
+    // be written, which holds the oldest live snapshot, so consuming in
+    // +1 steps takes the frames in submission order (a newest-first walk
+    // could hand back a mask older than the one consumed the frame before).
+    // The first signalled, unconsumed slot wins; fences signal in order, so
+    // missing a frame here only means the mask is a few frames staler -
+    // acceptable for an ordering hint.
+    for (int step = 0; step < UploadedBuffers::kFrameRingSlots; ++step)
+    {
+        const int slot = (_tileMaskSlot + step) % UploadedBuffers::kFrameRingSlots;
+        osg::GLsync fence = _tileMaskFence[slot];
+        if (!fence || _tileMaskConsumed[slot]) continue;
+
+        const GLenum status = g->glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+        if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED) continue;
+
+        // uint32 flags -> 0/1 bytes for the scheduler.
+        if (_tileMaskStaging.size() != _buffers.tileCount)
+            _tileMaskStaging.assign(_buffers.tileCount, 0);
+        g->glBindBuffer(GL_COPY_WRITE_BUFFER, _tileMaskReadSsbo[slot]);
+        g->glGetBufferSubData(GL_COPY_WRITE_BUFFER, 0,
+                              static_cast<GLsizeiptr>(_buffers.tileCount * sizeof(uint32_t)),
+                              _tileMaskStaging.data());
+        g->glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+        out->resize(_buffers.tileCount);
+        for (size_t t = 0; t < _buffers.tileCount; ++t)
+            (*out)[t] = _tileMaskStaging[t] ? 1 : 0;
+
+        g->glDeleteSync(fence);
+        _tileMaskFence[slot] = nullptr;
+        _tileMaskConsumed[slot] = true;
         return true;
     }
     return false;
@@ -1392,6 +1607,26 @@ void ProgressiveScheduler::setViewProjection(const float viewProj[16], int viewp
         _orderValid = false;
 }
 
+void ProgressiveScheduler::setTileOcclusionMask(const std::vector<uint8_t>* mask)
+{
+    if (!mask || mask->empty())
+    {
+        _tileOcclusionMask.clear();
+        _hasOcclusionMask = false;
+        return;
+    }
+    // Sized to the scheduler's bucket space (instance tileIds), not the
+    // incoming mask: files can carry more tile records than referenced
+    // buckets. Missing entries default to visible - a tile is only ever
+    // deferred on positive occlusion evidence.
+    const size_t tiles = _tileActivation.size();
+    _tileOcclusionMask.assign(tiles, 1);
+    const size_t n = std::min(tiles, mask->size());
+    for (size_t t = 0; t < n; ++t)
+        _tileOcclusionMask[t] = (*mask)[t] ? 1 : 0;
+    _hasOcclusionMask = true;
+}
+
 const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
 {
     ++_frameIndex;
@@ -1543,23 +1778,54 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
     // frustum-rejected tile: off-screen geometry is culled outright instead
     // of competing for the budget. Once the camera is idle, the same walk
     // continues through them and backfills the model.
+    //
+    // Occlusion-informed ordering (PARITY_ROADMAP 8.2 P0, round 26): with a
+    // hint present the budget is spent in TWO ordered passes over the same
+    // priority order - pass 1 activates tiles the Hi-Z mask reports visible,
+    // pass 2 takes the masked-out rest. The mask REORDERS, it never drops:
+    // every tile is still visited, so backfill always completes the whole
+    // model. Hard-gating candidates on the mask instead is the documented
+    // starvation anti-pattern - occlusion masks flip abruptly from frame to
+    // frame, and dropping candidates on them starves whatever region the
+    // user turns to next (Cesium semantics: stop refinement, not cull).
+    // Without a hint the walk is the original single pass, unchanged.
     size_t activated = 0;
-    for (size_t i = 0; i < _tileOrder.size() && activated < _budget; ++i)
+    const int passes = _hasOcclusionMask ? 2 : 1;
+    for (int pass = 0; pass < passes; ++pass)
     {
-        const uint32_t tile = _tileOrder[i];
-        if (_tileActivation[tile]) continue;
-        if (_hasViewProj && !_backfill && _tilePriority[tile] <= 0.0f)
-            break;
-        // Working-set cap: once the cap is reached, only on-screen tiles may
-        // still consume budget. Off-screen tiles would be evicted again in
-        // the same update, so loading them would be pure churn.
-        if (_maxActive > 0 && _activeInstances >= _maxActive &&
-            (!_hasViewProj || _tilePriority[tile] <= 0.0f))
-            continue;
-        _tileActivation[tile] = 1;
-        activated += _tileInstanceCount[tile];
-        _activeInstances += _tileInstanceCount[tile];
-        ++_activeTiles;
+        for (size_t i = 0; i < _tileOrder.size() && activated < _budget; ++i)
+        {
+            const uint32_t tile = _tileOrder[i];
+            if (_tileActivation[tile]) continue;
+            const bool maskedOut = _hasOcclusionMask && _tileOcclusionMask[tile] == 0;
+            if (pass == 0 ? maskedOut : !maskedOut) continue;
+            if (_hasViewProj && !_backfill && _tilePriority[tile] <= 0.0f)
+                break;
+            // Working-set cap: once the cap is reached, only on-screen tiles may
+            // still consume budget. Off-screen tiles would be evicted again in
+            // the same update, so loading them would be pure churn.
+            if (_maxActive > 0 && _activeInstances >= _maxActive &&
+                (!_hasViewProj || _tilePriority[tile] <= 0.0f))
+                continue;
+            _tileActivation[tile] = 1;
+            activated += _tileInstanceCount[tile];
+            _activeInstances += _tileInstanceCount[tile];
+            ++_activeTiles;
+        }
+        if (activated >= _budget) break;
+    }
+
+    // Telemetry for the deferred backlog: inactive tiles currently carrying
+    // mask==0. Cheap O(T) walk; zero when no hint is set. Near a wall with
+    // the camera idle this is the count of tiles behind the wall that the
+    // second pass has not streamed in yet.
+    _occludedDeferred = 0;
+    if (_hasOcclusionMask)
+    {
+        const size_t tiles = _tileOcclusionMask.size();
+        for (size_t t = 0; t < tiles; ++t)
+            if (!_tileActivation[t] && _tileOcclusionMask[t] == 0)
+                ++_occludedDeferred;
     }
 
     // Reclaim: bound the working set by deactivating tiles that are off

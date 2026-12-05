@@ -52,9 +52,18 @@ layout(std430, binding = 5) readonly buffer GeometryRecords {
 layout(std430, binding = 7) readonly buffer Colors {
     uint instanceColors[];
 };
+// Shared proxy list (interaction LOD degrade), same buffer the cull pass
+// fills: element 0 = count, elements 1.. = instance indices.
+layout(std430, binding = 10) readonly buffer ProxyList {
+    uint proxy[];
+};
 
 uniform mat4 uViewProj;
 uniform bool uHasColors;
+// 0 = proxy pass: resolve instances through the shared below-threshold
+// list (the proxy command carries baseInstance = 0, so gl_BaseInstance and
+// the compact-list path are meaningless there). -1 = full-geometry pass.
+uniform int uProxyDraw = -1;
 
 out vec3 vNormal;
 out vec3 vWorldPos;
@@ -99,10 +108,17 @@ void main()
 {
     // baseInstance carries the geometry id (see Pipeline::upload).
     uint geometryId = uint(gl_BaseInstance);
-    uint instanceIndex = visibleIndex[geomOffset[geometryId] + uint(gl_InstanceID)];
+    uint instanceIndex = uProxyDraw >= 0
+        ? proxy[1u + uint(gl_InstanceID)]
+        : visibleIndex[geomOffset[geometryId] + uint(gl_InstanceID)];
     InstanceRecord inst = instances[instanceIndex];
 
-    GeometryRecord geom = geometryRecords[geometryId];
+    // Both paths resolve the geometry through the instance record: for the
+    // full-geometry pass inst.geometryId == geometryId == gl_BaseInstance
+    // by construction, and the proxy pass has no meaningful baseInstance.
+    // The proxy cube's quantized corners decode against this record's AABB
+    // frame, so the one static cube becomes each instance's geometry box.
+    GeometryRecord geom = geometryRecords[inst.geometryId];
 
     // Per-instance base color. The default matches the historical hardcoded
     // fragment base, which was already treated as linear - so files without

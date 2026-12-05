@@ -212,8 +212,11 @@ int8_t octComponent(float value)
 // chunk fold previously folded the translation only, which shrank the header
 // AABB by every geometry's own size (BIM members up to ~45 m) and broke
 // box-fit framing plus tile coverage on large models. Rotates the 8 corners
-// of the local AABB by the instance quaternion (same quatToMat3 layout as
-// the round-trip check in matrixToQuat) and scales/translates them.
+// of the local AABB by the instance quaternion and scales/translates them.
+//
+// Convention: m[col * 3 + row] = M(row, col) of the SAME rotation matrix the
+// GLSL quatToMat3 helper builds (column-major mat3 arguments in
+// instance.vert/cull.comp).
 void expandInstanceAabb(const fvm::GeometryBuild& geom, const fvm::Instance& inst,
                         float outMin[3], float outMax[3])
 {
@@ -1008,15 +1011,16 @@ int main(int argc, char** argv)
         // the tile table within that budget.
         const size_t tileCount = n ? (n + kTileSize - 1) / kTileSize : 0;
 
-        // World-space half-diagonal per geometry (instances are unit-scaled
-        // in this pipeline; the record's scale field is applied if nonzero).
-        std::vector<float> geomHalfDiag(model.geometries.size(), 0.0f);
-        for (size_t g = 0; g < model.geometries.size(); ++g)
-        {
-            const fvm::GeometryBuild& geom = model.geometries[g];
-            const float ex = geom.extent[0], ey = geom.extent[1], ez = geom.extent[2];
-            geomHalfDiag[g] = 0.5f * std::sqrt(ex * ex + ey * ey + ez * ez);
-        }
+        // Per-geometry local AABB center, used to place instances spatially.
+        // The instance transform composes as world = R * (local * scale) + t,
+        // so the translation point is NOT the geometry position: IFC-derived
+        // meshes legitimately keep their own local frame far from the object
+        // origin (measured: up to 55 m offset on S1_Electrical). Bucketing by
+        // t alone produced tile AABBs that did not contain their geometry,
+        // which made near views drop whole tiles (the "approach and geometry
+        // vanishes" report). Every spatial decision below therefore uses the
+        // transformed local AABB.
+        const size_t geomCount = model.geometries.size();
 
         auto morton3 = [](uint32_t x, uint32_t y, uint32_t z) -> uint64_t {
             // Interleave the low 21 bits of each axis: 21 bits give a 2M
@@ -1107,13 +1111,27 @@ int main(int argc, char** argv)
                     for (size_t i = begin; i < end; ++i)
                     {
                         const fvm::Instance& inst = model.instances[i];
+                        // Spatial position = transformed local AABB center,
+                        // not the translation point (see the geomCount note
+                        // above). Instances of the same node share t but can
+                        // sit anywhere inside the model.
+                        float ibMin[3] = {1e30f, 1e30f, 1e30f};
+                        float ibMax[3] = {-1e30f, -1e30f, -1e30f};
+                        if (inst.geometryId < geomCount)
+                            expandInstanceAabb(model.geometries[inst.geometryId],
+                                               inst, ibMin, ibMax);
+                        const float center[3] = {
+                            (ibMin[0] + ibMax[0]) * 0.5f,
+                            (ibMin[1] + ibMax[1]) * 0.5f,
+                            (ibMin[2] + ibMax[2]) * 0.5f,
+                        };
                         uint32_t cell[3];
                         if (legacyMorton)
                         {
                             for (int axis = 0; axis < 3; ++axis)
                             {
                                 const float t = sceneExtent[axis] > 0.0f
-                                    ? (inst.t[axis] - sceneMin[axis]) / sceneExtent[axis] : 0.0f;
+                                    ? (center[axis] - sceneMin[axis]) / sceneExtent[axis] : 0.0f;
                                 cell[axis] = static_cast<uint32_t>(std::min(2097151.0f,
                                     std::max(0.0f, t)) * 2097151.0f);
                             }
@@ -1125,7 +1143,7 @@ int main(int argc, char** argv)
                             {
                                 if (sceneExtent[axis] > 0.0f)
                                 {
-                                    const float t = (inst.t[axis] - sceneMin[axis]) / sceneExtent[axis];
+                                    const float t = (center[axis] - sceneMin[axis]) / sceneExtent[axis];
                                     const float scaled =
                                         std::min(static_cast<float>(gridRes[axis]) - 1.0f,
                                                  std::max(0.0f, t) * static_cast<float>(gridRes[axis]));
@@ -1174,14 +1192,20 @@ int main(int argc, char** argv)
             const uint32_t tile = static_cast<uint32_t>(k / kTileSize);
             inst.tileId = tile;
 
-            // Grow the tile AABB by the member's world-space bounding sphere.
-            const float radius = inst.scale
-                * (inst.geometryId < geomHalfDiag.size() ? geomHalfDiag[inst.geometryId] : 0.0f);
+            // Grow the tile AABB by the member's world-space AABB. The
+            // transformed local-AABB corners are used instead of a sphere
+            // centred on the translation - geometry local frames are not
+            // necessarily centred on the instance origin (IFC-derived assets),
+            // and a translation-centred bound would not contain the geometry.
+            float ibMin[3] = {1e30f, 1e30f, 1e30f};
+            float ibMax[3] = {-1e30f, -1e30f, -1e30f};
+            if (inst.geometryId < geomCount)
+                expandInstanceAabb(model.geometries[inst.geometryId], inst, ibMin, ibMax);
             fvm::TileRecord& rec = tiles[tile];
             for (int c = 0; c < 3; ++c)
             {
-                rec.minAabb[c] = std::min(rec.minAabb[c], inst.t[c] - radius);
-                rec.maxAabb[c] = std::max(rec.maxAabb[c], inst.t[c] + radius);
+                rec.minAabb[c] = std::min(rec.minAabb[c], ibMin[c]);
+                rec.maxAabb[c] = std::max(rec.maxAabb[c], ibMax[c]);
             }
             rec.instanceCount = static_cast<uint32_t>(k % kTileSize) + 1;
 
@@ -1208,13 +1232,17 @@ int main(int argc, char** argv)
             for (size_t k = begin; k < end; ++k)
             {
                 const fvm::Instance& inst = sorted[k];
-                const float radius = inst.scale * (inst.geometryId < geomHalfDiag.size()
-                                                       ? geomHalfDiag[inst.geometryId]
-                                                       : 0.0f);
+                // Proxy geometry must be the transformed local AABB too:
+                // cell placement by its center, box extents by its corners.
+                float ibMin[3] = {1e30f, 1e30f, 1e30f};
+                float ibMax[3] = {-1e30f, -1e30f, -1e30f};
+                if (inst.geometryId < geomCount)
+                    expandInstanceAabb(model.geometries[inst.geometryId], inst, ibMin, ibMax);
                 int cell[3];
                 for (int c = 0; c < 3; ++c)
                 {
-                    const float u = (inst.t[c] - rec.minAabb[c]) / extent[c];
+                    const float center = (ibMin[c] + ibMax[c]) * 0.5f;
+                    const float u = (center - rec.minAabb[c]) / extent[c];
                     cell[c] = std::min(1, std::max(0, static_cast<int>(u * 2.0f)));
                 }
                 const size_t proxy = t * fvm::kProxiesPerTile +
@@ -1222,8 +1250,8 @@ int main(int argc, char** argv)
                 fvm::ProxyBox& box = proxies[proxy];
                 for (int c = 0; c < 3; ++c)
                 {
-                    box.min[c] = std::min(box.min[c], inst.t[c] - radius);
-                    box.max[c] = std::max(box.max[c], inst.t[c] + radius);
+                    box.min[c] = std::min(box.min[c], ibMin[c]);
+                    box.max[c] = std::max(box.max[c], ibMax[c]);
                 }
             }
         }

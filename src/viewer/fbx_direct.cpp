@@ -389,6 +389,7 @@ int main(int argc, char** argv)
 
     viewer::OrbitCamera camera;
     camera.focus = center;
+    camera.pivot = center;
     camera.yaw = 0.0f;
     camera.pitch = 0.35f;
     camera.distance = std::max(radius * 2.5f * orbitDistanceScale, 1.0f);

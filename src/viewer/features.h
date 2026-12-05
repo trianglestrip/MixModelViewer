@@ -21,11 +21,12 @@ namespace viewer {
     X(FrustumCulling,     true,  nullptr,         "--no-frustum",    nullptr,        "frustum culling") \
     X(HizOcclusion,       true,  "--gpu-hiz",     "--no-hiz",        nullptr,        "GPU Hi-Z occlusion") \
     X(LodClassification,  false, nullptr,         nullptr,           "--lod-px",     "LOD classification") \
+    X(LodProxyDegrade,   true,  nullptr,         "--no-lod-proxy",  "--lod-proxy-px", "interaction LOD proxy degrade") \
     X(Streaming,          true,  nullptr,         nullptr,           nullptr,        "progressive streaming") \
     X(WorkingSetEviction, true,  nullptr,         "--no-eviction",   "--max-active", "working-set eviction") \
     X(AdaptiveBudget,     true,  "--adaptive-budget", "--fixed-budget", "--budget",  "median-filtered AIMD budget") \
     X(JumpBurst,          true,  nullptr,         "--no-jump-burst", nullptr,        "teleport burst") \
-    X(TargetFpsBudget,    false, nullptr,         nullptr,           "--target-fps", "frame-time AIMD") \
+    X(TargetFpsBudget,    true,  nullptr,         "--no-target-fps", "--target-fps", "GPU-draw deadzone from target fps") \
     X(Telemetry,          false, "--motion-test", "--no-telemetry",  nullptr,        "[sched] motion telemetry") \
     X(FrameHash,          false, "--frame-hash",  nullptr,           nullptr,        "depth hash verification") \
     X(LodProbe,           false, "--lod-probe",   nullptr,           nullptr,        "LOD candidate report") \
@@ -70,8 +71,11 @@ struct FeatureConfig
     // Parameters owned by the corresponding feature. Kept in the config so a
     // configChanged signal can reconfigure every subsystem from one snapshot.
     float lodPx = 0.0f;
+    // Interaction-only LOD proxy threshold in projected pixels (feature
+    // LodProxyDegrade); 0 disables the degrade for the run.
+    float lodProxyPx = 2.0f;
     std::size_t maxActive = 4000000;
-    double targetFps = 0.0;
+    double targetFps = 60.0;
     std::size_t fixedBudget = 0; // non-zero pins the scheduler budget
 
     FeatureConfig()
@@ -92,15 +96,19 @@ inline void applyFeatureValue(Feature feature, const char* text, FeatureConfig& 
         cfg.lodPx = std::max(0.0f, static_cast<float>(std::atof(text)));
         cfg.set(feature, cfg.lodPx > 0.0f);
         break;
+    case Feature::LodProxyDegrade:
+        cfg.lodProxyPx = std::max(0.0f, static_cast<float>(std::atof(text)));
+        cfg.set(feature, cfg.lodProxyPx > 0.0f);
+        break;
     case Feature::WorkingSetEviction:
         cfg.maxActive = std::strtoull(text, nullptr, 10);
         cfg.set(feature, cfg.maxActive != 0);
         break;
     case Feature::TargetFpsBudget:
-        cfg.targetFps = std::atof(text);
+        // Scales the GPU-draw AIMD deadzone; cooperates with AdaptiveBudget
+        // instead of replacing it. 0 turns the feature off (fixed deadzone).
+        cfg.targetFps = std::max(0.0, std::atof(text));
         cfg.set(feature, cfg.targetFps > 0.0);
-        if (cfg.is(Feature::TargetFpsBudget))
-            cfg.set(Feature::AdaptiveBudget, false);
         break;
     case Feature::AdaptiveBudget:
         cfg.fixedBudget = std::strtoull(text, nullptr, 10);
@@ -124,6 +132,11 @@ inline bool tryParseFeatureArg(int argc, char** argv, int& i, FeatureConfig& cfg
         if (!info.enableArg.empty() && arg == info.enableArg)
         {
             cfg.set(info.feature, true);
+            // Re-enabling adaptive must also lift a previously pinned
+            // budget, otherwise --fixed-budget --adaptive-budget would
+            // silently stay pinned.
+            if (info.feature == Feature::AdaptiveBudget)
+                cfg.fixedBudget = 0;
             return true;
         }
         if (!info.disableArg.empty() && arg == info.disableArg)
@@ -133,6 +146,8 @@ inline bool tryParseFeatureArg(int argc, char** argv, int& i, FeatureConfig& cfg
                 cfg.maxActive = 0;
             if (info.feature == Feature::AdaptiveBudget)
                 cfg.fixedBudget = 4096;
+            if (info.feature == Feature::TargetFpsBudget)
+                cfg.targetFps = 0.0; // feature off -> fixed deadzone
             return true;
         }
     }

@@ -43,11 +43,34 @@ struct DrawCommand {
 layout(std430, binding = 4) buffer Commands {
     DrawCommand commands[];
 };
+// Per-geometry AABB: the instance world bound must be built from it instead
+// of assuming the geometry is centred on the instance translation. IFC-derived
+// meshes keep their own local frame far from the object origin (measured up to
+// 55 m on S1_Electrical), so a translation-only test culled instances whose
+// visible geometry was still inside the frustum.
+struct GeometryRecord {
+    uint firstIndex;
+    uint count;
+    uint baseVertex;
+    uint padding;
+    vec3 min;
+    vec3 extent;
+};
+layout(std430, binding = 7) readonly buffer GeometryRecords {
+    GeometryRecord geometryRecords[];
+};
 layout(std430, binding = 6) readonly buffer TileVisible {
     uint tileVisible[];
 };
 layout(std430, binding = 9) buffer LodCounts {
     uint lodCounts[];
+};
+// Shared proxy list (interaction LOD degrade): element 0 is the instance
+// count, elements 1.. are instance indices. Zeroed by the reset pass every
+// frame; filled here when the proxy path is active and consumed by the draw
+// pass in the same frame through the extra indirect command.
+layout(std430, binding = 10) buffer ProxyList {
+    uint proxy[];
 };
 
 uniform vec4 uFrustum[6];
@@ -66,6 +89,10 @@ uniform uint uActiveTileCount;
 uniform float uLodPx;
 uniform float uPixelScale;   // height / (2 tan(fov/2))
 uniform vec3 uCameraPos;
+// Command slot of the proxy draw (index geometryCount in the command
+// buffer). 0xFFFFFFFFu = proxy path disabled this frame; below-threshold
+// instances then only feed the lodCounts telemetry as before.
+uniform uint uProxyCmdIndex;
 
 // Tile activation flags. This used to be `uniform uint uTileActivation[1024]`,
 // but NVIDIA's GLSL->HLSL translator caps constant registers at 1024: the
@@ -79,16 +106,41 @@ layout(std430, binding = 8) readonly buffer TileActivation {
 
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 
+mat3 quatToMat3(vec4 q)
+{
+    float x = q.x, y = q.y, z = q.z, w = q.w;
+    float x2 = x + x, y2 = y + y, z2 = z + z;
+    float xx = x * x2, xy = x * y2, xz = x * z2;
+    float yy = y * y2, yz = y * z2, zz = z * z2;
+    float wx = w * x2, wy = w * y2, wz = w * z2;
+    return mat3(
+        1.0 - (yy + zz), xy + wz, xz - wy,
+        xy - wz, 1.0 - (xx + zz), yz + wx,
+        xz + wy, yz - wx, 1.0 - (xx + yy)
+    );
+}
+
 // Loads the instance, applies visibility + frustum culling, and appends it
 // to its geometry's compact draw list. Tile/activation gates are applied by
 // the CALLER: the tile path gates once per workgroup, the legacy path gates
 // per thread from the instance's own tileId field.
 void appendVisible(const InstanceRecord inst, uint i)
 {
+    // World bounding sphere of the instance. The geometry's local AABB is
+    // NOT necessarily centred on the instance origin (IFC-derived assets
+    // keep local frames up to tens of metres away), so the frustum test must
+    // use the transformed AABB centre; a translation-only point test culled
+    // instances whose visible geometry was still inside the view.
+    const GeometryRecord geom = geometryRecords[inst.geometryId];
+    const mat3 R = quatToMat3(inst.q);
+    const vec3 localCenter = geom.min + geom.extent * 0.5;
+    const vec3 worldCenter = R * (localCenter * inst.scale) + inst.t;
+    const float radius = 0.5 * length(geom.extent) * abs(inst.scale);
+
     if (uDisableFrustum == 0u) {
         bool inside = true;
         for (int f = 0; f < 6; ++f) {
-            if (dot(uFrustum[f], vec4(inst.t, 1.0)) < -inst.scale * 2.0) {
+            if (dot(uFrustum[f], vec4(worldCenter, 1.0)) < -radius) {
                 inside = false;
                 break;
             }
@@ -98,9 +150,24 @@ void appendVisible(const InstanceRecord inst, uint i)
 
     uint g = inst.geometryId;
     if (uLodPx > 0.0) {
-        float d = length(inst.t - uCameraPos);
+        float d = length(worldCenter - uCameraPos);
         float px = d > 1e-3 ? inst.scale * uPixelScale / d : 1e9;
-        if (px < uLodPx) atomicAdd(lodCounts[g], 1u);
+        if (px < uLodPx) {
+            atomicAdd(lodCounts[g], 1u);
+            // Interaction-only proxy degrade: route the below-threshold
+            // instance to the shared proxy list instead of its geometry's
+            // compact list. The draw pass renders it as a 12-triangle AABB
+            // box through the extra indirect command (uProxyCmdIndex), so
+            // the frame keeps every visible instance, just coarser. Idle
+            // frames disable the routing and draw full geometry.
+            if (uProxyCmdIndex != 0xFFFFFFFFu) {
+                uint slot = atomicAdd(proxy[0], 1u);
+                proxy[1u + slot] = i;
+                // Same write-race avoidance as the per-geometry command.
+                atomicMax(commands[uProxyCmdIndex].instanceCount, slot + 1u);
+                return;
+            }
+        }
     }
     uint slot = atomicAdd(counts[g], 1u);
     visibleIndex[geomOffset[g] + slot] = i;

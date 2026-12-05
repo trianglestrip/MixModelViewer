@@ -44,6 +44,11 @@ struct FrameStats
     // Hi-Z frames: pyramid used vs skipped because the camera moved.
     uint32_t hizUsedFrames = 0;
     uint32_t hizSkippedFrames = 0;
+    // Interaction LOD proxy: instance count routed to the proxy list by the
+    // most recent completed cull pass, and the peak over the run so far.
+    // Read back through the same fence-gated ring as the visible counts.
+    uint64_t lastProxyCount = 0;
+    uint64_t proxyCountMax = 0;
     bool readbackValid = false;
 
     double avgGpuCullMs() const
@@ -153,6 +158,17 @@ public:
     const std::vector<uint32_t>& lastVisibleCounts() const { return _ringCounts; }
     bool hasVisibleCounts() const { return _visibleCountsValid; }
 
+    // Non-blocking readback of the per-tile visibility flags of a completed
+    // cull pass (frustum + Hi-Z phase 1/1.5): every render() snapshots
+    // tileVisible into an 8-slot staging ring, and this poll consumes only
+    // slots whose fence has already signalled, oldest first. Returns true
+    // and fills *out with one 0/1 byte per tile; never stalls the pipeline.
+    // The mask is a scheduling ORDERING hint, never a drop condition
+    // (PARITY_ROADMAP 8.2 P0, round 26); a frame whose phase 1 was skipped
+    // through the all-visible shortcut reads back as all-zero, which merely
+    // defers the ordering benefit for that poll.
+    bool pollTileVisibleMask(osg::GLExtensions* g, std::vector<uint8_t>* out);
+
     // Collects finished GL_TIME_ELAPSED results for the cull region into the
     // frame stats. Probes the query ring for results the GPU has already
     // produced, so the call never blocks; call it once per frame and read
@@ -186,6 +202,18 @@ public:
         _pixelScale = pixelScale;
     }
     uint64_t readLodCount(osg::GLExtensions* g);
+
+    // Interaction-only LOD proxy degrade (PARITY_ROADMAP 8.2 P0): px > 0
+    // arms the proxy path for THIS frame - the cull classifies instances
+    // below px projected pixels and routes them to the shared proxy list
+    // (binding 10) instead of the per-geometry compact lists, and render()
+    // appends a second indirect draw over the static 12-triangle cube, whose
+    // quantized corners decode against each instance's geometry AABB. The
+    // viewer sets this every frame: interacting frames pass the configured
+    // threshold, idle frames pass 0 so the image at rest is bit-identical
+    // to the full-geometry path. renderPick never degrades.
+    void setLodProxy(float px) { _lodProxyPx = px; }
+    float lodProxyPx() const { return _lodProxyPx; }
 
     // --- GPU Hi-Z occlusion (PARITY_ROADMAP 4.4) ---------------------------
     // The depth buffer of the finished frame is reduced into a max-depth
@@ -222,6 +250,9 @@ private:
         int uHasColors = -1, uHasColorsPick = -1;
         int uRoughness = -1, uMetalness = -1;
         int uLodPx = -1, uPixelScale = -1, uCameraPosCull = -1;
+        int uProxyCmdIndex = -1;   // cull: proxy command slot, 0xFFFFFFFFu = off
+        int uProxyDraw = -1;       // draw: 0 = proxy pass, -1 = full pass
+        int uProxyDrawPick = -1;   // pick program copy of uProxyDraw
         // Hi-Z uniforms.
         int uHizDepth = -1, uHizOut = -1, uHizSize = -1;
         int uHizSrc = -1, uHizSrcSize = -1, uHizDst = -1;
@@ -236,13 +267,24 @@ private:
     // Resets the cull outputs of one ring slot on the GPU.
     void resetSlot(osg::GLExtensions* g, unsigned int countBuffer, unsigned int commandBuffer);
 
+    // True when this frame armed the interaction LOD proxy AND the upload
+    // provided the proxy resources. Shared by cull() and the draw pass so
+    // the cull routing and the second MDI can never disagree.
+    bool lodProxyActive() const
+    {
+        return _lodProxyPx > 0.0f && _buffers.cubeVao != 0 && _buffers.geometryCount > 0;
+    }
+
     // Two-phase cull: phase 1 tests the tile AABBs against the frustum and
     // writes tileVisible; phase 2 runs one workgroup per tile and skips the
     // tiles phase 1 rejected. Files without a tile table fall back to the
     // thread-per-instance dispatch inside the same shader.
+    // allowProxy gates the interaction LOD proxy path (render() passes the
+    // frame decision, renderPick always false - picking never degrades).
     void cull(osg::GLExtensions* g, const float viewProj[16],
               const float frustum[24], const std::vector<uint8_t>& tileActivation,
-              unsigned int countBuffer, unsigned int commandBuffer);
+              unsigned int countBuffer, unsigned int commandBuffer,
+              bool allowProxy);
 
     const fvm::Model& _model;
     UploadedBuffers _buffers;
@@ -255,6 +297,8 @@ private:
     bool _hizBuildEyeValid = false;
     float _lodPx = 0.0f;
     float _pixelScale = 0.0f;
+    // Per-frame proxy decision from the viewer (see setLodProxy).
+    float _lodProxyPx = 0.0f;
     float _lastCameraPos[3] = {0.0f, 0.0f, 0.0f};
     bool _hizEnabled = false;
     bool _hizReady = false;
@@ -299,6 +343,10 @@ private:
     int _uRoughness = -1;
     int _uMetalness = -1;
     int _uHasColorsPick = -1;
+    // Proxy pass selector of the draw / pick programs (both link the shared
+    // instance vertex shader, so each program has its own location).
+    int _uProxyDraw = -1;
+    int _uProxyDrawPick = -1;
     FrameStats _stats;
     bool _initialized = false;
     bool _frustumCulling = true;
@@ -314,6 +362,21 @@ private:
     bool _visibleCountsValid = false;
     // Staging buffer for the 256-entry tile activation uniform.
     std::vector<uint32_t> _tileUniform;
+
+    // --- Hi-Z tile-visibility readback ring (scheduler ordering hint) ---
+    // render() copies the shared tileVisible buffer into the next staging
+    // slot right after the cull dispatches and drops a fence next to it;
+    // pollTileVisibleMask reads only signalled, not-yet-consumed slots, so
+    // the frame loop never waits on an in-flight copy. OSG 3.6.5's
+    // GLExtensions does not expose glCopyBufferSubData, so the entry point
+    // is resolved through WGL (see pipeline.cpp); a failed resolution
+    // simply disables the readback - it is a hint, not a correctness path.
+    unsigned int _tileMaskReadSsbo[UploadedBuffers::kFrameRingSlots] = {};
+    osg::GLsync _tileMaskFence[UploadedBuffers::kFrameRingSlots] = {};
+    bool _tileMaskConsumed[UploadedBuffers::kFrameRingSlots] = {};
+    int _tileMaskSlot = 0;
+    bool _tileMaskValid = false;
+    std::vector<uint32_t> _tileMaskStaging;
 
     // GPU timing of the cull region. A small ring of GL_TIME_ELAPSED query
     // objects; a result is only read once the GPU has passed it, so the
@@ -399,6 +462,17 @@ public:
     // the missing detail"). Activation stays monotonic either way.
     void setBackfill(bool enabled) { _backfill = enabled; }
 
+    // Ordering hint from the GPU tile-visibility readback (PARITY_ROADMAP
+    // 8.2 P0, round 26). mask[t] == 0 defers tile t to the second budget
+    // pass; it is never skipped, so backfill always completes the whole
+    // model. A null or empty mask clears the hint. The scheduler copies the
+    // data, so the caller may reuse its buffer; entries beyond the mask
+    // default to visible (never defer a tile without information).
+    void setTileOcclusionMask(const std::vector<uint8_t>* mask);
+    // Not-yet-active tiles currently carrying mask==0: the deferred backlog
+    // the second pass still has to activate. 0 when no hint is set.
+    size_t occludedDeferredTiles() const { return _occludedDeferred; }
+
     const std::vector<uint8_t>& update(const float eye[3]);
     size_t activeInstanceCount() const { return _activeInstances; }
     size_t activeTileCount() const { return _activeTiles; }
@@ -436,6 +510,15 @@ private:
     // when backfilling. This is the priority the budget follows - the user
     // sees pixels, so the tile covering the most pixels loads first.
     std::vector<float> _tilePriority;
+    // Ordering-only occlusion hint (PARITY_ROADMAP 8.2 P0, round 26): one
+    // byte per bucket, straight from the Hi-Z tileVisible readback. The
+    // budget walk runs two passes - mask!=0 first, mask==0 second - so the
+    // hint reorders, never drops. Occlusion masks flip abruptly from frame
+    // to frame; hard-gating candidates on them starves the region the user
+    // turns to next (Cesium semantics: stop refinement, not cull).
+    std::vector<uint8_t> _tileOcclusionMask;
+    bool _hasOcclusionMask = false;
+    size_t _occludedDeferred = 0;
     float _viewProj[16] = {};
     float _frustum[24] = {}; // 6 planes, Gribb-Hartmann, normalized
     int _viewportW = 0;

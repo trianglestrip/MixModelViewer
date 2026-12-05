@@ -22,10 +22,10 @@ public:
     struct Config
     {
         std::size_t startBudget = 4096;
-        std::size_t minBudget = 256;       // --target-fps branch
-        std::size_t maxBudget = 500000;    // --target-fps branch
-        std::size_t streamingCap = 8192;   // GPU-time branch
-        std::size_t budgetFloor = 1024;    // GPU-time branch
+        std::size_t streamingCap = 8192;   // AIMD growth ceiling
+        std::size_t budgetFloor = 1024;    // AIMD shrink floor
+        // Fixed deadzone used when the target-fps feature is off; the
+        // target-fps path recomputes both from 1000/fps (60 fps -> 13.0/10.5).
         double shrinkAboveMs = 13.0;
         double growBelowMs = 10.5;
         double interactiveFastMs = 7.0;
@@ -56,7 +56,7 @@ public:
 
     // Called once per frame after polling. Returns nothing: the caller reads
     // budgetFor(interacting) so telemetry reports the exact value applied.
-    void update(bool interacting, bool complete, double frameMs);
+    void update(bool interacting, bool complete);
 
     // Effective scheduler budget, including interaction clamp and burst ramp.
     std::size_t budgetFor(bool interacting) const;
@@ -68,8 +68,11 @@ public:
     double lastSampleMs() const { return _lastSampleMs; }
     int burstFrames() const { return _burstFrames; }
     bool adaptiveEnabled() const { return _adaptive; }
-    bool targetFpsEnabled() const { return _targetFpsMode; }
+    // True when the AIMD deadzone is scaled from the target fps.
+    bool targetFpsEnabled() const { return _targetFpsScaling && _targetFps > 0.0; }
     double targetFps() const { return _targetFps; }
+    double shrinkAboveMs() const { return _shrinkAboveMs; }
+    double growBelowMs() const { return _growBelowMs; }
 
 private:
     void refreshMedian();
@@ -78,8 +81,12 @@ private:
     Config _cfg;
     bool _adaptive = true;
     bool _jumpBurst = true;
-    bool _targetFpsMode = false;
+    // Target-fps scaling: the AIMD deadzone (not a separate controller) is
+    // derived from cfg.targetFps when the feature is on.
+    bool _targetFpsScaling = false;
     double _targetFps = 0.0;
+    double _shrinkAboveMs = 13.0;
+    double _growBelowMs = 10.5;
     std::size_t _fixedBudget = 0;
 
     std::size_t _schedBudget = 4096;

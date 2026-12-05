@@ -93,8 +93,8 @@ struct UploadedBuffers
     // shader then falls back to thread-per-instance behaviour.
     unsigned int tileSsbo = 0;
     unsigned int tileVisibleSsbo = 0;
-    // Tile activation flags (1024 uints), uploaded every frame. An SSBO
-    // instead of a uniform array avoids NVIDIA's 1024 constant-register
+    // Tile activation flags, one uint per tile, uploaded every frame. An
+    // SSBO instead of a uniform array avoids NVIDIA's 1024 constant-register
     // limit (C6020) that fails the compute program on GeForce GPUs.
     unsigned int tileActivationSsbo = 0;
     // Per-tile occlusion proxies (kProxiesPerTile AABBs per tile). Static,
@@ -117,7 +117,27 @@ struct UploadedBuffers
     std::vector<uint32_t> geometryCapacity;
     // Staging copy of the indirect commands. Only `instanceCount` is mutated
     // at runtime (by the cull shader); the other fields stay immutable.
+    // Holds geometryCount + 1 entries: the extra trailing command draws the
+    // interaction LOD proxy cube and is selected via the MDI byte offset.
     std::vector<DrawElementsIndirectCommand> initialCommands;
+
+    // --- Interaction LOD proxy (PARITY_ROADMAP 8.2 P0) --------------------
+    // 24-vertex unit cube in its own VAO/VBO/EBO; the file-backed buffers
+    // above are never touched. Corners are encoded exactly like model
+    // vertices (q = round(n * 16383) - 16384, n in {0,1}), so a corner
+    // decodes against ANY geometry's AABB frame to that geometry's AABB
+    // corner: one static cube serves as the proxy box of every instance's
+    // geometry, no per-geometry proxy mesh needed.
+    unsigned int cubeVao = 0;
+    unsigned int cubePositionVbo = 0;
+    unsigned int cubeNormalVbo = 0;
+    unsigned int cubeEbo = 0;
+    // Shared proxy instance list (binding 10): element 0 = count, elements
+    // 1.. = instance indices, capacity = instanceCount (each instance is
+    // appended at most once per frame). Filled by the cull pass when the
+    // proxy path is active, consumed by the draw pass in the same frame,
+    // zeroed by the reset pass like every other cull output.
+    unsigned int proxyListSsbo = 0;
 
     // Exact byte count of every GL buffer this pipeline owns: the VBO/EBO
     // attribute backing, all SSBOs (instances, compact lists, cull-output
