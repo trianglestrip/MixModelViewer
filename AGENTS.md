@@ -113,10 +113,10 @@ use the Visual Studio generator.
   WorkingSetEviction / AdaptiveBudget / JumpBurst /
   TargetFpsBudget / LodProxyDegrade / Hud / Present = 开；
   LodClassification / Telemetry / FrameHash / LodProbe / BackfaceCulling /
-  AlphaBlend / Edges / Msaa = 关（`--backface`、`--alpha-blend`、`--edges`、
-  `--msaa` 显式开启）。
+  AlphaBlend / Edges / Msaa / Ssao = 关（`--backface`、`--alpha-blend`、`--edges`、
+  `--msaa`、`--ssao` 显式开启）。
   参数默认：`lodProxyPx=2.0`、`maxActive=4,000,000`、`targetFps=60`、`lodPx=0`、
-  `msaaSamples=8`。
+  `msaaSamples=8`、`ssaoRadius=0.6`。
 - 已落地 P0：PBR（GGX+ACES+gamma，aa8dd7a，轮次未标）、逐实例颜色（第 7 轮）、
   Hi-Z（第 10/15/20 轮）+ per-tile 代理盒（第 13 轮）、第 26 轮 V 项遮挡回流
   （排序提示，两趟遍历）、第 27 轮交互期 LOD 代理降载、第 33 轮着色加边
@@ -125,15 +125,16 @@ use the Visual Studio generator.
   背面剔除（第 7 轮）、属性 blob tile 序（第 8 轮）、P=f(D,A,V) 调度
   （第 7 轮）、活跃集驱逐（第 21 轮）、feature bus 解耦（第 23 轮）、
   target fps 默认 60 死区换算（第 25 轮）、显示模式（第 35 轮）、
-  多选/隔离（第 36 轮，矩形框选与子树仍开放）。
-- 开放差距（top）：矩形框选/子树选择、SSAO、逐面材质/纹理、大网格拆分、
+  多选/隔离（第 36 轮，矩形框选与子树仍开放）、SSAO（第 37 轮）。
+- 开放差距（top）：矩形框选/子树选择、逐面材质/纹理、大网格拆分、
   预测性 IO/out-of-core（P1）；排序透明、剖切、背景/光控、显存回收（P2）。
   详见 `PARITY_ROADMAP §2`。
 - 操作约定：
   - 构建命令见 §2；改 C++ 后必须真实编译 Release。
   - 一键门禁：`python tools/run_gates.py`（validate 三模型 + isolate-test +
-    pick-test 相机漂移 + frame-hash 确定性，任一失败退出码非 0）。`--validate` /
-    `--pick-test` / `--isolate-test` 现在也以退出码报告 PASS/FAIL，脚本可直接依赖。
+    ssao-test + pick-test 相机漂移 + frame-hash 确定性，任一失败退出码非 0）。
+    `--validate` / `--pick-test` / `--isolate-test` / `--ssao-test` 也以退出码
+    报告 PASS/FAIL，脚本可直接依赖。
   - 剔除/复位/调度改动后跑
     `fvm_viewer.exe <model>.fvm --validate --benchmark 6 --all-tiles`
     （stress_310k 与 occlusion_walls_proxy），要求 cull-outputs + hide-instance
@@ -247,6 +248,13 @@ use the Visual Studio generator.
   丢弃非选中实例。交互：点击替换、Ctrl+点击切换、`I` 隔离、`C` 清空、
   `H` 隐藏全部选中；模型加载清空掩码。新增 `--isolate-test` 门禁
   （全选=基线、单选≤1），`run_gates.py` 6/6（`BENCHMARK §43`）。
+- 第 37 轮：P1 SSAO。`ssao.comp.glsl` 从深度拷贝重建世界坐标与法线，
+  8 样本半球遮蔽写 R8；`ssao_quad` 全屏三角形用 `DST_COLOR/ZERO` 乘到
+  帧缓冲（无离屏颜色目标）。`captureDepth` 与 Hi-Z 共用深度目标；世界
+  半径 `r*pixelScale/d` 换算像素（3–96），近强远淡；MSAA 下自动关闭。
+  `--ssao` / `--ssao-radius`（默认 0.6）；`--ssao-test` 读回 AO 纹理
+  断言非平凡（stress min/mean/max=0.878/0.993/1.000），`run_gates.py`
+  7/7（`BENCHMARK §44`）。
 
 ## 7. Git workflow
 

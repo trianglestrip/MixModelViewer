@@ -9,6 +9,10 @@
 
 #include "pipeline.h"
 
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/type_ptr.hpp>
+
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
@@ -217,6 +221,27 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     if (!linkComputeProgram(g, hizShader, &s.hizTest, error))
     { if (error && error->empty()) *error = "hiz_test link failed"; return false; }
 
+    // --- SSAO programs ---------------------------------------------------
+    unsigned int ssaoShader = 0;
+    if (!loadFile(resolveShaderPath("ssao.comp.glsl"), &source))
+    { if (error) *error = "ssao shader not found"; return false; }
+    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &ssaoShader, error))
+    { if (error) *error = "ssao compile: " + *error; return false; }
+    if (!linkComputeProgram(g, ssaoShader, &s.ssao, error))
+    { if (error && error->empty()) *error = "ssao link failed"; return false; }
+
+    unsigned int ssaoVert = 0, ssaoFrag = 0;
+    if (!loadFile(resolveShaderPath("ssao_quad.vert.glsl"), &source))
+    { if (error) *error = "ssao_quad vert not found"; return false; }
+    if (!compileShader(g, GL_VERTEX_SHADER, source.c_str(), &ssaoVert, error))
+    { if (error) *error = "ssao_quad vert compile: " + *error; return false; }
+    if (!loadFile(resolveShaderPath("ssao_quad.frag.glsl"), &source))
+    { if (error) *error = "ssao_quad frag not found"; return false; }
+    if (!compileShader(g, GL_FRAGMENT_SHADER, source.c_str(), &ssaoFrag, error))
+    { if (error) *error = "ssao_quad frag compile: " + *error; return false; }
+    if (!linkProgram(g, ssaoVert, ssaoFrag, &s.ssaoQuad, error))
+    { if (error && error->empty()) *error = "ssao_quad link failed"; return false; }
+
     s.uHizDepth = uniformLocation(g, s.hizInit, "uDepth");
     s.uHizOut = uniformLocation(g, s.hizInit, "uOut");
     s.uHizSize = uniformLocation(g, s.hizInit, "uSize");
@@ -230,6 +255,15 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uHizFullSize = uniformLocation(g, s.hizTest, "uFullSize");
     s.uHizSamplers = uniformLocation(g, s.hizTest, "uHiz[0]");
     s.uHizHasProxies = uniformLocation(g, s.hizTest, "uHasProxies");
+
+    s.uSsaoDepth = uniformLocation(g, s.ssao, "uDepth");
+    s.uSsaoInvViewProj = uniformLocation(g, s.ssao, "uInvViewProj");
+    s.uSsaoSize = uniformLocation(g, s.ssao, "uSize");
+    s.uSsaoCameraPos = uniformLocation(g, s.ssao, "uCameraPos");
+    s.uSsaoRadius = uniformLocation(g, s.ssao, "uRadius");
+    s.uSsaoIntensity = uniformLocation(g, s.ssao, "uIntensity");
+    s.uSsaoPixelScale = uniformLocation(g, s.ssao, "uPixelScale");
+    s.uSsaoAo = uniformLocation(g, s.ssaoQuad, "uAo");
 
     s.uViewProjCull = uniformLocation(g, s.cull, "uViewProj");
     s.uFrustum = uniformLocation(g, s.cull, "uFrustum");
@@ -738,6 +772,7 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
 void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
                       const float frustum[24], const float cameraPos[3],
                       const std::vector<uint8_t>& tileActivation,
+                      int width, int height,
                       const PbrStyle& pbr)
 {
     if (!_initialized) return;
@@ -917,6 +952,13 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     if (_buffers.hasColors && _alphaBlend) ::glDisable(GL_BLEND);
     g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
     g->glBindVertexArray(0);
+
+    // SSAO after the scene: multiplies the finished frame by the AO factor
+    // (depth-only, no scene color target). Included in the draw timing below
+    // because it is part of the frame's rendering cost. Wireframe lines are
+    // not shaded surfaces, so the effect is skipped there.
+    if (_ssaoEnabled && !wireframe && width > 0 && height > 0)
+        renderSsao(g, width, height, viewProj, cameraPos);
 
     const auto t3 = std::chrono::high_resolution_clock::now();
     _stats.drawCalls = 1 + (edgesDrawn ? 1 : 0) + (proxyDrawn ? 1 : 0);
@@ -1276,8 +1318,63 @@ void Pipeline::destroyHiZ(osg::GLExtensions* g)
     }
     _hizLevels = 0;
     _hizW = _hizH = 0;
+    _depthW = _depthH = 0;
     _hizReady = false;
     _hizBuildEyeValid = false;
+    // SSAO shares this teardown path: both effects consume the depth copy.
+    if (_ssaoTex) ::glDeleteTextures(1, &_ssaoTex);
+    _ssaoTex = 0;
+    _ssaoW = _ssaoH = 0;
+    if (_emptyVao) g->glDeleteVertexArrays(1, &_emptyVao);
+    _emptyVao = 0;
+}
+
+bool Pipeline::captureDepth(osg::GLExtensions* g, int width, int height)
+{
+    if (!g->glGenFramebuffers || !g->glFramebufferTexture2D || !g->glTexStorage2D ||
+        !g->glBlitFramebuffer)
+        return false;
+    if (_depthTex == 0 || _depthW != width || _depthH != height)
+    {
+        if (_depthFbo) g->glDeleteFramebuffers(1, &_depthFbo);
+        if (_depthTex) ::glDeleteTextures(1, &_depthTex);
+        _depthFbo = 0;
+        _depthTex = 0;
+        // GL_DEPTH_COMPONENT24 matches what the OSG window provides, which
+        // keeps the blit format-compatible on all drivers.
+        ::glGenTextures(1, &_depthTex);
+        ::glBindTexture(GL_TEXTURE_2D, _depthTex);
+        g->glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT24, width, height);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        g->glGenFramebuffers(1, &_depthFbo);
+        g->glBindFramebuffer(GL_FRAMEBUFFER, _depthFbo);
+        g->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, _depthTex, 0);
+        ::glDrawBuffer(GL_NONE);
+        ::glReadBuffer(GL_NONE);
+        const GLenum status = g->glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (status != GL_FRAMEBUFFER_COMPLETE)
+        {
+            if (_depthFbo) g->glDeleteFramebuffers(1, &_depthFbo);
+            if (_depthTex) ::glDeleteTextures(1, &_depthTex);
+            _depthFbo = 0;
+            _depthTex = 0;
+            _depthW = _depthH = 0;
+            return false;
+        }
+        _depthW = width;
+        _depthH = height;
+    }
+    g->glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    g->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, _depthFbo);
+    g->glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+                         GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    ::glBindTexture(GL_TEXTURE_2D, 0);
+    return true;
 }
 
 bool Pipeline::createHiZ(osg::GLExtensions* g, int width, int height)
@@ -1309,6 +1406,8 @@ bool Pipeline::createHiZ(osg::GLExtensions* g, int width, int height)
         destroyHiZ(g);
         return false;
     }
+    _depthW = width;
+    _depthH = height;
 
     // R32F pyramid: depth textures cannot be image units, so the reduction
     // runs on colour textures. 8 levels cover up to 8K-wide viewports.
@@ -1334,6 +1433,94 @@ bool Pipeline::createHiZ(osg::GLExtensions* g, int width, int height)
     _hizH = height;
     _hizLevels = levels;
     _hizReady = false;
+    return true;
+}
+
+void Pipeline::renderSsao(osg::GLExtensions* g, int width, int height,
+                          const float viewProj[16], const float cameraPos[3])
+{
+    const SharedPrograms& s = sharedPrograms();
+    if (!s.ssao || !s.ssaoQuad || !g->glBindImageTexture) return;
+    if (!captureDepth(g, width, height)) return;
+
+    if (_ssaoTex == 0 || _ssaoW != width || _ssaoH != height)
+    {
+        if (_ssaoTex) ::glDeleteTextures(1, &_ssaoTex);
+        ::glGenTextures(1, &_ssaoTex);
+        ::glBindTexture(GL_TEXTURE_2D, _ssaoTex);
+        g->glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, width, height);
+        // Linear filtering hides the 8x8 compute tiles and the 8-tap pattern.
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        _ssaoW = width;
+        _ssaoH = height;
+    }
+
+    const glm::mat4 invVP = glm::inverse(glm::make_mat4(viewProj));
+
+    g->glUseProgram(s.ssao);
+    g->glActiveTexture(GL_TEXTURE0);
+    ::glBindTexture(GL_TEXTURE_2D, _depthTex);
+    if (s.uSsaoDepth >= 0) g->glUniform1i(s.uSsaoDepth, 0);
+    if (s.uSsaoInvViewProj >= 0)
+        g->glUniformMatrix4fv(s.uSsaoInvViewProj, 1, GL_FALSE, &invVP[0][0]);
+    if (s.uSsaoSize >= 0)
+        g->glUniform2f(s.uSsaoSize, static_cast<float>(width), static_cast<float>(height));
+    if (s.uSsaoCameraPos >= 0) g->glUniform3fv(s.uSsaoCameraPos, 1, cameraPos);
+    if (s.uSsaoRadius >= 0) g->glUniform1f(s.uSsaoRadius, _ssaoRadius);
+    if (s.uSsaoIntensity >= 0) g->glUniform1f(s.uSsaoIntensity, 1.0f);
+    // focal = viewportHeight / (2 tan(fov/2)); for a ZO perspective matrix
+    // m[5] = 1/tan(fov/2), so focal = 0.5 * height * m[5].
+    if (s.uSsaoPixelScale >= 0)
+        g->glUniform1f(s.uSsaoPixelScale, 0.5f * static_cast<float>(height) * viewProj[5]);
+    g->glBindImageTexture(0, _ssaoTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R8);
+    g->glDispatchCompute((static_cast<GLuint>(width) + 7) / 8,
+                         (static_cast<GLuint>(height) + 7) / 8, 1);
+    g->glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+
+    // Composite: multiply the finished frame by the AO factor. DST_COLOR /
+    // ZERO gives dst = src * dst without an offscreen color target.
+    g->glUseProgram(s.ssaoQuad);
+    g->glActiveTexture(GL_TEXTURE0);
+    ::glBindTexture(GL_TEXTURE_2D, _ssaoTex);
+    if (s.uSsaoAo >= 0) g->glUniform1i(s.uSsaoAo, 0);
+    ::glDisable(GL_DEPTH_TEST);
+    ::glDepthMask(GL_FALSE);
+    ::glEnable(GL_BLEND);
+    ::glBlendFunc(GL_DST_COLOR, GL_ZERO);
+    if (_emptyVao == 0) g->glGenVertexArrays(1, &_emptyVao);
+    g->glBindVertexArray(_emptyVao);
+    ::glDrawArrays(GL_TRIANGLES, 0, 3);
+    g->glBindVertexArray(0);
+    ::glDisable(GL_BLEND);
+    ::glDepthMask(GL_TRUE);
+    ::glEnable(GL_DEPTH_TEST);
+    ::glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+bool Pipeline::readSsaoStats(osg::GLExtensions* g, float* outMin, float* outMean,
+                             float* outMax)
+{
+    (void)g;
+    if (!_ssaoTex || _ssaoW <= 0 || _ssaoH <= 0) return false;
+    std::vector<uint8_t> pixels(static_cast<size_t>(_ssaoW) * _ssaoH, 0);
+    ::glBindTexture(GL_TEXTURE_2D, _ssaoTex);
+    ::glGetTexImage(GL_TEXTURE_2D, 0, GL_RED, GL_UNSIGNED_BYTE, pixels.data());
+    ::glBindTexture(GL_TEXTURE_2D, 0);
+    uint32_t lo = 255, hi = 0;
+    uint64_t sum = 0;
+    for (uint8_t v : pixels)
+    {
+        lo = std::min<uint32_t>(lo, v);
+        hi = std::max<uint32_t>(hi, v);
+        sum += v;
+    }
+    const float inv = 1.0f / (255.0f * static_cast<float>(pixels.size()));
+    if (outMin) *outMin = lo / 255.0f;
+    if (outMax) *outMax = hi / 255.0f;
+    if (outMean) *outMean = static_cast<float>(sum) * inv;
     return true;
 }
 
@@ -1365,11 +1552,11 @@ bool Pipeline::updateHiZ(osg::GLExtensions* g, int width, int height, const floa
     // 1. Copy the depth of the frame that was just drawn. The next frame's
     //    tile test reads this pyramid, so Hi-Z always lags one frame - the
     //    standard trade-off, and the reason the test stays conservative.
-    g->glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-    g->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, _depthFbo);
-    g->glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
-                         GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-    g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (!captureDepth(g, width, height))
+    {
+        _hizReady = false;
+        return false;
+    }
 
     static const bool debugHiZ = std::getenv("FVM_HIZ_DEBUG") != nullptr;
     if (debugHiZ)

@@ -1962,3 +1962,35 @@ resolve，帧循环无需额外 pass；拾取仍走独立的 1x1 R32UI FBO。
 
 **已知边界**：矩形框选、子树选择未做（需要全尺寸 id pass 与转换器节点
 路径）；当前逐点多选已覆盖选择集/隔离的核心工作流。
+
+
+## 44. P1 SSAO：深度-only 屏幕空间环境光遮蔽（第 37 轮，2026-12-06）
+
+**实现**（不改 FVM、不需要场景颜色目标）：
+
+- `ssao.comp.glsl`：从 `GL_DEPTH_COMPONENT24` 深度拷贝重建世界坐标
+  （`uInvViewProj`，ZO 投影），法线取深度梯度叉积；8 个半球样本按
+  每像素旋转哈希去相关；样本世界距离 < `uRadius` 且位于表面前方才计入，
+  输出 R8 AO 因子。
+- 合成：`ssao_quad.vert/frag` 全屏三角形，`glBlendFunc(GL_DST_COLOR,
+  GL_ZERO)` 直接乘到默认帧缓冲——不引入离屏颜色附件，HUD 在其后绘制。
+- 深度来源：新增 `Pipeline::captureDepth`（与 Hi-Z 共用深度拷贝目标，
+  尺寸变化各自重建）；SSAO 开启而 Hi-Z 关闭时也能单独工作。
+- `--ssao` / `--ssao-radius <world>`（默认 0.6 m）；MSAA 活跃时自动关闭
+  （多采样深度 resolve 不保证单采样语义），线框模式跳过（线不是受光面）。
+- 世界半径按像素换算 `radiusPx = r * pixelScale / d`，夹在 3–96 px，
+  所以近景接触阴影明显、远景自然淡出（细管/远景几乎不产生 AO，属预期）。
+
+**实测**（RTX 2060 SUPER，`--all-tiles`）：
+
+| 场景 | 结果 |
+|---|---|
+| stress_310k `--ssao` | 60.3 fps，draw 0.03–0.04 ms；AO min/mean/max = 0.878/0.993/1.000 |
+| pipe_network_359k `--ssao-test`（远景细管） | AO 全 1.0（无接触面，符合预期） |
+| pipe_network_1m `--ssao` | 60.4 fps |
+| `--ssao-test` 门禁（stress_310k） | PASS（mean < 0.995 且 min/max 合法） |
+| `run_gates.py` | 7/7 PASS |
+
+**结论**：SSAO 为纯输出端效果，深度哈希与既有基线全部不变；成本
+< 0.02 ms（720p、8 样本、8x8 tile）。后续质量项：双边模糊、法线 G-buffer、
+半径随视距自适应。

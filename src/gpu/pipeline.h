@@ -134,6 +134,7 @@ public:
     void render(osg::GLExtensions* g, const float viewProj[16],
                 const float frustum[24], const float cameraPos[3],
                 const std::vector<uint8_t>& tileActivation,
+                int width, int height,
                 const PbrStyle& pbr = {});
 
     // Offscreen pass; writes instanceId+1 into the R32UI target (0 = miss).
@@ -252,6 +253,19 @@ public:
     // uploaded for this to have any effect (all-zero = empty frame).
     void setIsolate(bool enabled) { _isolate = enabled; }
     bool isolate() const { return _isolate; }
+
+    // Screen-space ambient occlusion (roadmap P1). Depth-only: reconstructs
+    // normals from the depth gradient and multiplies the finished frame by
+    // an AO factor through a fullscreen blend pass, so no scene color target
+    // is required. Requires a single-sample depth buffer (disabled with MSAA
+    // by the viewer). Radius is in world units.
+    void setSsaoEnabled(bool enabled) { _ssaoEnabled = enabled; }
+    void setSsaoRadius(float radius) { _ssaoRadius = std::max(0.0f, radius); }
+    bool ssaoEnabled() const { return _ssaoEnabled; }
+    // Test hook: min/mean/max of the AO factor texture produced by the most
+    // recent render (0 = fully occluded, 1 = open sky). Used by --ssao-test.
+    bool readSsaoStats(osg::GLExtensions* g, float* outMin, float* outMean,
+                       float* outMax);
     bool hizEnabled() const { return _hizEnabled; }
     // eye is the camera position of the frame that was just drawn: the
     // pyramid is only valid for that viewpoint. When the camera moved since,
@@ -271,6 +285,11 @@ private:
         unsigned int reset = 0, tileCull = 0, cull = 0, draw = 0, pick = 0;
         // Hi-Z programs: depth->R32F, max reduction, tile test.
         unsigned int hizInit = 0, hizReduce = 0, hizTest = 0;
+        // SSAO: depth -> R8 AO compute, fullscreen multiply composite.
+        unsigned int ssao = 0, ssaoQuad = 0;
+        int uSsaoDepth = -1, uSsaoInvViewProj = -1, uSsaoSize = -1;
+        int uSsaoCameraPos = -1, uSsaoRadius = -1, uSsaoIntensity = -1;
+        int uSsaoPixelScale = -1, uSsaoAo = -1;
         int uViewProjCull = -1, uFrustum = -1, uDisableFrustum = -1;
         int uFrustumTile = -1, uDisableFrustumTile = -1;
         int uHasTiles = -1, uAllVisible = -1, uGroupsPerTile = -1;
@@ -344,6 +363,21 @@ private:
     int _hizLevels = 0;
     unsigned int _depthTex = 0;
     unsigned int _depthFbo = 0;
+    // Size of the depth copy target (shared by Hi-Z and SSAO). createHiZ and
+    // captureDepth both sync these so neither recreates the other's target.
+    int _depthW = 0;
+    int _depthH = 0;
+    // SSAO resources: R8 AO factor texture and the empty VAO used by the
+    // fullscreen composite triangle.
+    bool _ssaoEnabled = false;
+    float _ssaoRadius = 0.6f;
+    unsigned int _ssaoTex = 0;
+    int _ssaoW = 0;
+    int _ssaoH = 0;
+    unsigned int _emptyVao = 0;
+    bool captureDepth(osg::GLExtensions* g, int width, int height);
+    void renderSsao(osg::GLExtensions* g, int width, int height,
+                    const float viewProj[16], const float cameraPos[3]);
     unsigned int _hizTex[8] = {};
     bool createHiZ(osg::GLExtensions* g, int width, int height);
     void destroyHiZ(osg::GLExtensions* g);

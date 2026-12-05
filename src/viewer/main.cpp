@@ -310,14 +310,15 @@ static void printUsage()
         "[--all-tiles] [--pick-test] [--validate] "
         "[--orbit-distance-scale <f>] [--hud-font-size <px>] "
         "[--profile-log <path.csv>] "
-        "[--switch-to <model> --after <seconds>] [--isolate-test]\n"
+        "[--switch-to <model> --after <seconds>] [--isolate-test] [--ssao-test]\n"
         "Optimization switches (see features.h / FVM_VIEWER_FEATURES): "
         "[--gpu-hiz|--no-hiz] [--no-hud] [--frame-hash] [--motion-test|"
         "--no-telemetry] [--no-present] [--lod-probe] [--lod-px <f>] "
         "[--lod-proxy-px <f>|--no-lod-proxy] "
         "[--max-active <n>|--no-eviction] [--backface|--no-backface] "
         "[--alpha-blend|--no-alpha-blend] [--edges|--no-edges] "
-        "[--msaa|--no-msaa] [--msaa-samples <n>] [--display shaded|edges|wireframe|mono] "
+        "[--msaa|--no-msaa] [--msaa-samples <n>] [--ssao|--no-ssao] [--ssao-radius <r>] "
+        "[--display shaded|edges|wireframe|mono] "
         "[--target-fps <fps>|--no-target-fps] "
         "[--budget <n>|--fixed-budget|--adaptive-budget] "
         "[--no-jump-burst] [--no-frustum]\n"
@@ -336,6 +337,9 @@ static void printUsage()
         "Display: --display wireframe rasterizes the triangle pass as lines; "
         "--display mono keeps lighting with a neutral albedo; --display edges "
         "is shaded + feature edges (same as --edges).\n"
+        "SSAO (--ssao, --ssao-radius <world units>, default 0.6): depth-only "
+        "screen-space ambient occlusion, multiplied over the finished frame; "
+        "disabled while MSAA is active because it reads single-sample depth.\n"
         "Budget: adaptive AIMD on measured GPU draw time is the default; the "
         "shrink/grow deadzone scales from the target fps (--target-fps <fps>, "
         "default 60; 0 or --no-target-fps falls back to the fixed 13.0/10.5 ms "
@@ -381,6 +385,7 @@ int main(int argc, char** argv)
     bool pickTest = false;
     bool validate = false;
     bool isolateTest = false;
+    bool ssaoTest = false;
     float orbitDistanceScale = 1.0f;
     float orbitPitch = 0.35f;
     float hudFontSize = 16.0f; // HUD text size in px (restored default)
@@ -411,6 +416,11 @@ int main(int argc, char** argv)
         else if (arg == "--pick-test") pickTest = true;
         else if (arg == "--validate") validate = true;
         else if (arg == "--isolate-test") isolateTest = true;
+        else if (arg == "--ssao-test")
+        {
+            ssaoTest = true;
+            features.set(viewer::Feature::Ssao, true);
+        }
         else if (arg == "--pbr-rough" && i + 1 < argc)
             pbrRoughness = std::clamp(std::atof(argv[++i]), 0.0, 1.0);
         else if (arg == "--pbr-metal" && i + 1 < argc)
@@ -646,6 +656,11 @@ int main(int argc, char** argv)
             features.set(viewer::Feature::FrameHash, false);
             std::printf("[fvm_viewer] MSAA: --frame-hash disabled (multisampled depth read)\n");
         }
+        if (grantedSamples > 1 && features.is(viewer::Feature::Ssao))
+        {
+            features.set(viewer::Feature::Ssao, false);
+            std::printf("[fvm_viewer] MSAA: SSAO disabled (multisampled depth resolve)\n");
+        }
     }
 
     // Compile the shared shader programs now, while the window is starting
@@ -774,6 +789,8 @@ int main(int argc, char** argv)
             pipeline->setAlphaBlend(cfg.is(viewer::Feature::AlphaBlend));
             pipeline->setEdgesEnabled(cfg.is(viewer::Feature::Edges));
             pipeline->setDisplayMode(displayMode);
+            pipeline->setSsaoEnabled(cfg.is(viewer::Feature::Ssao));
+            pipeline->setSsaoRadius(cfg.ssaoRadius);
         }
         if (scheduler) scheduler->setMaxActive(cfg.maxActive);
         budgetController.configure(cfg);
@@ -1650,7 +1667,8 @@ int main(int argc, char** argv)
             {
                 FVM_SCOPED_TIMER("render");
                 const gpu::Pipeline::PbrStyle pbr{pbrRoughness, pbrMetalness};
-                pipeline->render(g, viewProj, frustum, &eyePos.x, activation, pbr);
+                pipeline->render(g, viewProj, frustum, &eyePos.x, activation,
+                                 width, height, pbr);
             }
             if (features.is(viewer::Feature::HizOcclusion))
             {
@@ -1819,6 +1837,8 @@ int main(int argc, char** argv)
                     features.set(viewer::Feature::Edges, edgesOn);
                     bus.configChanged.emit(features);
                 }
+                if (features.is(viewer::Feature::Ssao))
+                    ImGui::Text("SSAO           radius %.2f", features.ssaoRadius);
                 ImGui::Text("Shading        PBR (GGX+ACES)");
                 ImGui::Text("PBR            rough=%.2f metal=%.2f", pbrRoughness, pbrMetalness);
                 if (scheduler)
@@ -2133,7 +2153,7 @@ int main(int argc, char** argv)
             const gpu::Pipeline::PbrStyle pbr{pbrRoughness, pbrMetalness};
             pipeline->render(g, viewProj, frustum, &eyePos.x,
                              drainActivation ? *drainActivation : std::vector<uint8_t>(),
-                             pbr);
+                             width, height, pbr);
         }
 
         // Consistency gate for the cull outputs. The per-frame reset must
@@ -2168,7 +2188,7 @@ int main(int argc, char** argv)
             pipeline->render(g, viewProj, frustum, &eyePos.x,
                              scheduler ? scheduler->update(drainEye)
                                        : std::vector<uint8_t>(),
-                             pbr);
+                             width, height, pbr);
             uint64_t afterHide = 0;
             uint64_t afterHideSubmitted = 0;
             const bool hideOk = pipeline->validateVisibleCounts(g, &validationError,
@@ -2206,7 +2226,8 @@ int main(int argc, char** argv)
         const gpu::Pipeline::PbrStyle pbr{pbrRoughness, pbrMetalness};
         auto renderAndCount = [&]() -> uint64_t {
             pipeline->render(g, viewProj, frustum, &eyePos.x,
-                             isoAct ? *isoAct : std::vector<uint8_t>(), pbr);
+                             isoAct ? *isoAct : std::vector<uint8_t>(),
+                             width, height, pbr);
             return pipeline->readVisibleCount(g);
         };
         std::vector<uint32_t> mask(model.instanceCount(), 0);
@@ -2237,6 +2258,19 @@ int main(int argc, char** argv)
                     static_cast<unsigned long long>(single),
                     isoOk ? "PASS" : "FAIL");
         if (!isoOk) exitCode = 1;
+    }
+
+    if (ssaoTest && pipeline)
+    {
+        // SSAO gate: the AO texture must contain real occlusion. A flat 1.0
+        // image means the depth copy or the compute pass did not run, which
+        // would otherwise look exactly like "no AO" in a screenshot.
+        float lo = 1.0f, mean = 1.0f, hi = 1.0f;
+        const bool got = pipeline->readSsaoStats(g, &lo, &mean, &hi);
+        const bool ok = got && mean < 0.995f && lo >= 0.0f && hi <= 1.0f;
+        if (!ok) exitCode = 1;
+        std::printf("[ssao-test] min=%.3f mean=%.3f max=%.3f %s\n",
+                    lo, mean, hi, ok ? "PASS" : "FAIL");
     }
 
     if (hudReady)

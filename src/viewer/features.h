@@ -34,7 +34,8 @@ namespace viewer {
     X(BackfaceCulling,    false, "--backface",    "--no-backface",   nullptr) \
     X(AlphaBlend,         false, "--alpha-blend", "--no-alpha-blend", nullptr) \
     X(Edges,              false, "--edges",       "--no-edges",      nullptr) \
-    X(Msaa,               false, "--msaa",        "--no-msaa",       "--msaa-samples")
+    X(Msaa,               false, "--msaa",        "--no-msaa",       "--msaa-samples") \
+    X(Ssao,               false, "--ssao",        "--no-ssao",       "--ssao-radius")
 
 enum class Feature : std::size_t
 {
@@ -82,6 +83,8 @@ struct FeatureConfig
     // Msaa). 8x is the sweet spot for edge quality vs. memory on the
     // target GPUs; the driver may grant fewer samples.
     int msaaSamples = 8;
+    // SSAO sampling radius in world units (feature Ssao).
+    float ssaoRadius = 0.6f;
 
     FeatureConfig()
     {
@@ -123,6 +126,10 @@ inline void applyFeatureValue(Feature feature, const char* text, FeatureConfig& 
         break;
     case Feature::Msaa:
         cfg.msaaSamples = std::clamp(static_cast<int>(std::atoi(text)), 2, 16);
+        cfg.set(feature, true);
+        break;
+    case Feature::Ssao:
+        cfg.ssaoRadius = std::max(0.01f, static_cast<float>(std::atof(text)));
         cfg.set(feature, true);
         break;
     default:

@@ -67,6 +67,16 @@ def main():
             "PASS" in proc.stdout
         report("isolate-test stress_310k.fvm", ok)
 
+    # 1c) SSAO: the AO factor texture must contain real occlusion.
+    if not iso_model.exists():
+        print("[gates] ssao-test: SKIP (missing asset)")
+    else:
+        proc = run([str(iso_model), "--ssao-test", "--benchmark", "4",
+                    "--all-tiles", "--no-hud"])
+        ok = proc.returncode == 0 and "[ssao-test]" in proc.stdout and \
+            "PASS" in proc.stdout
+        report("ssao-test stress_310k.fvm", ok)
+
     # 2) Pick: the picked click must not move eye or view direction.
     pick_model = next((OUT / m for m in ("stress_310k.fvm",
                                          "occlusion_walls_proxy.fvm",
