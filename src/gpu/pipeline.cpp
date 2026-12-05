@@ -371,11 +371,6 @@ void Pipeline::resetSlot(osg::GLExtensions* g, unsigned int countBuffer, unsigne
     g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
 }
 
-void Pipeline::setExternalTileMask(std::vector<uint32_t> mask)
-{
-    _externalTileMask = std::move(mask);
-}
-
 void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
                     const float frustum[24], const std::vector<uint8_t>& tileActivation,
                     unsigned int countBuffer, unsigned int commandBuffer)
@@ -412,20 +407,7 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
         }
     }
 
-    if (!_externalTileMask.empty() && _buffers.tileCount > 0)
-    {
-        // CPU-computed mask (frustum + software occlusion, see
-        // OcclusionCuller): overwrite what the reset pass cleared and skip
-        // the GPU tile dispatch entirely. Phase 2 must read the mask, so
-        // allVisible is forced off.
-        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.tileVisibleSsbo);
-        g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
-                           static_cast<GLsizeiptr>(std::min(_externalTileMask.size(), _buffers.tileCount) * sizeof(uint32_t)),
-                           _externalTileMask.data());
-        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-        allVisible = false;
-    }
-    else if (_hizEnabled && _hizReady && _buffers.tileCount > 0 && hizUsable)
+    if (_hizEnabled && _hizReady && _buffers.tileCount > 0 && hizUsable)
     {
         // Phase 1.5: conservative tile test against the previous frame's
         // max-depth pyramid. Replaces the frustum-only tile pass; the
@@ -481,7 +463,6 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
         // compute dispatch.
         g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     }
-    _externalTileMask.clear();
 
     // --- Phase 2: per-tile instance pass ------------------------------------
     if (_timerActive) g->glQueryCounter(_tsA[_tsSlot], GL_TIMESTAMP);
@@ -1239,6 +1220,7 @@ ProgressiveScheduler::ProgressiveScheduler(const fvm::Model& model, size_t budge
     _tileActivation.assign(bucketCount, 0);
     _tileOrder.resize(bucketCount);
     _tileInstanceCount.assign(bucketCount, 0);
+    _lastVisibleTime.assign(bucketCount, 0.0);
     _tileCenter.assign(bucketCount * 3, 0.0f);
     _tileHalf.assign(bucketCount * 3, 0.0f);
     for (uint32_t t = 0; t <= maxTile; ++t) _tileOrder[t] = t;
@@ -1389,6 +1371,18 @@ void ProgressiveScheduler::setViewProjection(const float viewProj[16], int viewp
 
 const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
 {
+    ++_frameIndex;
+    _nowSeconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    // Tiles inside the frustum are "recently seen": the eviction pass below
+    // must never reclaim one that is on screen right now.
+    if (_hasViewProj)
+    {
+        const size_t tiles = _tilePriority.size();
+        for (size_t t = 0; t < tiles; ++t)
+            if (_tilePriority[t] > 0.0f)
+                _lastVisibleTime[t] = _nowSeconds;
+    }
     const float dx = eye[0] - _lastEye[0];
     const float dy = eye[1] - _lastEye[1];
     const float dz = eye[2] - _lastEye[2];
@@ -1533,16 +1527,59 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         if (_tileActivation[tile]) continue;
         if (_hasViewProj && !_backfill && _tilePriority[tile] <= 0.0f)
             break;
-        // Occlusion is the other half of V: a tile the CPU culler proved
-        // hidden must not take budget away from what the user can see.
-        // Skipped, not "break" - the order is by screen area, so visible
-        // tiles can sit further down the list.
-        if (!_backfill && _visibleTileMask && tile < _visibleTileMask->size() &&
-            (*_visibleTileMask)[tile] == 0)
+        // Working-set cap: once the cap is reached, only on-screen tiles may
+        // still consume budget. Off-screen tiles would be evicted again in
+        // the same update, so loading them would be pure churn.
+        if (_maxActive > 0 && _activeInstances >= _maxActive &&
+            (!_hasViewProj || _tilePriority[tile] <= 0.0f))
             continue;
         _tileActivation[tile] = 1;
         activated += _tileInstanceCount[tile];
         _activeInstances += _tileInstanceCount[tile];
+        ++_activeTiles;
+    }
+
+    // Reclaim: bound the working set by deactivating tiles that are off
+    // screen and have been for a while. Visible tiles never leave, so the
+    // image cannot change; when the camera returns, they stream back in
+    // through the normal priority walk. This is what keeps a long orbit over
+    // a 10M model from activating every tile it flies past.
+    _evictedLastUpdate = 0;
+    static const bool evictDebug = std::getenv("FVM_EVICT_DEBUG") != nullptr;
+    if (evictDebug && (_frameIndex % 60) == 0)
+    {
+        size_t off = 0, cand = 0;
+        for (size_t t = 0; t < _tileActivation.size(); ++t)
+        {
+            if (!_tileActivation[t]) continue;
+            if (_tilePriority[t] <= 0.0f)
+            {
+                ++off;
+                if (_nowSeconds - _lastVisibleTime[t] > 3.0) ++cand;
+            }
+        }
+        std::printf("[evict] frame=%llu active=%zu max=%zu viewproj=%d off=%zu cand=%zu\n",
+                    (unsigned long long)_frameIndex, _activeInstances, _maxActive,
+                    _hasViewProj ? 1 : 0, off, cand);
+    }
+    if (_maxActive > 0 && _hasViewProj && _activeInstances > _maxActive)
+    {
+        constexpr double kGraceSeconds = 3.0;
+        constexpr size_t kMaxEvictionsPerUpdate = 1024;
+        for (size_t t = 0;
+             t < _tileActivation.size() && _activeInstances > _maxActive &&
+             _evictedLastUpdate < kMaxEvictionsPerUpdate;
+             ++t)
+        {
+            if (!_tileActivation[t]) continue;
+            if (_tilePriority[t] > 0.0f) continue;                // on screen
+            if (_nowSeconds - _lastVisibleTime[t] <= kGraceSeconds) continue;
+            _tileActivation[t] = 0;
+            _activeInstances -= _tileInstanceCount[t];
+            --_activeTiles;
+            ++_evictedLastUpdate;
+            ++_evictedTotal;
+        }
     }
     return _tileActivation;
 }

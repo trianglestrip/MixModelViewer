@@ -9,7 +9,6 @@
 //   fvm_viewer <model.fvm> [--benchmark <seconds>] [--all-tiles] [--no-frustum]
 //             [--pick-test] [--pick-xy <x> <y>] [--validate]
 //             [--orbit-distance-scale <f>] [--gpu-hiz|--no-hiz]
-//             [--occlusion-res <WxH>] [--occlusion-budget-ms <f>]
 //             [--profile-log <path.csv>]
 //             [--no-backface] [--target-fps <fps>]
 //             [--switch-to <model> --after <seconds>]   (headless HUD-click test)
@@ -31,7 +30,6 @@
 //   (converted with fbx2fvm.exe in a child process, then loaded).
 
 #include "fvm_format.h"
-#include "occlusion.h"
 #include "pipeline.h"
 #include "profile.h"
 #include "signals.h"
@@ -302,8 +300,8 @@ static void printUsage()
         "Usage: fvm_viewer <model.fvm | model.fbx> [--benchmark <seconds>] "
         "[--all-tiles] [--no-frustum] [--pick-test] [--validate] "
         "[--orbit-distance-scale <f>] [--gpu-hiz|--no-hiz] [--no-hud] [--frame-hash] "
-        "[--motion-test] [--no-present] [--lod-probe] [--lod-px <f>] "
-        "[--occlusion-res <WxH>] [--occlusion-budget-ms <f>] [--profile-log <path.csv>] "
+        "[--motion-test] [--no-present] [--lod-probe] [--lod-px <f>] [--max-active <n>] "
+        "[--profile-log <path.csv>] "
         "[--no-backface] [--target-fps <fps>] [--hud-font-size <px>] "
         "[--switch-to <model> --after <seconds>]\n"
         "[--pbr-rough <0-1>] [--pbr-metal <0-1>]\n"
@@ -338,7 +336,6 @@ int main(int argc, char** argv)
     bool noFrustum = false;
     bool pickTest = false;
     bool validate = false;
-    bool cpuOcclusion = false;
     bool gpuHiz = true; // Hi-Z is safe + ~0.02 ms; --no-hiz disables
     bool showHud = true;
     bool frameHash = false;
@@ -346,9 +343,10 @@ int main(int argc, char** argv)
     bool jumpBurstEnabled = true;
     bool presentFrames = true;
     bool lodProbe = false;
+    // Working-set cap for the scheduler (0 = unlimited). A long orbit over
+    // a 10M model would otherwise activate every tile it passes.
+    size_t maxActive = 4000000;
     float lodPx = 0.0f;
-    int occlusionW = 160, occlusionH = 90;
-    double occlusionBudgetMsArg = 3.0;
     float orbitDistanceScale = 1.0f;
     float orbitPitch = 0.35f;
     float hudFontSize = 16.0f; // HUD text size in px (restored default)
@@ -376,7 +374,6 @@ int main(int argc, char** argv)
         else if (arg == "--no-frustum") noFrustum = true;
         else if (arg == "--pick-test") pickTest = true;
         else if (arg == "--validate") validate = true;
-        else if (arg == "--cpu-occlusion") cpuOcclusion = true;
         else if (arg == "--gpu-hiz") gpuHiz = true;
         else if (arg == "--no-hiz") gpuHiz = false;
         else if (arg == "--no-hud") showHud = false;
@@ -385,6 +382,8 @@ int main(int argc, char** argv)
         else if (arg == "--no-jump-burst") jumpBurstEnabled = false;
         else if (arg == "--no-present") presentFrames = false;
         else if (arg == "--lod-probe") lodProbe = true;
+        else if (arg == "--max-active" && i + 1 < argc)
+            maxActive = std::strtoull(argv[++i], nullptr, 10);
         else if (arg == "--lod-px" && i + 1 < argc) lodPx = static_cast<float>(std::atof(argv[++i]));
         else if (arg == "--no-backface") cliNoBackface = true;
         else if (arg == "--pbr-rough" && i + 1 < argc)
@@ -393,19 +392,6 @@ int main(int argc, char** argv)
             pbrMetalness = std::clamp(std::atof(argv[++i]), 0.0, 1.0);
         else if (arg == "--target-fps" && i + 1 < argc)
             targetFps = std::atof(argv[++i]);
-        else if (arg == "--occlusion-budget-ms" && i + 1 < argc)
-            occlusionBudgetMsArg = std::atof(argv[++i]);
-        else if (arg == "--occlusion-res" && i + 1 < argc)
-        {
-            // Depth-buffer resolution for the CPU occlusion culler, WxH.
-            const std::string res = argv[++i];
-            const size_t x = res.find('x');
-            if (x != std::string::npos)
-            {
-                occlusionW = std::atoi(res.substr(0, x).c_str());
-                occlusionH = std::atoi(res.substr(x + 1).c_str());
-            }
-        }
         else if (arg == "--orbit-distance-scale" && i + 1 < argc)
             orbitDistanceScale = static_cast<float>(std::atof(argv[++i]));
         else if (arg == "--orbit-pitch" && i + 1 < argc)
@@ -430,17 +416,6 @@ int main(int argc, char** argv)
             // Positional: the model file (first one wins).
             if (modelPath.empty()) modelPath = arg;
         }
-    }
-
-    if (cpuOcclusion && std::getenv("FVM_ALLOW_CPU_OCCL") == nullptr)
-    {
-        // The software culler over-culls on sparse scenes: depth-hash A/B
-        // logs show missing geometry (BENCHMARK 20.3/22.3). It stays behind
-        // the flag plus an explicit env override for reproducible
-        // experiments, but never runs by default.
-        std::printf("[occlusion] --cpu-occlusion disabled: known over-culling "
-                    "(set FVM_ALLOW_CPU_OCCL=1 to reproduce, see BENCHMARK 20.3)\n");
-        cpuOcclusion = false;
     }
 
     // Absolute path of the executable dir; models are scanned relative to the
@@ -686,7 +661,6 @@ int main(int argc, char** argv)
     std::unique_ptr<gpu::Pipeline> pipeline;
     std::unique_ptr<gpu::ProgressiveScheduler> scheduler;
     std::unique_ptr<gpu::PropertyQuery> properties;
-    std::unique_ptr<gpu::OcclusionCuller> occlusion;
     if (model.instanceCount() > 0)
     {
         pipeline = std::make_unique<gpu::Pipeline>(model);
@@ -699,15 +673,8 @@ int main(int argc, char** argv)
         }
         pipeline->setFrustumCulling(!noFrustum);
         scheduler = std::make_unique<gpu::ProgressiveScheduler>(model, allTiles ? model.instanceCount() + 1 : 4096);
+        scheduler->setMaxActive(maxActive);
         properties = std::make_unique<gpu::PropertyQuery>(model);
-        if (cpuOcclusion && model.tileCount() > 0)
-        {
-            occlusion = std::make_unique<gpu::OcclusionCuller>(model);
-            occlusion->resize(occlusionW, occlusionH);
-            std::printf("[fvm_viewer] CPU software occlusion culling enabled "
-                        "(%zu tiles, depth buffer %dx%d)\n",
-                        model.tileCount(), occlusionW, occlusionH);
-        }
     }
 
     // Pick target is model-independent (an FBO), so it is created up front
@@ -1027,7 +994,6 @@ int main(int argc, char** argv)
             return false;
         }
         if (pipeline) pipeline->release(g);   // null on the first empty-start load
-        occlusion.reset();
         model = std::move(fresh);
         pipeline = std::make_unique<gpu::Pipeline>(model);
         if (!pipeline->initialize(g, &err))
@@ -1037,16 +1003,12 @@ int main(int argc, char** argv)
         }
         pipeline->setFrustumCulling(!noFrustum);
         scheduler = std::make_unique<gpu::ProgressiveScheduler>(model, allTiles ? model.instanceCount() + 1 : 4096);
+        scheduler->setMaxActive(maxActive);
         properties = std::make_unique<gpu::PropertyQuery>(model);
         // The new model may have different header flags (e.g. a legacy file
         // without the winding flag) - culling follows the model.
         updateCullState(model);
         schedBudget = 4096;
-        if (cpuOcclusion && model.tileCount() > 0)
-        {
-            occlusion = std::make_unique<gpu::OcclusionCuller>(model);
-            occlusion->resize(occlusionW, occlusionH);
-        }
         const viewer::vec3 c = {
             (model.header().min[0] + model.header().max[0]) * 0.5f,
             (model.header().min[1] + model.header().max[1]) * 0.5f,
@@ -1097,14 +1059,6 @@ int main(int argc, char** argv)
     int jumpBurstFrames = 0;
     size_t jumpBurstBudget = 32768;
     uint32_t lastFrameVisible = 0;
-    uint32_t lastOcclTiles = 0;
-    // Navisworks' escape hatch (NAVISWORKS_PIPELINE 4.2): when the culler
-    // itself becomes the bottleneck, stop consulting it and let the GPU tile
-    // pass do the work. Measured costs on 7500-tile scenes reach ~6 ms/frame,
-    // which is a third of the frame - far more than the draw work it saves.
-    double occlusionBudgetMs = occlusionBudgetMsArg;
-    int occlusionBypassFrames = 0;
-    uint32_t occlusionBypassCount = 0;
     double hudAccum = 0.0;
     // Hoisted out of the frame loop so the validation pass can replay the
     // last camera setup.
@@ -1122,7 +1076,6 @@ int main(int argc, char** argv)
         // clear counters that still describe the previous frame/model.
         modelStats = computeModelStats(model);
         lastFrameVisible = 0;
-        lastOcclTiles = 0;
     });
     // HUD clicks must not rebuild the GPU pipeline inline: doing GL work in
     // the middle of ImGui's frame construction stalls the window (the old
@@ -1372,12 +1325,6 @@ int main(int argc, char** argv)
 
         if (pipeline && scheduler)
         {
-            // Occlusion feeds the V term of the streaming priority. The mask
-            // read here is from the previous iteration (compute runs later in
-            // this block); a one-frame lag is irrelevant for streaming and
-            // keeps the per-frame order unchanged.
-            scheduler->setVisibleTileMask(
-                (occlusion && occlusionBypassFrames == 0) ? &occlusion->mask() : nullptr);
             const std::vector<uint8_t>& activation = scheduler->update(eyeArr);
 
             // Scheduling telemetry for --motion-test: 4 Hz snapshots so the
@@ -1394,44 +1341,18 @@ int main(int argc, char** argv)
                 const size_t effBudget = interacting
                     ? std::min<size_t>(schedBudget, kInteractiveBudget) : schedBudget;
                 std::printf("[sched] t=%.2f phase=%s active=%zu visible=%llu total=%zu "
-                            "budget=%zu eff=%zu burst=%d draw=%.2f interacting=%d\n",
+                            "budget=%zu eff=%zu burst=%d draw=%.2f evict=%zu evtotal=%zu atiles=%zu interacting=%d\n",
                             motionT, motionPhase,
                             scheduler->activeInstanceCount(),
                             static_cast<unsigned long long>(lastVisibleTelemetry),
                             model.instanceCount(), schedBudget, effBudget, jumpBurstFrames,
                             pipeline->stats().avgGpuDrawMs(),
+                            scheduler->evictedTilesLastUpdate(),
+                            scheduler->evictedTilesTotal(),
+                            scheduler->activeTileCount(),
                             interacting ? 1 : 0);
             }
 
-            if (occlusion)
-            {
-                // Escape hatch (NAVISWORKS_PIPELINE 4.2): if the culler costs
-                // more than its budget, skip it for a while and let the GPU
-                // tile pass take over. Not calling setExternalTileMask is what
-                // "bypass" means here - cull() then runs its normal phase 1
-                // instead of consuming a CPU-computed mask.
-                if (occlusionBypassFrames > 0)
-                {
-                    --occlusionBypassFrames;
-                }
-                else
-                {
-                    FVM_SCOPED_TIMER("occlusion");
-                    const viewer::vec3 e = camera.eye();
-                    lastOcclTiles = occlusion->compute(viewProj, frustum, &e.x);
-                    pipeline->setExternalTileMask(occlusion->mask());
-                    if (occlusionBudgetMs > 0.0 && occlusion->lastCpuMs() > occlusionBudgetMs)
-                    {
-                        // ~2 s at 60 fps: long enough to recover the frame
-                        // time, short enough to re-probe once things settle.
-                        occlusionBypassFrames = 120;
-                        ++occlusionBypassCount;
-                        std::printf("[occlusion] bypass: %.2f ms > %.2f ms budget, "
-                                    "GPU tile pass takes over\n",
-                                    occlusion->lastCpuMs(), occlusionBudgetMs);
-                    }
-                }
-            }
             {
                 FVM_SCOPED_TIMER("render");
                 // LOD classification threshold (0 = off). pixelScale converts
@@ -1555,15 +1476,8 @@ int main(int argc, char** argv)
                 ImGui::Text("Tris drawn     %s", formatCount(drawnTriangles).c_str());
                 ImGui::Text("Instances      %u / %zu", lastFrameVisible, model.instanceCount());
                 if (model.tileCount() > 0)
-                {
-                    if (occlusion)
-                        ImGui::Text("Tiles          %u / %zu (occlusion%s)", lastOcclTiles,
-                                    model.tileCount(),
-                                    occlusionBypassFrames > 0 ? ", bypass" : "");
-                    else
-                        ImGui::Text("Tiles          %u / %zu (frustum)",
-                                    countVisibleTiles(model, frustum), model.tileCount());
-                }
+                    ImGui::Text("Tiles          %u / %zu (frustum)",
+                                countVisibleTiles(model, frustum), model.tileCount());
                 if (pipeline && scheduler)
                 {
                     ImGui::Text("Draw calls     %u", pipeline->stats().drawCalls);
@@ -1856,11 +1770,6 @@ int main(int argc, char** argv)
         else
             std::printf("[fvm_viewer] vram: unavailable (shared-memory iGPU); "
                         "gl-buffer bytes are the memory metric\n");
-        if (occlusion)
-            std::printf("[fvm_viewer] cpu-occlusion: %u/%zu tiles passed (avg %.3f ms/frame, "
-                        "%u bypass episodes)\n",
-                        lastOcclTiles, model.tileCount(), occlusion->lastCpuMs(),
-                        occlusionBypassCount);
         if (model.tileCount() > 0)
             std::printf("[fvm_viewer] tiles visible (last frustum)=%u/%zu\n",
                         countVisibleTiles(model, frustum), model.tileCount());

@@ -137,8 +137,12 @@ use the Visual Studio generator.
 - per-tile 遮挡代理（第 13 轮）：FVM 可选 section 12，每 tile 8 个
   ProxyBox（2x2x2 划分）；Hi-Z 逐代理测试，近景墙体 −9% 可见 tile；
   旧文件自动回退 tile AABB。BENCHMARK §20。
-- CPU 遮挡（--cpu-occlusion）在墙体场景过度剔除、会丢几何；已默认禁用，
-  仅 FVM_ALLOW_CPU_OCCL=1 可复现。
+- CPU 遮挡已在**第 21 轮整体删除**（`src/gpu/occlusion.*`、`--cpu-occlusion`、
+  `--occlusion-res`、`--occlusion-budget-ms`、`FVM_ALLOW_CPU_OCCL`、
+  `Pipeline::setExternalTileMask` 与 scheduler 的 mask 入参）。
+- 活跃集驱逐（第 21 轮）：`--max-active`（默认 4M，0=关闭）对**离屏且
+  3 秒未可见**的 tile 停用；可见 tile 永不驱逐（软上限）。近景 10M：
+  active 稳在 4.00M（无上限时 6.58M），深度哈希不变。
 - **验证协议**：A/B 正确性用 `--frame-hash` 打印的深度哈希对比，
   不依赖截图（同配置截图有 0.5%~5% 捕获噪声，哈希连跑一致）。
 - Hi-Z 审查（第 20 轮）：修 3 个缺陷——矩形 2x2 角采样漏中间 texel（改

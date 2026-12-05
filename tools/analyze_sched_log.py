@@ -23,7 +23,8 @@ from collections import OrderedDict
 
 PATTERN = re.compile(
     r"\[sched\] t=([\d.]+) phase=(\w+) active=(\d+) visible=(\d+) total=(\d+) "
-    r"budget=(\d+) eff=(\d+) burst=(\d+)(?: draw=([\d.]+))? interacting=(\d)")
+    r"budget=(\d+) eff=(\d+) burst=(\d+)(?: draw=([\d.]+))?"
+    r"(?: evict=(\d+) evtotal=(\d+) atiles=(\d+))? interacting=(\d)")
 
 
 def read_lines(path):
@@ -49,7 +50,10 @@ def main(path):
                 "total": int(m.group(5)), "budget": int(m.group(6)),
                 "eff": int(m.group(7)), "burst": int(m.group(8)),
                 "draw": float(m.group(9)) if m.group(9) else 0.0,
-                "interacting": int(m.group(10)),
+                "evict": int(m.group(10)) if m.group(10) else 0,
+                "evtotal": int(m.group(11)) if m.group(11) else 0,
+                "atiles": int(m.group(12)) if m.group(12) else 0,
+                "interacting": int(m.group(13)),
             })
     if not samples:
         raise SystemExit("no [sched] samples")
@@ -89,8 +93,8 @@ def main(path):
 
     ok = True
     for a, b in zip(samples, samples[1:]):
-        if b["active"] < a["active"]:
-            print(f"FAIL: active decreased at t={b['t']}")
+        if b["active"] < a["active"] and b.get("evtotal", 0) <= a.get("evtotal", 0):
+            print(f"FAIL: active decreased without eviction at t={b['t']}")
             ok = False
         if b["visible"] > b["active"] * 1.05:
             print(f"FAIL: visible > active at t={b['t']} ({b['visible']} > {b['active']})")

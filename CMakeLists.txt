@@ -90,7 +90,6 @@ add_library(gpu_core STATIC
     src/gpu/gl_core.cpp
     src/gpu/gpu_resources.cpp
     src/gpu/pipeline.cpp
-    src/gpu/occlusion.cpp
 )
 target_include_directories(gpu_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"

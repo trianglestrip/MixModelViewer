@@ -1228,3 +1228,56 @@ used=131, skipped=143）。
 - CPU 遮挡路径已停用但代码仍在（含 `FVM_OCCL_DEBUG` 的相对路径 dump），
   建议删除或移到 tools/。
 - `--no-present` 只适合吞吐测量，不能用于调度/一致性分析（已在文档标注）。
+
+## 28. 删除 CPU 遮挡 + 活跃集驱逐（第 21 轮，2026-12-04）
+
+### 28.1 删除的代码
+
+`src/gpu/occlusion.h/.cpp`、`tools/occlusion_unit_test.py`，以及它们牵出的
+整条链路：
+
+- CLI：`--cpu-occlusion`、`--occlusion-res WxH`、`--occlusion-budget-ms`、
+  env `FVM_ALLOW_CPU_OCCL`；
+- `Pipeline::setExternalTileMask` / `_externalTileMask` 及其在 `cull()` 里
+  跳过 GPU tile pass 的分支；
+- `ProgressiveScheduler::setVisibleTileMask` / `_visibleTileMask` 与流式
+  V 项里的 mask 判定；
+- HUD/基准日志里的 occlusion 统计行。
+
+保留：Hi-Z（含 per-tile proxy）、暂停/失效逻辑、`countVisibleTiles` 的
+frustum 行。GPU 侧代码路径少了一条 if 分支，行为不变（该分支此前已不可达）。
+
+### 28.2 活跃集驱逐（软上限）
+
+`ProgressiveScheduler::setMaxActive(n)`（CLI `--max-active`，默认
+4,000,000，0 = 关闭）：
+
+- 每个 update 记录"上次在视锥内"的**时间戳**（墙钟秒，不用帧数：10M
+  只有 ~14 fps，帧数宽限会被拉长到 13 s）；
+- 当 `activeInstances > cap` 时，从**离屏且超过 3 s 未可见**的 tile 里
+  停用，最多 1024 tile/帧；
+- 达到上限后，激活遍历只继续加载**屏内** tile，避免"加载—驱逐"抖动；
+- 可见 tile 永不驱逐，所以上限是**软上限**：当可见实例本身超过 cap 时
+  active 会高于 cap（图像正确性优先）。
+
+### 28.3 实测（stress_10m）
+
+| 场景 | 配置 | 终态 active | 可见 | 帧时 | depth-hash |
+|---|---|---|---|---|---|
+| 近景 `--orbit-distance-scale 0.05` | cap=4M | **3,999,744** | 978,248 | 16.62 ms（60.2 fps） | `0xd0f63feb8c4bfb86` |
+| 同上 | `--max-active 0` | 6,577,152 | 978,248 | — | `0xd0f63feb8c4bfb86` |
+| 运动脚本 20 s | cap=4M | 9,844,736 | 9,087,518 | 63 ms | `0xd0e567974ae809e6` |
+
+- 近景下驱逐把活跃集**精确收敛到上限**（2126 个离屏候选全部回收），
+  深度哈希与无上限完全一致 → 只回收了不可见内容。
+- 运动脚本场景大部分 tile 在视锥内，可回收的仅 ~150 个，因此 active
+  仍接近全量——这是软上限的预期行为，不是缺陷。
+- 说明：驱逐回收的是**活跃集与绘制工作集**，GL 缓冲仍是全量（10M 约
+  534 MB）。真正的显存回收要等 §4.5 out-of-core（按活跃 tile 上传实例）。
+
+### 28.4 回归
+
+- `stress_310k` 60.4 fps、`active=310000/310000` 不变；
+- 10M 运动脚本：`analyze_sched_log.py` 全断言 PASS（active 下降仅在
+  `evtotal` 增长时允许）；
+- Hi-Z 在驱逐下仍只剔不可见 tile（哈希 `0xd0e56797…` 与修复后基线一致）。

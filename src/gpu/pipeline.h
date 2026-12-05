@@ -134,13 +134,6 @@ public:
     const UploadedBuffers& buffers() const { return _buffers; }
     void setFrustumCulling(bool enabled) { _frustumCulling = enabled; }
 
-    // CPU-computed tile visibility mask (frustum + software occlusion, see
-    // OcclusionCuller). When set before render()/renderPick(), cull()
-    // uploads it into tileVisibleSsbo and skips the GPU tile dispatch; the
-    // instance pass then gates on the CPU mask exactly as it would on the
-    // GPU phase-1 output. The mask is consumed by the next cull and cleared.
-    void setExternalTileMask(std::vector<uint32_t> mask);
-
     // Read back the per-geometry visible counts. stalls the pipeline; use
     // for validation/benchmark only, never in the interactive frame loop.
     uint64_t readVisibleCount(osg::GLExtensions* g);
@@ -306,7 +299,6 @@ private:
     FrameStats _stats;
     bool _initialized = false;
     bool _frustumCulling = true;
-    std::vector<uint32_t> _externalTileMask;
 
     // Ring of cull outputs. Slot i holds the counts and draw commands of the
     // frame that used it, plus a fence that tells us when the GPU is done.
@@ -377,6 +369,14 @@ public:
 
     void setBudget(size_t budget) { _budget = budget; }
 
+    // Working-set cap (0 = unlimited). Once the active instance count exceeds
+    // the cap, tiles that are outside the frustum and have not been visible
+    // for a grace period are deactivated, oldest first. Eviction only touches
+    // off-screen tiles, so nothing pops; turning back re-streams them.
+    void setMaxActive(size_t maxActive) { _maxActive = maxActive; }
+    size_t evictedTilesLastUpdate() const { return _evictedLastUpdate; }
+    size_t evictedTilesTotal() const { return _evictedTotal; }
+
     // Screen-space priority input. With the exact view-projection matrix and
     // viewport, a tile's priority is the area its AABB covers in pixels, and
     // the frustum derived from the same matrix supplies the V term of
@@ -391,21 +391,25 @@ public:
     // the missing detail"). Activation stays monotonic either way.
     void setBackfill(bool enabled) { _backfill = enabled; }
 
-    // Optional visibility mask from the CPU occlusion culler (1 = visible,
-    // one entry per tile). This completes the V term of P = f(D, A, V):
-    // while navigating, tiles the culler proved hidden are skipped without
-    // consuming streaming budget, exactly like frustum-rejected ones. The
-    // pointer is only read during update() and may be null.
-    void setVisibleTileMask(const std::vector<uint32_t>* mask) { _visibleTileMask = mask; }
-
     const std::vector<uint8_t>& update(const float eye[3]);
     size_t activeInstanceCount() const { return _activeInstances; }
+    size_t activeTileCount() const { return _activeTiles; }
     bool complete() const { return _activeInstances >= _model.instanceCount(); }
 
 private:
     const fvm::Model& _model;
     size_t _budget;
     size_t _activeInstances = 0;
+    size_t _activeTiles = 0;
+    size_t _maxActive = 0;
+    size_t _evictedLastUpdate = 0;
+    size_t _evictedTotal = 0;
+    uint64_t _frameIndex = 0;
+    // Wall-clock time (seconds) each tile was last inside the frustum. Time,
+    // not frame count: a 10M scene runs at ~14 fps, so a frame-based grace
+    // period silently stretched to 13 s.
+    std::vector<double> _lastVisibleTime;
+    double _nowSeconds = 0.0;
     // Monotonic progressive state; update() returns it in full.
     std::vector<uint8_t> _tileActivation;
     std::vector<uint32_t> _tileOrder;
@@ -431,7 +435,6 @@ private:
     bool _hasViewProj = false;
     bool _hasFrustum = false;
     bool _backfill = true;
-    const std::vector<uint32_t>* _visibleTileMask = nullptr;
     float _lastEye[3] = {0, 0, 0};
     float _resortRadiusSq = 0.0f;
     bool _orderValid = false;
