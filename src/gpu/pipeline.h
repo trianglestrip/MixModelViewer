@@ -13,13 +13,9 @@ namespace gpu {
 
 struct FrameStats
 {
-    uint64_t totalInstances = 0;
-    uint64_t submittedInstances = 0;
-    uint64_t activeTiles = 0;
     uint32_t drawCalls = 0;
     float cullMs = 0.0f;
     float drawMs = 0.0f;
-    float resetMs = 0.0f;
     // GPU-side duration of the reset + cull dispatches, measured with a
     // GL_TIME_ELAPSED query ring (see pollGpuCullMs). The CPU-side cullMs is
     // only the submission cost; the GPU time is what the two-phase tile cull
@@ -49,7 +45,6 @@ struct FrameStats
     // Read back through the same fence-gated ring as the visible counts.
     uint64_t lastProxyCount = 0;
     uint64_t proxyCountMax = 0;
-    bool readbackValid = false;
 
     double avgGpuCullMs() const
     {
@@ -136,7 +131,7 @@ public:
     void renderPick(osg::GLExtensions* g, const float viewProj[16],
                     const float frustum[24], const float cameraPos[3],
                     const std::vector<uint8_t>& tileActivation,
-                    PickTarget* target, int pickX, int pickY);
+                    PickTarget* target, float ndcX, float ndcY);
 
     const FrameStats& stats() const { return _stats; }
     const UploadedBuffers& buffers() const { return _buffers; }
@@ -222,7 +217,6 @@ public:
     // right after render()), before the buffer swap.
     void setHiZEnabled(bool enabled) { _hizEnabled = enabled; }
     bool hizEnabled() const { return _hizEnabled; }
-    bool hizReady() const { return _hizReady; }
     // eye is the camera position of the frame that was just drawn: the
     // pyramid is only valid for that viewpoint. When the camera moved since,
     // the tile test must not run - a stale pyramid culls tiles that are now
@@ -360,7 +354,7 @@ private:
     osg::GLsync _ringFence[UploadedBuffers::kFrameRingSlots] = {};
     std::vector<uint32_t> _ringCounts;
     bool _visibleCountsValid = false;
-    // Staging buffer for the 256-entry tile activation uniform.
+    // Staging buffer for the per-tile activation mask upload.
     std::vector<uint32_t> _tileUniform;
 
     // --- Hi-Z tile-visibility readback ring (scheduler ordering hint) ---

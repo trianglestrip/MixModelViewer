@@ -316,7 +316,7 @@ flowchart TD
 
 当前顺序（`src/viewer/main.cpp`）：
 
-1. 处理 OSG 事件；输入只刷新 `lastInputTime` 并 emit `inputActivity`。
+1. 处理 OSG 事件；输入只刷新 `lastInputTime`。
 2. `gc->makeCurrent()`；在安全点消费 HUD 延迟加载请求（先显示一帧
    loading 提示，下一帧同步上传）。
 3. 可选 `--motion-test` 脚本驱动相机；脚本运动也算输入。
@@ -333,10 +333,9 @@ flowchart TD
 10. `pipeline->render(...)`：reset → cull → fence → tileVisible 快照 →
     主 MDI → 代理 MDI（可选）。
 11. `pipeline->updateHiZ(...)`（Hi-Z 开启时，必须在 swap 前）。
-12. emit `frameRendered`。
-13. 轮询 GPU cull / instance-cull / draw 计时，emit `gpuSample`。
-14. ImGui HUD（Statistics + Load model）；`--no-hud` 跳过。
-15. `swapBuffers`（`--no-present` 时跳过，仅吞吐测量）。
+12. 轮询 GPU cull / instance-cull / draw 计时，emit `gpuSample`。
+13. ImGui HUD（Statistics + Load model）；`--no-hud` 跳过。
+14. `swapBuffers`（`--no-present` 时跳过，仅吞吐测量）。
 16. `BudgetController.update(interacting, complete)`；把
     `budgetFor(interacting)` 写回 scheduler，作用于**下一帧**。
 17. `profile::endFrame()`；每秒打印 HUD 行；到达 benchmark 时长退出。
@@ -500,7 +499,6 @@ X-macro `FVM_VIEWER_FEATURES` 同时生成 enum、默认值、CLI 元数据与�
 | HizOcclusion | 开 | `--no-hiz` | GPU Hi-Z 遮挡；默认路径。 |
 | LodClassification | 关 | `--lod-px <f>` | 仅统计低于阈值的实例数，不改绘制。 |
 | LodProxyDegrade | 开 | `--no-lod-proxy` / `--lod-proxy-px <f>` | 交互帧代理降载，阈值默认 2.0 px。 |
-| Streaming | 开 | — | 渐进激活。 |
 | WorkingSetEviction | 开 | `--no-eviction` / `--max-active <n>` | 活跃集软上限，默认 4,000,000。 |
 | AdaptiveBudget | 开 | `--adaptive-budget` / `--fixed-budget` / `--budget <n>` | 中位数 AIMD。 |
 | JumpBurst | 开 | `--no-jump-burst` | 瞬移突发。 |
@@ -522,11 +520,9 @@ X-macro `FVM_VIEWER_FEATURES` 同时生成 enum、默认值、CLI 元数据与�
 flowchart LR
     loop["帧循环"] -->|"configChanged"| bus["FeatureBus"]
     poll["GPU 查询轮询"] -->|"gpuSample"| bus
-    input["输入 / 相机"] -->|"cameraJump / inputActivity"| bus
-    loop -->|"frameRendered / benchmarkEnd"| bus
+    input["输入 / 相机"] -->|"cameraJump"| bus
     bus --> cfg["configChanged<br/>Pipeline / Scheduler / BudgetController"]
     bus --> budget["gpuSample + cameraJump<br/>BudgetController"]
-    bus -.->|"frameRendered / benchmarkEnd<br/>当前无订阅者"| direct["Telemetry / HUD<br/>帧循环直接调用"]
 ```
 
 当前实际接线（`main.cpp`）：
@@ -535,9 +531,8 @@ flowchart LR
   frustum/Hi-Z/LOD 阈值、Scheduler 的 `maxActive`、BudgetController。
 - `gpuSample` → `BudgetController::onGpuSample`。
 - `cameraJump` → `BudgetController::onCameraJump`。
-- `frameRendered`、`inputActivity`、`benchmarkEnd` 已 emit，但暂无订阅者；
-  `updateHiZ`、telemetry 与 HUD 仍由帧循环直接调用。新增订阅者只需
-  `connect`，不要修改生产者。
+- `updateHiZ`、telemetry 与 HUD 由帧循环直接调用（曾经 emit 给总线的
+  三个无订阅信号已删除）。
 - 另有 UI 信号 `modelLoaded` / `conversionFinished` / `instancePicked`
   用于 HUD 加载与属性打印。
 

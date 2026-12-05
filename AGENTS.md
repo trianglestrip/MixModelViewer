@@ -110,7 +110,7 @@ use the Visual Studio generator.
   现行实现见 `docs/ARCHITECTURE.md`；差距与优先级见 `docs/PARITY_ROADMAP.md`；
   测量证据见 `docs/BENCHMARK.md`。
 - 开关默认（`src/viewer/features.h`）：FrustumCulling / HizOcclusion /
-  Streaming / WorkingSetEviction / AdaptiveBudget / JumpBurst /
+  WorkingSetEviction / AdaptiveBudget / JumpBurst /
   TargetFpsBudget / LodProxyDegrade / BackfaceCulling / Hud / Present = 开；
   LodClassification / Telemetry / FrameHash / LodProbe = 关。
   参数默认：`lodProxyPx=2.0`、`maxActive=4,000,000`、`targetFps=60`、`lodPx=0`。
@@ -126,6 +126,9 @@ use the Visual Studio generator.
   背景/光控、显存回收（P2）。详见 `PARITY_ROADMAP §2`。
 - 操作约定：
   - 构建命令见 §2；改 C++ 后必须真实编译 Release。
+  - 一键门禁：`python tools/run_gates.py`（validate 双模型 + pick-test 相机
+    漂移 + frame-hash 确定性，任一失败退出码非 0）。`--validate` /
+    `--pick-test` 现在也以退出码报告 PASS/FAIL，脚本可直接依赖。
   - 剔除/复位/调度改动后跑
     `fvm_viewer.exe <model>.fvm --validate --benchmark 6 --all-tiles`
     （stress_310k 与 occlusion_walls_proxy），要求 cull-outputs + hide-instance

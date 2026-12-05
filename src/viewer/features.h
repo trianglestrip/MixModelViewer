@@ -16,23 +16,22 @@
 
 namespace viewer {
 
-// X(name, defaultValue, enableArg, disableArg, valueArg, help)
+// X(name, defaultValue, enableArg, disableArg, valueArg)
 #define FVM_VIEWER_FEATURES(X)                                                        \
-    X(FrustumCulling,     true,  nullptr,         "--no-frustum",    nullptr,        "frustum culling") \
-    X(HizOcclusion,       true,  "--gpu-hiz",     "--no-hiz",        nullptr,        "GPU Hi-Z occlusion") \
-    X(LodClassification,  false, nullptr,         nullptr,           "--lod-px",     "LOD classification") \
-    X(LodProxyDegrade,   true,  nullptr,         "--no-lod-proxy",  "--lod-proxy-px", "interaction LOD proxy degrade") \
-    X(Streaming,          true,  nullptr,         nullptr,           nullptr,        "progressive streaming") \
-    X(WorkingSetEviction, true,  nullptr,         "--no-eviction",   "--max-active", "working-set eviction") \
-    X(AdaptiveBudget,     true,  "--adaptive-budget", "--fixed-budget", "--budget",  "median-filtered AIMD budget") \
-    X(JumpBurst,          true,  nullptr,         "--no-jump-burst", nullptr,        "teleport burst") \
-    X(TargetFpsBudget,    true,  nullptr,         "--no-target-fps", "--target-fps", "GPU-draw deadzone from target fps") \
-    X(Telemetry,          false, "--motion-test", "--no-telemetry",  nullptr,        "[sched] motion telemetry") \
-    X(FrameHash,          false, "--frame-hash",  nullptr,           nullptr,        "depth hash verification") \
-    X(LodProbe,           false, "--lod-probe",   nullptr,           nullptr,        "LOD candidate report") \
-    X(Hud,                true,  nullptr,         "--no-hud",        nullptr,        "ImGui HUD") \
-    X(Present,            true,  nullptr,         "--no-present",    nullptr,        "buffer swap") \
-    X(BackfaceCulling,    true,  nullptr,         "--no-backface",   nullptr,        "backface culling")
+    X(FrustumCulling,     true,  nullptr,         "--no-frustum",    nullptr) \
+    X(HizOcclusion,       true,  "--gpu-hiz",     "--no-hiz",        nullptr) \
+    X(LodClassification,  false, nullptr,         nullptr,           "--lod-px") \
+    X(LodProxyDegrade,    true,  nullptr,         "--no-lod-proxy",  "--lod-proxy-px") \
+    X(WorkingSetEviction, true,  nullptr,         "--no-eviction",   "--max-active") \
+    X(AdaptiveBudget,     true,  "--adaptive-budget", "--fixed-budget", "--budget") \
+    X(JumpBurst,          true,  nullptr,         "--no-jump-burst", nullptr) \
+    X(TargetFpsBudget,    true,  nullptr,         "--no-target-fps", "--target-fps") \
+    X(Telemetry,          false, "--motion-test", "--no-telemetry",  nullptr) \
+    X(FrameHash,          false, "--frame-hash",  nullptr,           nullptr) \
+    X(LodProbe,           false, "--lod-probe",   nullptr,           nullptr) \
+    X(Hud,                true,  nullptr,         "--no-hud",        nullptr) \
+    X(Present,            true,  nullptr,         "--no-present",    nullptr) \
+    X(BackfaceCulling,    true,  nullptr,         "--no-backface",   nullptr)
 
 enum class Feature : std::size_t
 {
@@ -54,12 +53,11 @@ struct FeatureInfo
     std::string_view enableArg;
     std::string_view disableArg;
     std::string_view valueArg;
-    std::string_view help;
 };
 
 inline constexpr std::array<FeatureInfo, static_cast<std::size_t>(Feature::Count)> kFeatureInfo = {{
-#define FVM_X_INFO(name, def, on, off, value, help) \
-    {Feature::name, def, argText(on), argText(off), argText(value), argText(help)},
+#define FVM_X_INFO(name, def, on, off, value) \
+    {Feature::name, def, argText(on), argText(off), argText(value)},
     FVM_VIEWER_FEATURES(FVM_X_INFO)
 #undef FVM_X_INFO
 }};

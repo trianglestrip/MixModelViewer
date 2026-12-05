@@ -772,6 +772,9 @@ int main(int argc, char** argv)
     // selection on RELEASE only when the gesture was a click.
     uint32_t pressEncoded = 0;
     bool done = false;
+    // Non-zero when a headless gate (--validate / --pick-test) fails, so
+    // scripts and CI can trust the exit status instead of scraping text.
+    int exitCode = 0;
 
     // Cached for the Statistics panel. Mutable because the modelLoaded slot
     // recomputes it after a HUD reload (a const copy used to go stale).
@@ -816,8 +819,11 @@ int main(int argc, char** argv)
         viewer::buildFrustum(vp, pickFrustum);
         const viewer::vec3 eyePos = camera.eye();
         const float pickEye[3] = {eyePos.x, eyePos.y, eyePos.z};
+        float pickNdcX = 0.0f, pickNdcY = 0.0f;
+        viewer::cursorNdc(px, py, width, height, &pickNdcX, &pickNdcY);
         pipeline->renderPick(g, pickVP, pickFrustum, &eyePos.x,
-                             scheduler->update(pickEye), &pickTarget, px, py);
+                             scheduler->update(pickEye), &pickTarget,
+                             pickNdcX, pickNdcY);
         const uint32_t encoded = pickTarget.read(g);
         const float depth = pickTarget.readDepth(g);
         if (outEncoded) *outEncoded = encoded;
@@ -892,10 +898,7 @@ int main(int argc, char** argv)
                 eventType == osgGA::GUIEventAdapter::KEYDOWN ||
                 eventType == osgGA::GUIEventAdapter::KEYUP;
             if (deliberateInput)
-            {
                 lastInputTime = std::chrono::steady_clock::now();
-                bus.inputActivity.emit();
-            }
             switch (ev->getEventType())
             {
             case osgGA::GUIEventAdapter::PUSH:
@@ -1001,11 +1004,10 @@ int main(int argc, char** argv)
                     const float factor =
                         ev->getScrollingMotion() == osgGA::GUIEventAdapter::SCROLL_UP
                             ? 0.88f : 1.14f;
-                    const float glow = static_cast<float>(height - 1) - ev->getY();
-                    const float ndcX = 2.0f * (ev->getX() + 0.5f) /
-                                           static_cast<float>(width) - 1.0f;
-                    const float ndcY = 2.0f * (glow + 0.5f) /
-                                           static_cast<float>(height) - 1.0f;
+                    float ndcX = 0.0f, ndcY = 0.0f;
+                    viewer::cursorNdc(static_cast<int>(ev->getX()),
+                                      static_cast<int>(ev->getY()),
+                                      width, height, &ndcX, &ndcY);
                     camera.zoomAt(factor, ndcX, ndcY,
                                   static_cast<float>(width) /
                                       static_cast<float>(height),
@@ -1465,21 +1467,15 @@ int main(int argc, char** argv)
 
             const auto idleMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - lastInputTime).count();
-            viewer::FrameEvent frame;
-            frame.viewProj = viewProj;
-            frame.frustum = frustum;
-            frame.eye = eyeArr;
-            frame.width = width;
-            frame.height = height;
-            frame.motionT = motionT;
-            frame.phase = motionPhase;
-            frame.frameIndex = frameIndex;
-            frame.interacting = idleMs < kInteractiveMs;
 
             // Scheduling telemetry for --motion-test: 4 Hz snapshots so the
             // log shows how active/visible evolve during motion and after it.
             if (features.is(viewer::Feature::Telemetry) && (frameIndex % 15) == 0)
             {
+                viewer::FrameEvent frame;
+                frame.motionT = motionT;
+                frame.phase = motionPhase;
+                frame.interacting = idleMs < kInteractiveMs;
                 static uint64_t lastVisibleTelemetry = 0;
                 uint64_t visibleNow = 0;
                 if (pipeline->pollVisibleCount(g, &visibleNow))
@@ -1508,7 +1504,6 @@ int main(int argc, char** argv)
                 FVM_SCOPED_TIMER("hiz");
                 pipeline->updateHiZ(g, width, height, eyeArr);
             }
-            bus.frameRendered.emit(frame);
             {
                 FVM_SCOPED_TIMER("cull_poll");
                 pipeline->pollGpuCullMs(g);
@@ -1870,11 +1865,6 @@ int main(int argc, char** argv)
                         static_cast<unsigned long long>(modelStats.instancedTriangles),
                         static_cast<unsigned long long>(drawnTris));
         }
-        viewer::BenchmarkEndEvent end;
-        end.elapsedMs = frameTimes.back();
-        end.fps = end.elapsedMs > 0.0
-            ? 1000.0 * static_cast<double>(frameTimes.size()) / end.elapsedMs : 0.0;
-        bus.benchmarkEnd.emit(end);
         const gpu::GpuMemoryInfo vram = gpu::probeGpuMemory(g);
         if (vram.available && vram.usedMb >= 0.0)
             std::printf("[fvm_viewer] vram: %s used=%.1f MB free=%.1f MB\n",
@@ -1914,19 +1904,25 @@ int main(int argc, char** argv)
         const bool hit = pickAt(pickX, pickY, &encoded, &dbgDepth);
         const viewer::vec3 eyeAfter = camera.eye();
         const viewer::vec3 dirAfter = glm::normalize(camera.focus - eyeAfter);
+        const float eyeDrift = glm::length(eyeAfter - eyeNow);
+        // 2*asin(|a-b|/2) is stable near zero; acos(dot) reports ~0.02 deg of
+        // pure rounding when the vectors are equal.
+        const float viewDriftDeg = glm::degrees(2.0f * std::asin(std::min(1.0f,
+            0.5f * glm::length(dirAfter - dirNow))));
+        // A pick may move the orbit centre but must never move the camera:
+        // clicking (or missing) leaves eye position and view direction as
+        // they were. Thresholds cover float round-off only.
+        const bool pickOk = eyeDrift <= 1e-3f && viewDriftDeg <= 0.01f;
+        if (!pickOk) exitCode = 1;
         std::printf("[pick-test] x=%d y=%d encoded=%u instance=%u depth=%.6f\n",
                     pickX, pickY, encoded, encoded ? encoded - 1u : 0xffffffffu,
                     dbgDepth);
         std::printf("[pick-test] %s orbit-centre (%.3f, %.3f, %.3f) focus "
-                    "(%.3f, %.3f, %.3f) dist %.3f eye-drift %.6f view-drift %.6f deg\n",
+                    "(%.3f, %.3f, %.3f) dist %.3f eye-drift %.6f view-drift %.6f deg %s\n",
                     hit ? "hit " : "miss (last centre)",
                     camera.pivot.x, camera.pivot.y, camera.pivot.z,
                     camera.focus.x, camera.focus.y, camera.focus.z, camera.distance,
-                    glm::length(eyeAfter - eyeNow),
-                    // 2*asin(|a-b|/2) is stable near zero; acos(dot) reports
-                    // ~0.02 deg of pure rounding when the vectors are equal.
-                    glm::degrees(2.0f * std::asin(std::min(1.0f,
-                        0.5f * glm::length(dirAfter - dirNow)))));
+                    eyeDrift, viewDriftDeg, pickOk ? "PASS" : "FAIL");
     }
 
     if (validate)
@@ -1968,7 +1964,11 @@ int main(int argc, char** argv)
                     static_cast<unsigned long long>(visibleTotal),
                     static_cast<unsigned long long>(submittedTotal),
                     model.geometryCount());
-        if (!ok) std::printf("[validate] %s\n", validationError.c_str());
+        if (!ok)
+        {
+            exitCode = 1;
+            std::printf("[validate] %s\n", validationError.c_str());
+        }
 
         // Hide one instance and check that the visible count drops by one.
         // A stale instance count would keep the old value and the draw would
@@ -1995,8 +1995,11 @@ int main(int argc, char** argv)
                         static_cast<unsigned long long>(afterHideSubmitted),
                         static_cast<unsigned long long>(visibleTotal - 1));
             if (!dropped)
+            {
+                exitCode = 1;
                 std::printf("[validate] hiding instance %u did not change the visible count: %s\n",
                             victim, validationError.c_str());
+            }
             pipeline->setVisible(victim, true, g);
         }
     }
@@ -2017,5 +2020,5 @@ int main(int argc, char** argv)
         CloseHandle(convertJob.pi.hProcess);
         CloseHandle(convertJob.pi.hThread);
     }
-    return 0;
+    return exitCode;
 }

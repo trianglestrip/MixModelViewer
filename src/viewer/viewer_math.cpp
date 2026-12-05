@@ -71,19 +71,23 @@ float fitViewDistance(const float boundsMin[3], const float boundsMax[3],
     return fit / std::cos(pitchRadians) * 1.1f;
 }
 
+void cursorNdc(int px, int py, int width, int height, float* ndcX, float* ndcY)
+{
+    const float glY = static_cast<float>(height - 1 - py);
+    *ndcX = 2.0f * (static_cast<float>(px) + 0.5f) / static_cast<float>(width) - 1.0f;
+    *ndcY = 2.0f * (glY + 0.5f) / static_cast<float>(height) - 1.0f;
+}
+
 bool unprojectPickPixel(float depth, int px, int py,
                         int width, int height, const mat4& viewProj,
                         vec3* outWorld)
 {
     if (depth >= 1.0f) return false; // background, nothing picked
-    // Mirror makePickViewProj's cursor convention exactly: the cursor
-    // arrives with a top-left origin (hence the y flip) and the pick ray
-    // goes through the pixel CENTER (+0.5). Window depth = (z_ndc + 1) / 2
-    // under the default [0,1] depth range - linearize before unprojecting
-    // (raw depth seats the pivot far beyond the real surface).
-    const float glY = static_cast<float>(height - 1 - py);
-    const float ndcX = 2.0f * (static_cast<float>(px) + 0.5f) / width - 1.0f;
-    const float ndcY = 2.0f * (glY + 0.5f) / height - 1.0f;
+    // Window depth = (z_ndc + 1) / 2 under the default [0,1] depth range -
+    // linearize before unprojecting (raw depth seats the pivot far beyond
+    // the real surface).
+    float ndcX = 0.0f, ndcY = 0.0f;
+    cursorNdc(px, py, width, height, &ndcX, &ndcY);
     const float ndcZ = 2.0f * depth - 1.0f;
     const glm::vec4 hitWorld = glm::inverse(viewProj) *
                                glm::vec4(ndcX, ndcY, ndcZ, 1.0f);

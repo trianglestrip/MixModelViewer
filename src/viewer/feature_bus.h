@@ -2,10 +2,10 @@
 
 // Decoupling bus between the viewer frame loop and optional optimizations.
 //
-// Producers (the frame loop, input handling, GPU query polling) only emit.
-// Consumers (budget controller, telemetry, pipeline/scheduler config) only
-// subscribe at startup through RAII fvm::Connection handles. No module holds
-// a pointer to another module; the bus is the only shared object.
+// Producers (the frame loop, GPU query polling) only emit. Consumers
+// (budget controller, pipeline/scheduler config) only subscribe at startup
+// through RAII fvm::Connection handles. No module holds a pointer to another
+// module; the bus is the only shared object.
 
 #include "features.h"
 #include "signals.h"
@@ -14,16 +14,13 @@
 
 namespace viewer {
 
+// Fields the telemetry/log path actually reads. The matrix/viewport/eye
+// copies used to ride along for a frameRendered signal that had no
+// subscribers.
 struct FrameEvent
 {
-    const float* viewProj = nullptr;
-    const float* frustum = nullptr;
-    const float* eye = nullptr;
-    int width = 0;
-    int height = 0;
     double motionT = 0.0;
     const char* phase = "static";
-    std::uint64_t frameIndex = 0;
     bool interacting = false;
 };
 
@@ -33,12 +30,6 @@ struct GpuSampleEvent
     std::uint64_t sampleCount = 0; // gpuDrawSamples, dedup key
 };
 
-struct BenchmarkEndEvent
-{
-    double elapsedMs = 0.0;
-    double fps = 0.0;
-};
-
 struct FeatureBus
 {
     // Configuration snapshots. Emitted once at startup and once per model
@@ -46,19 +37,11 @@ struct FeatureBus
     // the frame loop on every iteration.
     fvm::Signal<const FeatureConfig&> configChanged;
 
-    // Frame-boundary hooks. frameRendered fires after the scene draw and
-    // before the buffer swap, where Hi-Z/telemetry must run.
-    fvm::Signal<const FrameEvent&> frameRendered;
-
-    // Interaction and teleport notifications from input/camera code.
-    fvm::Signal<> inputActivity;
+    // Camera teleport notification (budget burst).
     fvm::Signal<> cameraJump;
 
     // GPU timer results, published once per new query sample.
     fvm::Signal<const GpuSampleEvent&> gpuSample;
-
-    // Benchmark summary, published after the timing window closes.
-    fvm::Signal<const BenchmarkEndEvent&> benchmarkEnd;
 };
 
 } // namespace viewer

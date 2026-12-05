@@ -40,7 +40,6 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
     cubeVao = cubePositionVbo = cubeNormalVbo = cubeEbo = 0;
     proxyListSsbo = 0;
     tileCount = 0;
-    initialCommands.clear();
 }
 
 namespace {
@@ -137,7 +136,6 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     // the instance record, so gl_BaseInstance carries no meaning there.
     proxyCmd.baseInstance = 0;
     commands.push_back(proxyCmd);
-    out->initialCommands = commands;
 
     out->positionVbo = makeBuffer(g, GL_ARRAY_BUFFER,
                                   model.positionBytes(), model.positionsBase(),

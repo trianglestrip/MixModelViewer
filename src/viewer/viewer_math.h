@@ -43,6 +43,11 @@ float fitViewDistance(const float boundsMin[3], const float boundsMax[3],
 // pixel CENTER (+0.5), and the window depth (z_ndc + 1) / 2 is linearized
 // before the inverse transform. Returns false when depth is 1.0 (background)
 // or the homogeneous divide degenerates.
+// Cursor pixel -> NDC. The cursor arrives with a top-left origin (the
+// viewer's event convention) and the ray goes through the pixel centre, so
+// both the pick pass and cursor-anchored zoom share this one conversion.
+void cursorNdc(int px, int py, int width, int height, float* ndcX, float* ndcY);
+
 bool unprojectPickPixel(float depth, int px, int py,
                         int width, int height, const mat4& viewProj,
                         vec3* outWorld);

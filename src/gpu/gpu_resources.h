@@ -115,11 +115,6 @@ struct UploadedBuffers
     // visible instances for a geometry than it has slots in the compact list,
     // so this is the reference for the count validation pass.
     std::vector<uint32_t> geometryCapacity;
-    // Staging copy of the indirect commands. Only `instanceCount` is mutated
-    // at runtime (by the cull shader); the other fields stay immutable.
-    // Holds geometryCount + 1 entries: the extra trailing command draws the
-    // interaction LOD proxy cube and is selected via the MDI byte offset.
-    std::vector<DrawElementsIndirectCommand> initialCommands;
 
     // --- Interaction LOD proxy (PARITY_ROADMAP 8.2 P0) --------------------
     // 24-vertex unit cube in its own VAO/VBO/EBO; the file-backed buffers

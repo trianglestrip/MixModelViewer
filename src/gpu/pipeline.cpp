@@ -84,21 +84,17 @@ void multiply4(const float a[16], const float b[16], float out[16])
 // makes that one pixel cover the whole viewport, so the pick pass can render
 // into a 1x1 target instead of a full-size id buffer. The z/w components are
 // left untouched, so the depth values are identical to the main pass.
-void makePickViewProj(const float viewProj[16], int windowWidth, int windowHeight,
-                      int pickX, int pickY, float out[16])
+void makePickViewProj(const float viewProj[16], float ndcX, float ndcY,
+                      float out[16])
 {
-    const float w = static_cast<float>(windowWidth);
-    const float h = static_cast<float>(windowHeight);
-    // The viewer reports the cursor with the origin in the top-left corner.
-    const float glY = static_cast<float>(windowHeight - 1 - pickY);
-    const float cx = 2.0f * (static_cast<float>(pickX) + 0.5f) / w - 1.0f;
-    const float cy = 2.0f * (glY + 0.5f) / h - 1.0f;
-
+    // Skew the projection so the NDC point under the cursor maps to the
+    // centre of the 1x1 pick target. The viewer converts the cursor pixel to
+    // NDC (viewer_math cursorNdc), so this stays a pure gpu-layer operation.
     const float zoom[16] = {
-        w, 0.0f, 0.0f, 0.0f,
-        0.0f, h, 0.0f, 0.0f,
+        1.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
         0.0f, 0.0f, 1.0f, 0.0f,
-        -w * cx, -h * cy, 0.0f, 1.0f
+        -ndcX, -ndcY, 0.0f, 1.0f
     };
     multiply4(zoom, viewProj, out);
 }
@@ -371,7 +367,6 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _timerActive = true;
     }
 
-    _stats.totalInstances = _buffers.instanceCount;
     _initialized = true;
     return true;
 }
@@ -794,9 +789,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     g->glBindVertexArray(0);
 
     const auto t3 = std::chrono::high_resolution_clock::now();
-    _stats.totalInstances = _buffers.instanceCount;
     _stats.drawCalls = proxyDrawn ? 2 : 1;
-    _stats.resetMs = std::chrono::duration<float, std::milli>(t1 - t0).count();
     _stats.cullMs = std::chrono::duration<float, std::milli>(t2 - t1).count();
     _stats.drawMs = std::chrono::duration<float, std::milli>(t3 - t2).count();
 
@@ -806,7 +799,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
 void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
                           const float frustum[24], const float cameraPos[3],
                           const std::vector<uint8_t>& tileActivation,
-                          PickTarget* target, int pickX, int pickY)
+                          PickTarget* target, float ndcX, float ndcY)
 {
     (void)cameraPos;
     if (!_initialized || !target) return;
@@ -819,7 +812,7 @@ void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
          _buffers.pickCountSsbo, _buffers.pickCommandSsbo, /*allowProxy=*/false);
 
     float pickViewProj[16];
-    makePickViewProj(viewProj, target->width(), target->height(), pickX, pickY, pickViewProj);
+    makePickViewProj(viewProj, ndcX, ndcY, pickViewProj);
 
     target->bind(g);
     ::glViewport(0, 0, target->fboWidth(), target->fboHeight());
@@ -869,8 +862,6 @@ uint64_t Pipeline::readVisibleCount(osg::GLExtensions* g)
     // after this blocking read, and lastVisibleCounts() must not go stale.
     _ringCounts = std::move(counts);
     _visibleCountsValid = true;
-    _stats.submittedInstances = total;
-    _stats.readbackValid = true;
     return total;
 }
 
@@ -899,8 +890,6 @@ bool Pipeline::pollVisibleCount(osg::GLExtensions* g, uint64_t* out)
 
         uint64_t total = 0;
         for (uint32_t c : _ringCounts) total += c;
-        _stats.submittedInstances = total;
-        _stats.readbackValid = true;
         _visibleCountsValid = true;
         if (out) *out = total;
 

@@ -16,7 +16,6 @@ namespace viewer {
 
 using glm::mat4;
 using glm::vec3;
-using glm::vec4;
 
 // Orbit camera state shared by both viewers.
 //
