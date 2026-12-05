@@ -154,6 +154,13 @@ use the Visual Studio generator.
   结果被消费 8 次；交互钳制按 headroom 自适应 1024–4096，瞬移突发
   最后 15 帧退坡。`[sched]` 增加 actual/gpu/ctrl，详见 BENCHMARK §29。
   `--no-present` 只测吞吐，不能用于调度分析。
+- 优化开关与解耦（第 23 轮）：`src/viewer/features.h` 的 X-macro
+  `FVM_VIEWER_FEATURES` 是所有开关的唯一来源（enum/默认值/CLI/解析器）；
+  `feature_bus.h` 用 `fvm::Signal` 广播 configChanged/frameRendered/
+  inputActivity/cameraJump/gpuSample/benchmarkEnd；`budget_controller.*`
+  与 `telemetry.*` 是独立模块，帧循环只 emit，不直接驱动子系统。
+  新增 `--budget <n>` / `--fixed-budget` / `--adaptive-budget` /
+  `--no-eviction` / `--no-telemetry`。详见 BENCHMARK §30。
 - LOD 分类（第 19 轮）：`--lod-px` 在 cull 阶段按屏幕像素计数候选；
   10M=100%、310k=0.6%、S1=0%（与 CPU 抽样一致）。基准新增 `vs=`
   真实索引量（10M 287.5M，而非 buf 的 1.04B）。

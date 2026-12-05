@@ -113,6 +113,8 @@ target_link_libraries(gpu_core PUBLIC osg_bundle fvm_core)
 # -----------------------------------------------------------------------------
 add_executable(fvm_viewer
     src/viewer/main.cpp
+    src/viewer/budget_controller.cpp
+    src/viewer/telemetry.cpp
     src/viewer/viewer_math.cpp
     third_party/imgui/imgui.cpp
     third_party/imgui/imgui_demo.cpp

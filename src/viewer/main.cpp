@@ -29,10 +29,14 @@
 //   Left "Load model" panel: pick an .fvm (mmap-loaded directly) or an .fbx
 //   (converted with fbx2fvm.exe in a child process, then loaded).
 
+#include "budget_controller.h"
+#include "feature_bus.h"
+#include "features.h"
 #include "fvm_format.h"
 #include "pipeline.h"
 #include "profile.h"
 #include "signals.h"
+#include "telemetry.h"
 #include "viewer_common.h"
 
 #include <imgui.h>
@@ -299,12 +303,16 @@ static void printUsage()
 {
     std::fprintf(stderr,
         "Usage: fvm_viewer <model.fvm | model.fbx> [--benchmark <seconds>] "
-        "[--all-tiles] [--no-frustum] [--pick-test] [--validate] "
-        "[--orbit-distance-scale <f>] [--gpu-hiz|--no-hiz] [--no-hud] [--frame-hash] "
-        "[--motion-test] [--no-present] [--lod-probe] [--lod-px <f>] [--max-active <n>] "
+        "[--all-tiles] [--pick-test] [--validate] "
+        "[--orbit-distance-scale <f>] [--hud-font-size <px>] "
         "[--profile-log <path.csv>] "
-        "[--no-backface] [--target-fps <fps>] [--hud-font-size <px>] "
         "[--switch-to <model> --after <seconds>]\n"
+        "Optimization switches (see features.h / FVM_VIEWER_FEATURES): "
+        "[--gpu-hiz|--no-hiz] [--no-hud] [--frame-hash] [--motion-test|"
+        "--no-telemetry] [--no-present] [--lod-probe] [--lod-px <f>] "
+        "[--max-active <n>|--no-eviction] [--no-backface] "
+        "[--target-fps <fps>] [--budget <n>|--fixed-budget|--adaptive-budget] "
+        "[--no-jump-burst] [--no-frustum]\n"
         "[--pbr-rough <0-1>] [--pbr-metal <0-1>]\n"
         "PBR shading (GGX specular + ACES tone mapping + gamma-correct output) "
         "is always on; --pbr-rough/--pbr-metal tune the material response.\n"
@@ -333,28 +341,21 @@ int main(int argc, char** argv)
     std::string modelPath;
     const int width = 1280, height = 720;
     double benchmarkSeconds = 0.0;
+    // All optimization switches come from one generated config; no module
+    // reads argv, and the frame loop never sets another module's enabled flag.
+    viewer::FeatureConfig features;
+    viewer::FeatureBus bus;
+    viewer::BudgetController budgetController;
+    viewer::ScheduleTelemetry schedTelemetry;
+    std::vector<fvm::Connection> featureConnections;
     bool allTiles = false;
-    bool noFrustum = false;
     bool pickTest = false;
     bool validate = false;
-    bool gpuHiz = true; // Hi-Z is safe + ~0.02 ms; --no-hiz disables
-    bool showHud = true;
-    bool frameHash = false;
-    bool motionTest = false;
-    bool jumpBurstEnabled = true;
-    bool presentFrames = true;
-    bool lodProbe = false;
-    // Working-set cap for the scheduler (0 = unlimited). A long orbit over
-    // a 10M model would otherwise activate every tile it passes.
-    size_t maxActive = 4000000;
-    float lodPx = 0.0f;
     float orbitDistanceScale = 1.0f;
     float orbitPitch = 0.35f;
     float hudFontSize = 16.0f; // HUD text size in px (restored default)
     int pickX = width / 2, pickY = height / 2;
     std::string profileLogPath;
-    bool cliNoBackface = false;
-    double targetFps = 0.0; // 0 = off (static budget)
     // PBR display shading (GGX + ACES + gamma-correct output in the fragment
     // shader). Roughness/metalness are global material overrides.
     float pbrRoughness = 0.45f;
@@ -369,30 +370,17 @@ int main(int argc, char** argv)
     // path. With no positional argument the model is auto-picked below.
     for (int i = 1; i < argc; ++i)
     {
+        // Generated switch parser first; only non-feature arguments remain.
+        if (viewer::tryParseFeatureArg(argc, argv, i, features)) continue;
         const std::string arg = argv[i];
         if (arg == "--benchmark" && i + 1 < argc) benchmarkSeconds = std::atof(argv[++i]);
         else if (arg == "--all-tiles") allTiles = true;
-        else if (arg == "--no-frustum") noFrustum = true;
         else if (arg == "--pick-test") pickTest = true;
         else if (arg == "--validate") validate = true;
-        else if (arg == "--gpu-hiz") gpuHiz = true;
-        else if (arg == "--no-hiz") gpuHiz = false;
-        else if (arg == "--no-hud") showHud = false;
-        else if (arg == "--frame-hash") frameHash = true;
-        else if (arg == "--motion-test") motionTest = true;
-        else if (arg == "--no-jump-burst") jumpBurstEnabled = false;
-        else if (arg == "--no-present") presentFrames = false;
-        else if (arg == "--lod-probe") lodProbe = true;
-        else if (arg == "--max-active" && i + 1 < argc)
-            maxActive = std::strtoull(argv[++i], nullptr, 10);
-        else if (arg == "--lod-px" && i + 1 < argc) lodPx = static_cast<float>(std::atof(argv[++i]));
-        else if (arg == "--no-backface") cliNoBackface = true;
         else if (arg == "--pbr-rough" && i + 1 < argc)
             pbrRoughness = std::clamp(std::atof(argv[++i]), 0.0, 1.0);
         else if (arg == "--pbr-metal" && i + 1 < argc)
             pbrMetalness = std::clamp(std::atof(argv[++i]), 0.0, 1.0);
-        else if (arg == "--target-fps" && i + 1 < argc)
-            targetFps = std::atof(argv[++i]);
         else if (arg == "--orbit-distance-scale" && i + 1 < argc)
             orbitDistanceScale = static_cast<float>(std::atof(argv[++i]));
         else if (arg == "--orbit-pitch" && i + 1 < argc)
@@ -643,8 +631,9 @@ int main(int argc, char** argv)
         const uint16_t hf = m.header().flags;
         const bool unified = (hf & fvm::kFlagWindingUnified) != 0;
         const bool mirrored = (hf & fvm::kFlagHasMirrored) != 0;
-        backfaceCulling = unified && !mirrored && !cliNoBackface;
-        const char* reason = cliNoBackface ? "cli-disabled"
+        const bool noBackface = !features.is(viewer::Feature::BackfaceCulling);
+        backfaceCulling = unified && !mirrored && !noBackface;
+        const char* reason = noBackface ? "cli-disabled"
                            : !unified ? "legacy-file"
                            : mirrored ? "mirrored-instances" : "winding-unified";
         ::glCullFace(GL_BACK);
@@ -662,21 +651,49 @@ int main(int argc, char** argv)
     std::unique_ptr<gpu::Pipeline> pipeline;
     std::unique_ptr<gpu::ProgressiveScheduler> scheduler;
     std::unique_ptr<gpu::PropertyQuery> properties;
-    if (model.instanceCount() > 0)
-    {
+    // Shared by CLI startup and the deferred HUD model load; previously the
+    // same six lines existed twice and the second copy forgot a setter.
+    auto createModelObjects = [&](std::string* err) -> bool {
+        if (pipeline) pipeline->release(g);
         pipeline = std::make_unique<gpu::Pipeline>(model);
-        if (!pipeline->initialize(g, &errorText))
+        if (!pipeline->initialize(g, err))
         {
-            std::fprintf(stderr, "[fvm_viewer] pipeline init failed: %s\n",
-                         errorText.empty() ? "(no message)" : errorText.c_str());
-            pauseIfInteractive();
-            return 5;
+            pipeline.reset();
+            return false;
         }
-        pipeline->setFrustumCulling(!noFrustum);
-        scheduler = std::make_unique<gpu::ProgressiveScheduler>(model, allTiles ? model.instanceCount() + 1 : 4096);
-        scheduler->setMaxActive(maxActive);
+        scheduler = std::make_unique<gpu::ProgressiveScheduler>(
+            model, allTiles ? model.instanceCount() + 1 : 4096);
         properties = std::make_unique<gpu::PropertyQuery>(model);
+        return true;
+    };
+    if (model.instanceCount() > 0 && !createModelObjects(&errorText))
+    {
+        std::fprintf(stderr, "[fvm_viewer] pipeline init failed: %s\n",
+                     errorText.empty() ? "(no message)" : errorText.c_str());
+        pauseIfInteractive();
+        return 5;
     }
+
+    // One config snapshot reconfigures every module. No per-frame setters and
+    // no duplicated setup at the model-load site below.
+    const float pixelScaleForConfig =
+        static_cast<float>(height) / (2.0f * std::tan(0.45f));
+    auto applyFeatureConfig = [&](const viewer::FeatureConfig& cfg) {
+        if (pipeline)
+        {
+            pipeline->setFrustumCulling(cfg.is(viewer::Feature::FrustumCulling));
+            pipeline->setHiZEnabled(cfg.is(viewer::Feature::HizOcclusion));
+            pipeline->setLodThreshold(cfg.lodPx, pixelScaleForConfig);
+        }
+        if (scheduler) scheduler->setMaxActive(cfg.maxActive);
+        budgetController.configure(cfg);
+    };
+    featureConnections.push_back(bus.configChanged.connect(applyFeatureConfig));
+    featureConnections.push_back(bus.gpuSample.connect(
+        [&](const viewer::GpuSampleEvent& e) { budgetController.onGpuSample(e); }));
+    featureConnections.push_back(bus.cameraJump.connect(
+        [&]() { budgetController.onCameraJump(); }));
+    bus.configChanged.emit(features);
 
     // Pick target is model-independent (an FBO), so it is created up front
     // even for an empty start.
@@ -736,72 +753,12 @@ int main(int argc, char** argv)
     // recomputes it after a HUD reload (a const copy used to go stale).
     ModelStats modelStats = computeModelStats(model);
 
-    // Adaptive scheduler budget (roadmap 4.2): --target-fps drives an AIMD
-    // controller that updates this every frame; 0 keeps the static budget.
-    size_t schedBudget = 4096;
-    constexpr size_t kMinSchedBudget = 256;
-    constexpr size_t kMaxSchedBudget = 500000;
-    // The GPU-driven controller may raise the budget far above the old
-    // 4096 default, but not unboundedly: one frame should never enqueue a
-    // multi-second upload.
-    constexpr size_t kStreamingBudgetCap = 8192;
-    // After a shrink, require several fresh headroom samples before growing
-    // again. Without it the budget changed direction 7 times in a 20 s run.
-    int budgetCooldownFrames = 0;
-    constexpr int kBudgetCooldownFrames = 8;
-
-    // Navisworks-aligned interaction: every non-MOVE input marks
-    // lastInputTime, and while the mark is fresh the streaming budget (how
-    // many NEW instances may activate per frame) is clamped to
-    // interactiveBudget. Geometry that is already active NEVER disappears -
-    // the scheduler's monotonic mask is always rendered in full - so
-    // orbiting a huge scene stays responsive without the "parts vanish from
-    // some viewpoints" artifact of hiding far tiles. After kInteractiveMs of
-    // stillness the clamp lifts and the AIMD loop converges to the full
-    // state at full speed.
+    // All adaptive-budget state now lives in BudgetController; the frame loop
+    // only feeds it GPU samples and reads the budget back. Interaction timing
+    // stays here because it belongs to input, not to the controller.
     std::chrono::steady_clock::time_point lastInputTime =
         std::chrono::steady_clock::now();
     constexpr int kInteractiveMs = 300;
-    // The clamp follows measured GPU headroom: a 6 ms frame can afford four
-    // times the streaming work of a 13 ms frame. A fixed 1024 pinning made
-    // motion phases load at 61k/s even with 7 ms of idle GPU time.
-    constexpr size_t kInteractiveBudgetMin = 1024;
-    constexpr size_t kInteractiveBudgetMax = 4096;
-    constexpr double kInteractiveFastMs = 7.0;
-    constexpr double kInteractiveSlowMs = 12.0;
-    size_t interactiveBudget = kInteractiveBudgetMin;
-
-    // Median of the last 8 draw+cull samples. The AIMD loop used to steer on
-    // a single sample; one HUD/shader spike could halve the budget for the
-    // next eight frames (BENCHMARK 27.5). Only fresh samples are inserted:
-    // the GL query ring keeps old results readable until a slot is reused.
-    std::array<double, 8> gpuHistory{};
-    size_t gpuHistoryCount = 0;
-    size_t gpuHistoryPos = 0;
-    uint64_t lastDrawSampleCount = 0;
-    double controllerGpuMs = 0.0;
-    auto refreshGpuMedian = [&](const gpu::FrameStats& stats) {
-        if (stats.gpuDrawSamples == lastDrawSampleCount) return;
-        lastDrawSampleCount = stats.gpuDrawSamples;
-        gpuHistory[gpuHistoryPos] = stats.lastGpuDrawMs + stats.lastGpuCullMs;
-        gpuHistoryPos = (gpuHistoryPos + 1) % gpuHistory.size();
-        gpuHistoryCount = std::min(gpuHistoryCount + 1, gpuHistory.size());
-        std::array<double, 8> sorted{};
-        std::copy_n(gpuHistory.begin(), gpuHistoryCount, sorted.begin());
-        std::sort(sorted.begin(), sorted.begin() + gpuHistoryCount);
-        controllerGpuMs = (gpuHistoryCount % 2)
-            ? sorted[gpuHistoryCount / 2]
-            : 0.5 * (sorted[gpuHistoryCount / 2 - 1] + sorted[gpuHistoryCount / 2]);
-    };
-    auto refreshInteractiveBudget = [&]() {
-        const double headroom = std::clamp(
-            (kInteractiveSlowMs - controllerGpuMs) /
-                (kInteractiveSlowMs - kInteractiveFastMs),
-            0.0, 1.0);
-        interactiveBudget = static_cast<size_t>(
-            kInteractiveBudgetMin +
-            headroom * (kInteractiveBudgetMax - kInteractiveBudgetMin));
-    };
 
     // UI-facing events: producers (pick, HUD reload, conversion poll) emit
     // and slots wired further down react. Single-threaded by design; the
@@ -847,8 +804,8 @@ int main(int argc, char** argv)
             // click, wheel, key) counts. FRAME events are enqueued every
             // iteration and MOVE/RESIZE are not deliberate either - counting
             // them made "interacting" permanently true, pinning the streaming
-            // budget at kInteractiveBudget and making huge models look like
-            // they never load.
+            // budget at the interactive minimum and making huge models look
+            // like they never load.
             const auto eventType = ev->getEventType();
             const bool deliberateInput =
                 eventType == osgGA::GUIEventAdapter::PUSH ||
@@ -859,7 +816,10 @@ int main(int argc, char** argv)
                 eventType == osgGA::GUIEventAdapter::KEYDOWN ||
                 eventType == osgGA::GUIEventAdapter::KEYUP;
             if (deliberateInput)
+            {
                 lastInputTime = std::chrono::steady_clock::now();
+                bus.inputActivity.emit();
+            }
             switch (ev->getEventType())
             {
             case osgGA::GUIEventAdapter::PUSH:
@@ -1037,22 +997,17 @@ int main(int argc, char** argv)
             std::printf("[hud] load failed: %s\n", err.c_str());
             return false;
         }
-        if (pipeline) pipeline->release(g);   // null on the first empty-start load
         model = std::move(fresh);
-        pipeline = std::make_unique<gpu::Pipeline>(model);
-        if (!pipeline->initialize(g, &err))
+        if (!createModelObjects(&err))
         {
             std::printf("[hud] pipeline re-init failed: %s\n", err.c_str());
             return false;
         }
-        pipeline->setFrustumCulling(!noFrustum);
-        scheduler = std::make_unique<gpu::ProgressiveScheduler>(model, allTiles ? model.instanceCount() + 1 : 4096);
-        scheduler->setMaxActive(maxActive);
-        properties = std::make_unique<gpu::PropertyQuery>(model);
+        bus.configChanged.emit(features);
         // The new model may have different header flags (e.g. a legacy file
         // without the winding flag) - culling follows the model.
         updateCullState(model);
-        schedBudget = 4096;
+        budgetController.reset();
         const viewer::vec3 c = {
             (model.header().min[0] + model.header().max[0]) * 0.5f,
             (model.header().min[1] + model.header().max[1]) * 0.5f,
@@ -1096,23 +1051,10 @@ int main(int argc, char** argv)
     const char* motionPhase = "static";
     float motionBaseYaw = 0.0f, motionBasePitch = 0.0f, motionBaseDist = 1.0f;
     bool motionTeleported = false;
-    // Jump-burst budget: detected on a camera teleport, spent on the
-    // first ~60 frames so the new view fills at 32k instances/frame.
+    // Teleport detection publishes to the bus; the budget controller owns
+    // the burst window and its ramp-down.
     float jumpPrevEye[3] = {0, 0, 0};
     bool jumpPrevValid = false;
-    int jumpBurstFrames = 0;
-    size_t jumpBurstBudget = 32768;
-    // The last 15 frames ramp from 32k down to the normal clamp instead of
-    // dropping off a cliff; a hard stop caused a one-frame 32k -> 1k step.
-    constexpr int kJumpBurstTailFrames = 15;
-    auto burstBudgetFor = [&](size_t clampedBudget) {
-        if (jumpBurstFrames <= 0) return clampedBudget;
-        if (jumpBurstFrames >= kJumpBurstTailFrames) return jumpBurstBudget;
-        return std::max<size_t>(
-            clampedBudget,
-            jumpBurstBudget * static_cast<size_t>(jumpBurstFrames) /
-                static_cast<size_t>(kJumpBurstTailFrames));
-    };
     uint32_t lastFrameVisible = 0;
     double hudAccum = 0.0;
     // Hoisted out of the frame loop so the validation pass can replay the
@@ -1235,7 +1177,7 @@ int main(int argc, char** argv)
             }
         }
 
-        if (motionTest)
+        if (features.is(viewer::Feature::Telemetry))
         {
             const double nowS = std::chrono::duration<double>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -1353,9 +1295,9 @@ int main(int argc, char** argv)
             const float dx = eyePos.x - jumpPrevEye[0];
             const float dy = eyePos.y - jumpPrevEye[1];
             const float dz = eyePos.z - jumpPrevEye[2];
-            if (jumpBurstEnabled && jumpPrevValid &&
+            if (jumpPrevValid &&
                 dx * dx + dy * dy + dz * dz > radius * radius * 0.25f)
-                jumpBurstFrames = 60;
+                bus.cameraJump.emit();
             jumpPrevEye[0] = eyePos.x;
             jumpPrevEye[1] = eyePos.y;
             jumpPrevEye[2] = eyePos.z;
@@ -1382,62 +1324,62 @@ int main(int argc, char** argv)
         {
             const std::vector<uint8_t>& activation = scheduler->update(eyeArr);
 
+            const auto idleMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - lastInputTime).count();
+            viewer::FrameEvent frame;
+            frame.viewProj = viewProj;
+            frame.frustum = frustum;
+            frame.eye = eyeArr;
+            frame.width = width;
+            frame.height = height;
+            frame.motionT = motionT;
+            frame.phase = motionPhase;
+            frame.frameIndex = frameIndex;
+            frame.interacting = idleMs < kInteractiveMs;
+
             // Scheduling telemetry for --motion-test: 4 Hz snapshots so the
             // log shows how active/visible evolve during motion and after it.
-            if (motionTest && (frameIndex % 15) == 0)
+            if (features.is(viewer::Feature::Telemetry) && (frameIndex % 15) == 0)
             {
                 static uint64_t lastVisibleTelemetry = 0;
                 uint64_t visibleNow = 0;
                 if (pipeline->pollVisibleCount(g, &visibleNow))
                     lastVisibleTelemetry = visibleNow;
-                const auto idleMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - lastInputTime).count();
-                const bool interacting = idleMs < kInteractiveMs;
-                const size_t effBudget = interacting
-                    ? std::min<size_t>(schedBudget, interactiveBudget) : schedBudget;
-                // eff is the interaction clamp; actual also includes the
-                // teleport burst, which now ramps down over its last frames.
-                const size_t actualBudget = burstBudgetFor(effBudget);
-                const double sampleGpuMs = pipeline->stats().lastGpuDrawMs +
-                                           pipeline->stats().lastGpuCullMs;
-                std::printf("[sched] t=%.2f phase=%s active=%zu visible=%llu total=%zu "
-                            "budget=%zu eff=%zu burst=%d draw=%.2f evict=%zu evtotal=%zu atiles=%zu interacting=%d "
-                            "actual=%zu gpu=%.2f ctrl=%.2f\n",
-                            motionT, motionPhase,
-                            scheduler->activeInstanceCount(),
-                            static_cast<unsigned long long>(lastVisibleTelemetry),
-                            model.instanceCount(), schedBudget, effBudget, jumpBurstFrames,
-                            pipeline->stats().avgGpuDrawMs(),
-                            scheduler->evictedTilesLastUpdate(),
-                            scheduler->evictedTilesTotal(),
-                            scheduler->activeTileCount(),
-                            interacting ? 1 : 0,
-                            actualBudget, sampleGpuMs, controllerGpuMs);
+                viewer::ScheduleSnapshot snapshot;
+                snapshot.active = scheduler->activeInstanceCount();
+                snapshot.visible = lastVisibleTelemetry;
+                snapshot.total = model.instanceCount();
+                snapshot.evictedLast = scheduler->evictedTilesLastUpdate();
+                snapshot.evictedTotal = scheduler->evictedTilesTotal();
+                snapshot.activeTiles = scheduler->activeTileCount();
+                snapshot.avgGpuDrawMs = pipeline->stats().avgGpuDrawMs();
+                schedTelemetry.log(frame, budgetController, snapshot);
             }
 
             {
                 FVM_SCOPED_TIMER("render");
-                // LOD classification threshold (0 = off). pixelScale converts
-                // world size / distance into pixels for the cull shader.
-                pipeline->setLodThreshold(
-                    lodPx, static_cast<float>(height) / (2.0f * std::tan(0.45f)));
                 const gpu::Pipeline::PbrStyle pbr{pbrRoughness, pbrMetalness};
                 pipeline->render(g, viewProj, frustum, &eyePos.x, activation, selectedId, pbr);
             }
-            if (gpuHiz)
+            if (features.is(viewer::Feature::HizOcclusion))
             {
                 // Capture the just-drawn depth and rebuild the max pyramid;
                 // the next frame's phase 1.5 tile test consumes it. Must run
                 // before the buffer swap, after every scene draw.
                 FVM_SCOPED_TIMER("hiz");
-                pipeline->setHiZEnabled(true);
                 pipeline->updateHiZ(g, width, height, eyeArr);
             }
+            bus.frameRendered.emit(frame);
             {
                 FVM_SCOPED_TIMER("cull_poll");
                 pipeline->pollGpuCullMs(g);
                 pipeline->pollInstanceCullMs(g);
                 pipeline->pollGpuDrawMs(g);
+                viewer::GpuSampleEvent sample;
+                sample.gpuMs = pipeline->stats().lastGpuDrawMs +
+                               pipeline->stats().lastGpuCullMs;
+                sample.sampleCount = pipeline->stats().gpuDrawSamples;
+                bus.gpuSample.emit(sample);
             }
         }
 
@@ -1445,7 +1387,7 @@ int main(int argc, char** argv)
         // --no-hud skips the whole ImGui frame: screenshots for A/B visual
         // comparison must not carry HUD text, and it removes HUD cost from
         // headless benchmarks.
-        if (hudReady && showHud)
+        if (hudReady && features.is(viewer::Feature::Hud))
         {
             FVM_SCOPED_TIMER("hud");
             ImGui_ImplOpenGL3_NewFrame();
@@ -1457,7 +1399,8 @@ int main(int argc, char** argv)
     // pixels at the current camera? A cube of edge 1 has a screen size of
     // scale * focal / distance, focal = h / (2 tan(fov/2)).
     static bool lodProbeDone = false;
-    if (lodProbe && !lodProbeDone && pipeline && model.instanceCount() > 0)
+    if (features.is(viewer::Feature::LodProbe) && !lodProbeDone && pipeline &&
+        model.instanceCount() > 0)
     {
         lodProbeDone = true;
         const fvm::Instance* insts = model.instanceData();
@@ -1563,8 +1506,9 @@ int main(int argc, char** argv)
                     ImGui::Text("Sched          %llu / %llu",
                                 static_cast<unsigned long long>(scheduler->activeInstanceCount()),
                                 static_cast<unsigned long long>(model.instanceCount()));
-                if (targetFps > 0.0)
-                    ImGui::Text("Budget         %zu @ %.0f fps", schedBudget, targetFps);
+                if (budgetController.targetFpsEnabled())
+                    ImGui::Text("Budget         %zu @ %.0f fps",
+                                budgetController.rawBudget(), budgetController.targetFps());
                 ImGui::Separator();
                 if (pipeline)
                     ImGui::Text("GL memory      %.1f MB",
@@ -1618,7 +1562,7 @@ int main(int argc, char** argv)
 
         {
             FVM_SCOPED_TIMER("swap");
-            if (presentFrames) gc->swapBuffers();
+            if (features.is(viewer::Feature::Present)) gc->swapBuffers();
         }
 
         const double frameMs = std::chrono::duration<double, std::milli>(
@@ -1628,60 +1572,15 @@ int main(int argc, char** argv)
             std::chrono::high_resolution_clock::now() - benchStart).count());
         ++frameIndex;
 
-        // Adaptive instance budget (roadmap 4.2, the viewer-side half of
-        // Guarantee Frame Rate): AIMD with hysteresis around the deadline.
-        // --target-fps still steers on frame time; the default controller
-        // steers on the median of the last 8 draw+cull samples, because the
-        // Windows present queue pins frame time and a single GPU spike used
-        // to shrink the budget for eight straight frames (BENCHMARK 27.5).
-        //
-        // Navisworks-aligned interaction: fresh input NEVER hides geometry.
-        // Only the streaming budget is clamped, now by measured GPU headroom
-        // (1024-4096) instead of a fixed 1024. The clamp applies to the
-        // effective budget only - schedBudget keeps its AIMD trajectory.
-        refreshGpuMedian(pipeline ? pipeline->stats() : gpu::FrameStats{});
-        refreshInteractiveBudget();
+        // The controller owns every optimization knob for streaming; this
+        // loop only supplies interaction timing and applies the result.
         const auto sinceInputMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - lastInputTime).count();
         const bool interacting = sinceInputMs < kInteractiveMs && scheduler != nullptr;
+        budgetController.update(interacting,
+                                scheduler ? scheduler->complete() : true, frameMs);
         if (scheduler)
-        {
-            if (targetFps > 0.0 && !scheduler->complete())
-            {
-                const double deadlineMs = 1000.0 / targetFps;
-                if (frameMs > deadlineMs * 1.10)
-                    schedBudget = std::max<size_t>(kMinSchedBudget,
-                        static_cast<size_t>(static_cast<double>(schedBudget) * 0.8));
-                else if (frameMs < deadlineMs * 0.75)
-                    schedBudget = std::min<size_t>(kMaxSchedBudget,
-                        static_cast<size_t>(static_cast<double>(schedBudget) * 1.25) + 1);
-            }
-            else if (!scheduler->complete() &&
-                     pipeline->stats().gpuDrawSamples > 8 && gpuHistoryCount >= 4)
-            {
-                // Default controller: keep draw+cull under ~13 ms and spend
-                // headroom on streaming. Median filtering removes one-frame
-                // spikes; the cooldown stops an 8192 -> 1024 -> 8192 ping-pong.
-                if (controllerGpuMs > 13.0)
-                {
-                    schedBudget = std::max<size_t>(1024,
-                        static_cast<size_t>(static_cast<double>(schedBudget) * 0.85));
-                    budgetCooldownFrames = kBudgetCooldownFrames;
-                }
-                else if (controllerGpuMs > 0.0 && controllerGpuMs < 10.5 &&
-                         budgetCooldownFrames == 0)
-                    schedBudget = std::min<size_t>(kStreamingBudgetCap,
-                        static_cast<size_t>(static_cast<double>(schedBudget) * 1.10) + 1);
-                if (budgetCooldownFrames > 0) --budgetCooldownFrames;
-            }
-            const size_t clampedBudget = interacting
-                ? std::min<size_t>(schedBudget, interactiveBudget) : schedBudget;
-            // Camera jumps make the frame cheap (the new view is mostly
-            // unloaded), so a short burst can fill it without hurting frame
-            // time. The tail ramps down to avoid a 32k -> 1k cliff.
-            scheduler->setBudget(burstBudgetFor(clampedBudget));
-            if (jumpBurstFrames > 0) --jumpBurstFrames;
-        }
+            scheduler->setBudget(budgetController.budgetFor(interacting));
 
         // Close the per-frame profile snapshot now that every zone of this
         // iteration has been recorded.
@@ -1718,7 +1617,7 @@ int main(int argc, char** argv)
     // identical without needing screenshots; a culler that drops geometry
     // changes the hash. Deterministic as long as the camera and activation
     // state are (both are fixed by the flags used for the comparison).
-    if (frameHash && pipeline && width > 0 && height > 0)
+    if (features.is(viewer::Feature::FrameHash) && pipeline && width > 0 && height > 0)
     {
         std::vector<float> depth(static_cast<size_t>(width) * height, 0.0f);
         ::glReadPixels(0, 0, width, height, GL_DEPTH_COMPONENT, GL_FLOAT, depth.data());
@@ -1791,20 +1690,11 @@ int main(int argc, char** argv)
                                modelStats.trianglesPerGeometry[gi] * 3;
                 }
             }
-            if (gpuHiz)
-            {
-                std::printf("[hiz] frames used=%u skipped(camera moved)=%u\n",
-                            pipeline->stats().hizUsedFrames,
-                            pipeline->stats().hizSkippedFrames);
-            }
-            if (lodPx > 0.0f)
-            {
-                const uint64_t lodCandidates = pipeline->readLodCount(g);
-                std::printf("[lod] px<%.1f candidates=%llu (%.1f%% of submitted)\n",
-                            lodPx, static_cast<unsigned long long>(lodCandidates),
-                            drawnInstances ? 100.0 * static_cast<double>(lodCandidates) /
-                                                 static_cast<double>(drawnInstances) : 0.0);
-            }
+            if (features.is(viewer::Feature::HizOcclusion))
+                viewer::reportHiz(pipeline->stats().hizUsedFrames,
+                                  pipeline->stats().hizSkippedFrames);
+            if (features.is(viewer::Feature::LodClassification) && features.lodPx > 0.0f)
+                viewer::reportLod(features.lodPx, pipeline->readLodCount(g), drawnInstances);
             std::printf("[fvm_viewer] vertices: src=%llu inst=%llu buf=%llu vs=%llu | "
                         "tris: src=%llu inst=%llu drawn=%llu\n",
                         static_cast<unsigned long long>(modelStats.geomVertices),
@@ -1815,6 +1705,11 @@ int main(int argc, char** argv)
                         static_cast<unsigned long long>(modelStats.instancedTriangles),
                         static_cast<unsigned long long>(drawnTris));
         }
+        viewer::BenchmarkEndEvent end;
+        end.elapsedMs = frameTimes.back();
+        end.fps = end.elapsedMs > 0.0
+            ? 1000.0 * static_cast<double>(frameTimes.size()) / end.elapsedMs : 0.0;
+        bus.benchmarkEnd.emit(end);
         const gpu::GpuMemoryInfo vram = gpu::probeGpuMemory(g);
         if (vram.available && vram.usedMb >= 0.0)
             std::printf("[fvm_viewer] vram: %s used=%.1f MB free=%.1f MB\n",

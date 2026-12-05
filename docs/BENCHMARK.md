@@ -1336,3 +1336,44 @@ idle1/backfill 变慢是**同一反馈环的代价**：orbit/zoom 多加载了�
 - 所有日志可通过 `tools/analyze_sched_log.py` 解析（旧日志缺少新字段时
   自动退化为 `actual=eff`）。
 
+## 30. 优化开关统一 + 信号解耦（第 23 轮，2026-12-05）
+
+### 30.1 结构
+
+| 新文件 | 职责 |
+|---|---|
+| `src/viewer/features.h` | X-macro `FVM_VIEWER_FEATURES` 是开关的**唯一定义**：生成 enum、`FeatureConfig`、默认值、CLI 元数据与解析器。新增开关不再需要在 main.cpp 补 bool / `else if` |
+| `src/viewer/feature_bus.h` | 基于现有 `fvm::Signal` 的事件总线：`configChanged / frameRendered / inputActivity / cameraJump / gpuSample / benchmarkEnd` |
+| `src/viewer/budget_controller.h/.cpp` | 原 main.cpp 内的 AIMD 状态机整体搬出：中位数窗口、冷却、自适应钳制、jump burst。只通过 `gpuSample` / `cameraJump` 信号与外界通信 |
+| `src/viewer/telemetry.h/.cpp` | `[sched]`、`[hiz]`、`[lod]` 输出只接收数值快照，不反向访问 Pipeline/Scheduler/Controller |
+
+帧循环不再每帧调用 `setHiZEnabled(true)` / `setLodThreshold()`；两处重复的
+`setMaxActive()` 合并为一次 `configChanged` 发布；CLI 启动与 HUD 延迟加载
+原本重复的 6 行 model-object 初始化合并为 `createModelObjects()`。
+
+### 30.2 新增 CLI 开关
+
+`--budget <n>`（固定预算，同时关闭 AIMD 与 jump burst）、`--fixed-budget`、
+`--adaptive-budget`、`--no-eviction`、`--no-telemetry`。原有
+`--gpu-hiz|--no-hiz`、`--lod-px`、`--max-active`、`--target-fps`、
+`--motion-test`、`--frame-hash`、`--lod-probe`、`--no-hud`、
+`--no-present`、`--no-backface`、`--no-frustum`、`--no-jump-burst`
+全部纳入同一张表，默认值不变。
+
+### 30.3 回归
+
+| 场景 | 哈希 | 与基线 |
+|---|---|---|
+| 10M `--all-tiles` motion | `0xd0e567974ae809e6` | 一致（§28/§29） |
+| stress_310k motion | `0x5827d5a3a8bfd5bf` | 一致（旧/新代码同 CLI） |
+| S1_Combined motion | `0x9c168ba087923601` | 一致（旧/新代码同 CLI） |
+| 310k → S1 HUD 切换 | `0xb76181ef704587fc` | 与 `hash_s1_hiz.log` 一致 |
+
+`analyze_sched_log.py` 全断言 PASS；解耦后 10M motion 的 settle 451k/s、
+orbit 177k/s、瞬移恢复 1.10 s、预算反转 3 次，与 §29 的 451k / 176k /
+1.10 s / 3 一致。
+
+注意：渐进激活的 10M 哈希在**固定预算下仍逐次不同**——20 s 内的帧数随
+机器负载变化，激活实例数因此不同；`--all-tiles` 才是可复现的正确性门禁。
+
+
