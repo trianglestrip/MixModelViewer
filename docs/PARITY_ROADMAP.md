@@ -1,6 +1,9 @@
 # 转换器与渲染器对齐路线图（对比 Navisworks）
 
-日期：2026-12-03。范围：`fbx2fvm`（转换）与 `fvm_viewer`
+日期：2026-12-03。最近审阅：2026-12-05（第 24 轮——显示对齐
+差距专项审阅，见 §7；同时修正 §1/§2 中已过时的 CPU 遮挡与光照描述）。
+
+范围：`fbx2fvm`（转换）与 `fvm_viewer`
 （GPU 驱动渲染）应如何在目标工作负载下对齐 Navisworks 的能力——
 约 310k 个 FBX 实例、以静态场景为主、逐实例的选择/隐藏/属性查询、
 低内存、流畅的大场景显示。
@@ -16,12 +19,12 @@
 | 准备（细分、清理、拆分） | `fbx2fvm` 提取 + 量化（ufbx）+ 网格整形（退化剔除 + 绕序统一，第 7 轮） | 基本对齐——网格拆分（大网格先流形/空间拆分）仍缺 |
 | 加载（流式、异步 IO） | mmap 零拷贝整文件 | 不同路线——见 4.5 |
 | 扁平化（实例列表、BVH） | 扁平实例表 + 空间 tile 表（Morton → 第 7 轮物理网格分桶） | 已对齐 |
-| 剔除——视锥 | GPU compute 两阶段（tile AABB 预 pass + 逐实例）+ CPU 外部掩码通道 | 可用，尚无层级 |
+| 剔除——视锥 | GPU compute 两阶段（tile AABB 预 pass + 逐实例）；CPU 外部掩码通道已随 CPU 遮挡在第 21 轮一并删除 | 可用，尚无层级 |
 | 剔除——优先级/预算 | 随视点 tile 排序 + 自适应实例预算 + `--target-fps`（第 7 轮） | 已对齐（对应 Guarantee Frame Rate） |
-| 剔除——遮挡 | CPU 软件光栅化器（4.3，第 5 轮落地）+ tile 掩码直通 GPU 管线 | 机制可用——增益依赖物理网格分桶（第 7 轮落地后复测） |
+| 剔除——遮挡 | GPU Hi-Z 最大深度金字塔 + per-tile 代理盒（4.4，第 10/13/20 轮），第 15 轮起默认开启；CPU 软件光栅化器已于第 21 轮整体删除（过度剔除） | 已对齐——稀疏场景 bbox 级增益有限，见 4.4 |
 | 简化（VBO 池） | `glMultiDrawElementsIndirect`，1 次 draw call | 已超越 Navisworks |
 | 顶点（烘焙变换） | `gl_BaseInstance` + 顶点着色器反量化 | 已超越 Navisworks |
-| 交互（选择/隐藏/属性） | 1x1 pick FBO、隐藏/恢复、扁平属性查询 | 基本达到对齐 |
+| 交互（选择/隐藏/属性） | 1x1 pick FBO、单实例隐藏/恢复、扁平属性查询、选中橙色高亮（`uSelectedId`） | 单实例语义已对齐——多选/选择集/隔离见 §7 |
 
 ## 2. 能力对齐矩阵
 
@@ -31,15 +34,15 @@
 | 实例化 | 转换/追加/加载/保存时"合并重复项" | 几何去重已落地（3.3，2026-12-04）：量化内容哈希合并字节级重复网格；stress_multigeom 64 网格对象 → 8 唯一几何体 | 已对齐 |
 | 逐实例空间数据 | 每个实例带 bbox，其上建 R-tree | 物理 Cell 网格分桶 + Morton 排序 + 每 tile AABB（第 7 轮；此前为归一化 Morton-chunk，对场景长宽比不可见） | 已对齐；R-tree 层级为后续可选 |
 | 视锥剔除 | CPU BVH 遍历 | GPU 两阶段（tile AABB + 逐实例） | 已对齐 |
-| 帧预算 | 期望 fps 的优先级遍历，超出预算即停 | 随视点排序 + 实测帧时的自适应实例预算 + `--target-fps`（第 7 轮） | 已对齐 |
-| 遮挡剔除 | CPU 软件光栅化器，最高 3x | CPU 保守光栅化器（160x90 远深度缓冲）+ tile 掩码直通（第 5 轮落地）；tile 分桶物理化后复测增益（第 7 轮） | 复测中；GPU Hi-Z 为 P2（4.4） |
-| 逐实例颜色/透明度 | 逐构件颜色、透明度覆盖 | 新增 `kSectionInstanceColor`（RGBA8/实例，第 7 轮）；颜色取首个材质，透明为近似混合（无排序） | 部分对齐——逐面材质色、排序透明为后续 |
-| 光照与显示模式 | 完整渲染/着色加边/线框/单色等 | 单一着色模式 + 双面光照（第 7 轮 `gl_FrontFacing`）；背面剔除按 header 标志自动启用 | 着色加边需边表（3.2 后续），显示模式为后续 |
+| 帧预算 | 期望 fps 的优先级遍历，超出预算即停 | 随视点排序 + 实测 GPU draw 的 AIMD 预算（第 22 轮中位数/死区）+ `--target-fps`（默认关） | 已对齐流入语义；**渲染级降载（LOD 代理）与 V 项遮挡回流见 §8** |
+| 遮挡剔除 | CPU 软件光栅化器，最高 3x | GPU Hi-Z 最大深度金字塔 + per-tile 代理盒（4.4，第 10/13/20 轮），默认开启；10M 稠密场景剔 17.4% 实例、帧时 −17%。CPU 路径第 21 轮删除（深度哈希证明过度剔除） | 部分对齐——稀疏/分层场景 bbox 级 Hi-Z 收益有限，三角形级剔除列为可选后续 |
+| 逐实例颜色/透明度 | 逐构件颜色、透明度覆盖 | 新增 `kSectionInstanceColor`（RGBA8/实例，第 7 轮）；颜色取首个材质，透明为近似混合（无排序） | 部分对齐——逐面材质色、排序透明为后续（见 §7 P1/P2） |
+| 光照与显示模式 | 完整渲染/着色加边/线框/单色等 | PBR 已落地（aa8dd7a，2026-12-04）：GGX 直接光 + 半球环境光 + Fresnel rim + ACES 色调映射 + 精确 gamma 输出（`instance.frag.glsl`，全局 `--pbr-rough/--pbr-metal`）；双面光照 + 背面剔除按 header 标志自动启用 | 着色质量已超越；**显示模式（着色加边/线框/单色）与 AA 是当前最直观差距——见 §7** |
 | draw 合批 | CPU VBO 合并并烘焙顶点 | 1 次 MDI 调用，无顶点拷贝 | 已完成——不照搬其方法 |
-| 渐进式显示 | 导航时预算降低细节 | 随视点 tile 激活 + 自适应预算 + Navisworks 语义对齐（4.2，2026-12-04）：交互时几何永不消失，仅钳制流入预算；优先级 P=f(D,A) 角尺寸排序 | 已对齐 |
+| 渐进式显示 | 导航时预算降低细节 | 随视点 tile 激活 + 自适应预算 + Navisworks 语义对齐（4.2，2026-12-04）：交互时几何永不消失，仅钳制流入预算；优先级 = 投影像素面积（P=f(D,A)，视锥外记 0） | 已对齐；"降低细节"的精确对齐（LOD 代理）见 §8 P0 |
 | 加载 | 懒加载块、预测性 IO、常驻 stub | 整文件 mmap，0.3 ms | mmap 是本地快速路径；out-of-core 稍后（4.5） |
 | 属性 | 按遍历顺序的 64KB 块 | 属性 blob 已随 tile 顺序置换 + propertyId 重写（3.4，2026-12-04），source_mesh 自检保障配对 | 已对齐——out-of-core 分页就绪 |
-| 选择/隐藏/隔离 | 树语义、隔离集 | 单实例拾取 + 隐藏/恢复 | 后续做选择集 / 子树隐藏 |
+| 选择/隐藏/隔离 | 树语义、隔离集、多选 | 单实例拾取（1x1 pick FBO）+ 单实例隐藏/恢复（`InstanceRecord.visible` 位）+ 选中实例橙色高亮（`uSelectedId` tint） | 单实例已对齐——多选/隔离/子树/选中色覆盖见 §7 P1 |
 | 剖切 / 测量 / 碰撞 | 产品功能 | 无 | 超出渲染器基准测试范围 |
 
 ## 3. 转换器路线图（fbx2fvm）
@@ -348,3 +351,90 @@
 - 近距视角（`--orbit-distance-scale`）——展示渐近收益。
 - 两个合成场景上跑 `--validate` + pick 回归。
 - 由外部采样器给出 RSS 峰值 / 均值。
+
+## 7. 显示对齐差距专项审阅（第 24 轮，2026-12-05）
+
+对照 Navisworks 的显示能力（`NAVISWORKS_PIPELINE.md` §5 Post 行：
+抗锯齿/SSAO/色调映射；产品显示模式：完整渲染/着色/着色加边/线框/单色；
+交互语义：多选/隔离/选中色覆盖），逐项核对当前代码后的结论。
+
+### 7.1 已达成或超越（锚点，防重复立项）
+
+| 项 | 现状（代码事实） |
+|---|---|
+| 着色质量 | GGX + ACES + 精确 gamma + 半球环境光 + rim（`instance.frag.glsl`，`--pbr-rough/--pbr-metal`）——超越 Navisworks 固定管线时代的外观 |
+| 逐实例颜色 | `kSectionInstanceColor` RGBA8/实例，首个材质 base color；HUD/顶点 sRGB→线性解包 |
+| 透明度（近似） | alpha 混合、深度写入保持、无排序——v1 已知限制 |
+| 双面光照 / 背面剔除 | `gl_FrontFacing` + header 标志自动启用 |
+| 选中反馈 | 拾取实例橙色 tint（`uSelectedId`） |
+| 渐进显示 + 帧预算 | P=f(D,A,V) 调度 + AIMD 预算（对应 Guarantee Frame Rate） |
+| 遮挡剔除 | GPU Hi-Z（默认开）+ per-tile 代理盒 |
+
+### 7.2 差距清单（按视觉影响排序）
+
+| 优先级 | 差距 | 现状 | 落地要点 | 依赖 |
+|---|---|---|---|---|
+| **P0** | **着色加边**（Shaded with edges，Navisworks 标志性外观） | 无任何边渲染 | 转换器邻接分析抽共享边 → 新 FVM section（下一个空闲 kind=13，边段存 `u32 x2` 顶点索引对 + 所属几何偏移）→ 渲染端在 MDI 主 pass 后加一条 LINES indirect pass（同一 VAO、同一反量化路径、`gl_BaseInstance` 复用）；边色/边深可调 | 转换器边抽取是唯一前置；3.2 已预留为"后续大项" |
+| **P0** | **抗锯齿**（MSAA） | OSG traits 未请求 samples（main.cpp 无 `traits->samples`），零 AA | `traits->samples = 8`（osg 窗口 traits 一行）+ 帧缓冲 MSAA；MDI/instancing 与 MSAA 完全兼容，pick pass 是 1x1 独立 FBO 不受影响；MX550 2 GB 显存需实测深度缓冲增量；不满足则回退后处理 FXAA（单 pass，低频场景收益小） | 无格式改动；Hi-Z 深度 blit 源改 MSAA resolve（已有 `glBlitFramebuffer` 路径） |
+| **P1** | **显示模式切换**（着色/着色加边/线框/单色） | 仅着色一种 | 边表落地后：着色加边=边 pass 开关；线框=LINES pass 单独提交（隐藏主 pass）；单色=fragment uniform 切 albedo。均为运行时开关，无格式改动 | 依赖 P0 边表 |
+| **P1** | **多选 / 选择集 / 隔离（isolate）/ 子树操作** | 单实例 pick（1x1 skew 投影）+ `uSelectedId` 单值 tint + `InstanceRecord.visible` 单实例位 | 选择状态升级为 per-instance SSBO 位掩码（选中队列着色或选中色覆盖 uniform 化为 per-instance）；矩形选择需临时全尺寸 id pass（仅拖拽期间）或 rect 内逐像素 skew-pick；隔离 = 掩码取反批量写 + 全量重传一次（310k 实例仅 ~12 KB 掩码）；子树操作依赖转换器保留节点路径属性（property blob 已有 source_mesh，可扩 source_node） | 选中色覆盖与 Navisworks 同思路（color override）；多选不与流式/剔除冲突 |
+| **P1** | **SSAO / 环境光遮蔽** | 无 | Hi-Z 金字塔已每帧维护（4.4）——半分辨率 AO pass 复用深度金字塔 + 法线（顶点已有 oct 法线），blur 后乘入 ambient 项；稠密场景（10M 档）预期收益最大 | 依赖 4.4 金字塔（已落地）；Intel iGPU 需实测成本 |
+| **P1** | **逐面材质 / 纹理**（完整渲染模式） | 实例颜色取**首个**材质 base color；无纹理 | 转换器按材质分片几何（face group → sub-geometry range 表，per-geometry 材质引用而非 per-instance 取首材质）；纹理需 atlas/bindless 材质表（ARCHITECTURE §10 既有 backlog） | 大项——影响几何分段与 dedup 键（需把材质 id 纳入实例或几何分组键） |
+| **P2** | **排序透明** | 近似混合，无排序 | 两 pass：不透明 MDI（现状）+ 透明子集按 tile 眼距序（`_tileOrder` 已按 eye 重排，免费）提交；或 per-geometry compact 透明列表走同一路径 | 透明实例占比先实测（当前资产大多 alpha=1） |
+| **P2** | **剖切（Section planes）** | 无（此前列为"超出渲染器基准测试范围"） | GPU `gl_ClipDistance`（顶点着色器 6+N 平面数组）+ cull.comp 每 tile AABB-平面测试整 tile 剔除；pick/属性不受影响；UI 为 1-6 个可调平面 | 若产品化则从"非目标"移入路线图 |
+| **P2** | **背景 / 雾 / 光源控制** | 固定暗色清屏 + 固定主光方向 | 背景 = clear color/渐变一张全屏 quad；光控 = 主光方向 uniform 化 + HUD 滑杆（Navisworks Headlamp）。纯 cosmetic，半天量级 | 无 |
+
+### 7.3 排序理由与验证协议
+
+- 边线与 AA 排 P0：Navisworks 用户对"显示质量"的第一感知即
+  「干净的轮廓线 + 无锯齿边」，两者都不改变数据路径，代价集中在
+  转换器（边抽取）与一处 traits/resolve 改动。
+- 显示模式、多选/隔离、SSAO 排 P1：分别对应 Navisworks 的
+  Display Mode / 选择语义 / Post AA+SSAO 三类既有产品能力；
+  落地路径均已具备结构前提（边表、SSBO 掩码、Hi-Z 金字塔）。
+- 逐面材质/纹理、排序透明、剖切排 P2：工作量大或当前资产收益
+  未证实，先以探针（透明实例占比、纹理资产占比）确认再立项。
+- 每项落地按 §6 协议附 `BENCHMARK.md` 对比表；边表与多选改变
+  pick/validate 路径的项必须在两个合成场景跑 `--validate` +
+  `--pick-test` + hide 回归，A/B 用 `--frame-hash` 深度哈希。
+
+## 8. 调度对齐差距专项审阅（第 24 轮续，2026-12-05）
+
+对照 `NAVISWORKS_PIPELINE.md` §3（加载与渐进显示）/§4.1（优先级
+遍历 P=f(D,A,V)）与 §7 可借鉴项 1（优先级 BVH + 帧预算），逐项核对
+当前 `ProgressiveScheduler` + `BudgetController` 代码后的结论。
+
+### 8.1 已达成或超越（锚点）
+
+| Navisworks 调度语义 | 现状（代码事实） |
+|---|---|
+| P=f(D,A) | 真**像素面积**优先级（8 角投影屏幕包围矩形，交叉相乘比较），非角尺寸近似 |
+| "完全在视锥外的对象直接剔除"（V 的视锥分量） | `setViewProjection()` 提取 6 平面，视锥外 tile 优先级 = 0；导航中遍历在首个 0 优先级处停止（`_backfill == false`） |
+| "相机静止时回填缺失细节" | 空闲 300 ms → `setBackfill(true)` 全速回填（10M 实测 74k/s） |
+| "每帧按优先级重新遍历" | 无游标，每帧从队首重走（第 7 轮修复"转向不加载"） |
+| 帧预算（Guarantee Frame Rate） | 双模式：GPU draw 实测 AIMD（8 采样中位数、10.5–13 ms 死区、上限 8192，默认）+ `--target-fps` 显式帧时 AIMD；交互钳制按 headroom 自适应 1024–4096 |
+| 遮挡物先提交（§4.2 序） | 近→远 tile 激活序 + MDI 绘制序均为 eye 序（HUD 深度收益） |
+| 预测性预算分配 | 瞬移突发 32768/60 帧 + 15 帧退坡（Navisworks 无此公开行为，属超越项） |
+| 常驻 stub / 内存驻留控制 | 活跃集驱逐（`--max-active` 4M，离屏 3 s 停用；可见 tile 永不驱逐） |
+| 可验证性 | `--motion-test` 固定时间轴 + `[sched]` 遥测 + `analyze_sched_log.py` 不变量断言 + `sched_probe` 双场景探针——超越（Navisworks 不暴露） |
+
+### 8.2 差距清单（按调度正确性/收益排序）
+
+| 优先级 | 差距 | 现状 | 落地要点 | 依赖 |
+|---|---|---|---|---|
+| **P0** | **V 项遮挡回流**：导航时被遮 tile 仍消耗流入预算 | `setVisibleTileMask()` 随 CPU 遮挡在第 21 轮删除；Hi-Z 的 `tileVisible` 每帧在 GPU 算出但只用于绘制，不回馈调度 | 复用 8-slot 环形读回（stats 已走该路径）把上一帧 `tileVisible` 掩码喂给 scheduler 作 V 项（= 第 9 轮 `setVisibleTileMask` 的 Hi-Z 版）；导航中被遮 tile `continue` 不吃预算，静止回填照常 | 零格式改动；过期 1 帧的掩码保守安全（Hi-Z 审查已处理相机运动挂起） |
+| **P0** | **渲染级降载**：预算只管流入，不管存量——回填完成后弱 GPU 上交互，帧时超标无降载 | 激活单调 + 每帧全量绘制（第 8 轮语义决策）；Navisworks 语义 = "预算耗尽即不入帧" | 不采纳"交互截断渲染集"（第 8 轮已论证并回退——已显示几何消失是缺陷）；对齐路径是 **LOD 代理**：`--lod-px` 分类已落地（第 19 轮），补 proxy 几何（8 顶点盒）+ full/proxy 双 compact 列表，交互时只降精度不减内容，静止恢复 full | 即 4.3 尾已立项的"实例 LOD（P0）"；与 §7 显示审阅共用收益 |
+| **P1** | **预测性 IO / out-of-core** | 整文件 mmap（本地快速路径）；无按需分页、无轨道预测 | 结构已就绪：几何/属性已按 tile 序落盘（3.4 + 物理网格），4.5 只差分段容器 + 预测（轨道角速度 → 下一视角 tile 集合提前发 IO） | 前置 = 目标 GPU 实测确认本地 mmap 内存上限场景；预测可先用"当前优先级队列前 N tile"近似 |
+| **P1** | **`--target-fps` 默认关** | 默认走 GPU 实测死区 AIMD（对 60 fps 隐式成立） | 产品语义对齐：HUD 暴露目标帧率项（一行接线）；死区参数随 target fps 换算 | 无结构改动 |
+| **P2** | **驱逐不回收显存** | 驱逐只停用激活；GL 缓冲全量常驻（4.6 已注明） | 属 4.5 out-of-core 的一部分：tile 级缓冲池 + 驻留 LRU | 4.5 |
+
+### 8.3 与第 8 轮"几何永不消失"决策的关系（存档澄清）
+
+`NAVISWORKS_PIPELINE.md` §3 写"导航时丢弃细节"。第 8 轮（40695fa）
+将其解释为**流入预算语义**而非渲染集收缩：已激活几何在交互中保持
+绘制，只有新流入被钳制。该解释已被 `sched_probe` 与 motion-test
+验证为当前正确行为；若目标 GPU 实测出现"回填完成后交互帧时超标"，
+对齐出口是 8.2 P0 的 LOD 代理（降精度不减内容），而不是恢复
+interactiveCap 截断（已回退，40695fa 有完整论证）。
+
+

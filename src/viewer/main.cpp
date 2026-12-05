@@ -14,9 +14,9 @@
 //             [--switch-to <model> --after <seconds>]   (headless HUD-click test)
 //
 // Controls:
-//   LMB drag   orbit        MMB drag   pan (content follows cursor)
-//   LMB click  pick + print properties
-//   wheel      zoom
+//   LMB press  pick + set orbit/zoom pivot (hit point, else last/default center)
+//   LMB drag   orbit around that pivot   MMB drag   pan (content follows cursor)
+//   wheel      zoom toward/away from the pivot
 //   F          refocus on the loaded model's bounds center (default distance)
 //   H          hide selected instance
 //   R          restore all instances
@@ -320,7 +320,8 @@ static void printUsage()
         "opening (output lands next to this exe as uicli_<name>.fvm).\n"
         "Without a model argument the viewer starts empty with a file picker; "
         "select an FVM in the HUD panel (FBX entries are converted on demand).\n"
-        "Controls: LMB drag orbit, MMB drag pan, wheel zoom, LMB click pick, "
+        "Controls: LMB press pick + set orbit/zoom pivot (hit point, else last "
+        "or model center), LMB drag orbit, MMB drag pan, wheel zoom, "
         "F refocus on model bounds center, H hide, R restore, P properties, ESC quit.\n"
         "--switch-to drives that same HUD-click load path headlessly after a "
         "delay, for CI/verification without GUI input.\n");
@@ -740,9 +741,12 @@ int main(int argc, char** argv)
     // the camera far away, and loadModel() keeps these in sync on reload).
     viewer::vec3 modelCenter = center;
     float modelDefaultDistance = camera.distance;
+    // Pivot from the last successful pick. A press that misses restores this
+    // center (initially the model bounds center) instead of leaving a
+    // pan-drifted focus behind. Orbit and zoom always revolve around focus.
+    viewer::vec3 lastPickPivot = center;
     uint32_t selectedId = 0xffffffffu;
     bool dragging = false;
-    bool dragMoved = false;
     // Button held when the drag started (OSG button mask). MMB drag pans,
     // everything else orbits; only an unmoved LMB drag runs the pick.
     unsigned dragButtonMask = 0;
@@ -766,6 +770,52 @@ int main(int argc, char** argv)
     fvm::Signal<const std::string&> modelLoaded;
     fvm::Signal<> conversionFinished;
     fvm::Signal<uint32_t> instancePicked;
+
+    // Click-to-focus: resolve a screen pixel to a world point and re-seat the
+    // orbit pivot there so the drag/zoom that follows revolves around the
+    // picked point. Returns false on a miss, leaving the pivot decision to the
+    // caller (last valid center, or the model center before any pick).
+    auto pickAt = [&](int px, int py, uint32_t* outEncoded = nullptr,
+                      float* outDepth = nullptr) -> bool {
+        if (!pipeline || !scheduler) return false;
+        // Near rides on the scene radius: a fixed 0.1 near burns 24-bit depth
+        // precision on large models and the unprojected pivot would wobble.
+        const float pickNear = std::max(radius * 0.02f, 0.01f);
+        const float pickFar = std::max(radius * 20.0f, 100.0f);
+        const viewer::mat4 pickViewM = viewer::lookAtRH(
+            camera.eye(), camera.focus, viewer::vec3(0, 0, 1));
+        const viewer::mat4 pickProjM = viewer::perspectiveZO(
+            0.9f, static_cast<float>(width) / height, pickNear, pickFar);
+        const viewer::mat4 vp = pickProjM * pickViewM;
+        float pickVP[16], pickFrustum[24];
+        viewer::flatten(vp, pickVP);
+        viewer::buildFrustum(vp, pickFrustum);
+        const viewer::vec3 eyePos = camera.eye();
+        const float pickEye[3] = {eyePos.x, eyePos.y, eyePos.z};
+        pipeline->renderPick(g, pickVP, pickFrustum, &eyePos.x,
+                             scheduler->update(pickEye), &pickTarget, px, py);
+        const uint32_t encoded = pickTarget.read(g);
+        const float depth = pickTarget.readDepth(g);
+        if (outEncoded) *outEncoded = encoded;
+        if (outDepth) *outDepth = depth;
+        if (encoded == 0)
+        {
+            // Miss: restore the last valid center (model bounds until the
+            // first hit). Keeps the eye fixed, so the view does not jump.
+            camera.setPivot(lastPickPivot);
+            return false;
+        }
+        selectedId = encoded - 1u;
+        instancePicked.emit(selectedId);
+        viewer::vec3 hitWorld;
+        if (viewer::unprojectPickPixel(depth, px, py, width, height,
+                                       vp, &hitWorld))
+        {
+            lastPickPivot = hitWorld;
+            camera.setPivot(hitWorld);
+        }
+        return true;
+    };
 
     osgViewer::GraphicsWindow* window =
         dynamic_cast<osgViewer::GraphicsWindow*>(gc.get());
@@ -823,16 +873,37 @@ int main(int argc, char** argv)
             switch (ev->getEventType())
             {
             case osgGA::GUIEventAdapter::PUSH:
-                dragging = true; dragMoved = false;
+                dragging = true;
                 dragButtonMask = ev->getButtonMask();
                 lastX = ev->getX(); lastY = ev->getY();
+                // Re-seat the orbit pivot at press time, not on RELEASE:
+                // a press that turns into a drag must already rotate around
+                // the picked point. Clicking empty space restores the last
+                // picked center (or the model bounds center before any pick).
+                if (!hudWantsMouse &&
+                    (dragButtonMask & osgGA::GUIEventAdapter::LEFT_MOUSE_BUTTON) &&
+                    pipeline && scheduler)
+                {
+                    const int px = static_cast<int>(ev->getX());
+                    const int py = static_cast<int>(ev->getY());
+                    if (pickAt(px, py))
+                        std::printf("[pick] press (%d,%d) -> instance %u, pivot "
+                                    "(%.2f, %.2f, %.2f) dist %.2f\n",
+                                    px, py, selectedId,
+                                    camera.focus.x, camera.focus.y, camera.focus.z,
+                                    camera.distance);
+                    else
+                        std::printf("[pick] press (%d,%d) -> miss (last center), pivot "
+                                    "(%.2f, %.2f, %.2f) dist %.2f\n",
+                                    px, py, camera.focus.x, camera.focus.y,
+                                    camera.focus.z, camera.distance);
+                }
                 break;
             case osgGA::GUIEventAdapter::DRAG:
                 if (dragging && !hudWantsMouse)
                 {
                     const float dx = ev->getX() - lastX;
                     const float dy = ev->getY() - lastY;
-                    if (std::fabs(dx) + std::fabs(dy) > 1.0f) dragMoved = true;
                     // Middle-button drag pans (scene follows the cursor);
                     // orbit keeps its world-up turntable around the focus.
                     if (dragButtonMask & osgGA::GUIEventAdapter::MIDDLE_MOUSE_BUTTON)
@@ -843,56 +914,8 @@ int main(int argc, char** argv)
                 }
                 break;
             case osgGA::GUIEventAdapter::RELEASE:
-                if (dragging && !dragMoved && !hudWantsMouse &&
-                    (dragButtonMask & osgGA::GUIEventAdapter::LEFT_MOUSE_BUTTON) &&
-                    pipeline && scheduler)
-                {
-                const int px = static_cast<int>(ev->getX());
-                const int py = static_cast<int>(ev->getY());
-                // Pick projection. Near rides on the scene radius: a fixed
-                // 0.1 near burns 24-bit depth precision on large models and
-                // the unprojected pivot below would wobble.
-                const float pickNear = std::max(radius * 0.02f, 0.01f);
-                const float pickFar = std::max(radius * 20.0f, 100.0f);
-                const viewer::mat4 pickViewM = viewer::lookAtRH(
-                    camera.eye(), camera.focus, viewer::vec3(0, 0, 1));
-                const viewer::mat4 pickProjM = viewer::perspectiveZO(
-                    0.9f, static_cast<float>(width) / height, pickNear, pickFar);
-                const viewer::mat4 vp = pickProjM * pickViewM;
-                float pickVP[16], pickFrustum[24];
-                viewer::flatten(vp, pickVP);
-                viewer::buildFrustum(vp, pickFrustum);
-                const viewer::vec3 eyePos = camera.eye();
-                const float pickEye[3] = {eyePos.x, eyePos.y, eyePos.z};
-                pipeline->renderPick(g, pickVP, pickFrustum, &eyePos.x,
-                                    scheduler->update(pickEye), &pickTarget, px, py);
-                const uint32_t encoded = pickTarget.read(g);
-                if (encoded != 0)
-                {
-                    selectedId = encoded - 1u;
-                    instancePicked.emit(selectedId);
-                    // Focus on pick: unproject the picked texel (id + depth)
-                    // back to world space and re-seat the orbit pivot there
-                    // with the eye held fixed. A miss keeps the previous
-                    // pivot - "the last recorded center".
-                    const float depth = pickTarget.readDepth(g);
-                    viewer::vec3 hitWorld;
-                    if (viewer::unprojectPickPixel(depth, px, py, width, height,
-                                                   vp, &hitWorld))
-                    {
-                        camera.setPivot(hitWorld);
-                    }
-                    std::printf("[pick] x=%d y=%d -> instance %u, pivot "
-                                "(%.2f, %.2f, %.2f) dist %.2f\n",
-                                px, py, selectedId,
-                                camera.focus.x, camera.focus.y, camera.focus.z,
-                                camera.distance);
-                }
-                else
-                {
-                    std::printf("[pick] x=%d y=%d -> miss (pivot unchanged)\n", px, py);
-                }
-                }
+                // Pick + pivot change happens on PUSH so drag/orbit starts
+                // around the pressed point. RELEASE only ends the gesture.
                 dragging = false;
                 dragButtonMask = 0;
                 break;
@@ -930,6 +953,7 @@ int main(int argc, char** argv)
                     break;
                 case 'f': case 'F':
                     camera.focus = modelCenter;
+                    lastPickPivot = modelCenter;
                     camera.distance = std::max(modelDefaultDistance, minDistance);
                     std::printf("[input] refocused on model bounds center "
                                 "(dist %.2f)\n", camera.distance);
@@ -1026,6 +1050,7 @@ int main(int argc, char** argv)
                 orbitDistanceScale,
             1.0f);
         modelCenter = c;
+        lastPickPivot = c;
         modelDefaultDistance = camera.distance;
         selectedId = 0xffffffffu;
         modelPath = path;
@@ -1738,42 +1763,21 @@ int main(int argc, char** argv)
 
     if (pickTest)
     {
-        // The camera is the one the last frame used, so the same matrices
-        // apply and only the cursor pixel has to be resolved.
-        const float pickNear = std::max(radius * 0.02f, 0.01f);
-        const float pickFar = std::max(radius * 20.0f, 100.0f);
-        const viewer::mat4 vp = viewer::perspectiveZO(0.9f, static_cast<float>(width) / height,
-                           pickNear, pickFar) *
-                           viewer::lookAtRH(camera.eye(), camera.focus, viewer::vec3(0, 0, 1));
-        float pickVP[16], pickFrustum[24];
-        viewer::flatten(vp, pickVP);
-        viewer::buildFrustum(vp, pickFrustum);
+        // The camera is the one the last frame used, so pickAt sees exactly
+        // the matrices the interactive PUSH path would. One implementation,
+        // one pivot rule for both GUI and headless verification.
         const viewer::vec3 eyeNow = camera.eye();
-        const float exitPickEye[3] = {eyeNow.x, eyeNow.y, eyeNow.z};
-        pipeline->renderPick(g, pickVP, pickFrustum, &eyeNow.x, scheduler->update(exitPickEye),
-                            &pickTarget, pickX, pickY);
-        const uint32_t encoded = pickTarget.read(g);
-        const float dbgDepth = pickTarget.readDepth(g);
+        uint32_t encoded = 0;
+        float dbgDepth = 1.0f;
+        const bool hit = pickAt(pickX, pickY, &encoded, &dbgDepth);
         std::printf("[pick-test] x=%d y=%d encoded=%u instance=%u depth=%.6f\n",
                     pickX, pickY, encoded, encoded ? encoded - 1u : 0xffffffffu,
                     dbgDepth);
-        if (encoded)
-        {
-            printProperties(*properties, encoded - 1u);
-            // Same focus-on-pick as the interactive RELEASE path; printed so
-            // the headless run can verify the pivot lands on the surface.
-            const float depth = pickTarget.readDepth(g);
-            viewer::vec3 exitHitWorld;
-            if (viewer::unprojectPickPixel(depth, pickX, pickY, width, height,
-                                           vp, &exitHitWorld))
-            {
-                camera.setPivot(exitHitWorld);
-            }
-            std::printf("[pick-test] pivot (%.3f, %.3f, %.3f) dist %.3f (was eye "
-                        "%.3f, %.3f, %.3f)\n",
-                        camera.focus.x, camera.focus.y, camera.focus.z, camera.distance,
-                        eyeNow.x, eyeNow.y, eyeNow.z);
-        }
+        std::printf("[pick-test] %s pivot (%.3f, %.3f, %.3f) dist %.3f "
+                    "(was eye %.3f, %.3f, %.3f)\n",
+                    hit ? "hit " : "miss (last center)",
+                    camera.focus.x, camera.focus.y, camera.focus.z, camera.distance,
+                    eyeNow.x, eyeNow.y, eyeNow.z);
     }
 
     if (validate)

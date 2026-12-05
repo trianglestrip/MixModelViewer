@@ -1377,3 +1377,31 @@ orbit 177k/s、瞬移恢复 1.10 s、预算反转 3 次，与 §29 的 451k / 17
 机器负载变化，激活实例数因此不同；`--all-tiles` 才是可复现的正确性门禁。
 
 
+
+## 31. 点击聚焦操作器（PUSH 即设 pivot）
+
+### 31.1 变更
+
+原先拾取只在「未拖动的 RELEASE」执行，因此直接按下拖动旋转时中心仍是
+旧 focus；未命中时只保留当前 focus（可能被 MMB pan 带走）。现在：
+
+- LMB **PUSH** 立即拾取：命中则 `camera.setPivot(hitWorld)`，后续 orbit /
+  wheel zoom 均围绕该表面点；eye 保持不动，点击瞬间视角不跳。
+- 未命中则恢复到 `lastPickPivot`（最近一次有效拾取点；首次之前为模型
+  包围盒中心），同样保持 eye 不动。
+- `F` 与 `loadModel` 同时重置 `lastPickPivot`，`--pick-test` 复用同一个
+  `pickAt()`，GUI 与 headless 验证共用一套中心规则。
+- `RELEASE` 只结束手势；`dragMoved` 死状态删除。
+
+### 31.2 验证
+
+| 场景 | 结果 |
+|---|---|
+| 命中 `(320,180)` | pivot `(154.999, 201.716, 170.041)`，dist 141.664 |
+| 未命中 `(640,360)` | pivot 回退到模型中心 `(100.5,100.5,100.5)`，dist 246.050 |
+| 10M `--all-tiles` motion | `0xd0e567974ae809e6`，一致（§28/§29/§30） |
+| stress_310k motion | `0x5827d5a3a8bfd5bf`，一致 |
+| S1_Combined motion | `0x9c168ba087923601`，一致 |
+| 310k 开关组合冒烟 | `analyze_sched_log.py` PASS |
+
+无鼠标事件时相机路径不变，三场景深度哈希逐位一致。

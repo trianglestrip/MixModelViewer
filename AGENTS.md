@@ -104,6 +104,27 @@ use the Visual Studio generator.
 
 ## 6. 当前状态（2026-12-03，第 6 轮，埋点/信号/Taskflow 并行）
 
+### 6.0 第 24 轮补充（2026-12-05，显示/调度对齐差距专项审阅）
+
+- 对照 Navisworks 显示能力逐项核对代码后，差距按视觉影响排序写入
+  `docs/PARITY_ROADMAP.md` §7：**P0 = 着色加边（需转换器边抽取 →
+  FVM section 13 + LINES indirect pass）与 MSAA（traits 无 samples，
+  一行改动）**；P1 = 显示模式切换 / 多选与隔离（选中状态升级
+  per-instance SSBO 掩码）/ SSAO（复用 Hi-Z 金字塔）/ 逐面材质与纹理；
+  P2 = 排序透明（tile 眼距序免费）/ 剖切（ClipDistance + cull 平面）/
+  背景与光控。已达成锚点：PBR（GGX+ACES+gamma，aa8dd7a）、逐实例
+  颜色、选中 tint、Hi-Z。
+- 调度对照同轮审阅（§8）：**P0 = V 项遮挡回流（`setVisibleTileMask`
+  随 CPU 遮挡删除后，Hi-Z 的 tileVisible 不再回馈调度——复用 8-slot
+  环形读回即可）与渲染级降载（预算只管流入；对齐出口是 LOD 代理而非
+  恢复 interactiveCap）**；P1 = 预测性 IO/out-of-core（文件已 tile 序，
+  只差分段容器+预测）、`--target-fps` 默认关；P2 = 驱逐不回收显存
+  （归 4.5）。§8.3 存档澄清第 8 轮"几何永不消失"与
+  NAVISWORKS_PIPELINE §3 "丢弃细节"的解释关系。
+- 同步修正 §1/§2 过时描述：CPU 遮挡/掩码通道已删（第 21 轮）、
+  遮挡现状 = Hi-Z 默认开、光照现状 = PBR、帧预算/渐进显示行补 §8
+  交叉引用。
+
 ### 6.0 第 7 轮补充（2026-12-04，调度优先级按 Navisworks P=f(D,A,V) 重写）
 
 - `ProgressiveScheduler` 旧实现只有 D+A（角尺寸）且激活游标单调前进；
@@ -219,9 +240,12 @@ use the Visual Studio generator.
   **无参数启动 = 空场景 + 文件面板选模型**（不自动加载）：Pipeline /
   ProgressiveScheduler / PropertyQuery / OcclusionCuller 全部惰性构造，
   loadModel 切换时按依赖顺序重建并把相机重聚焦到新模型；操作器
-  （LMB orbit / 滚轮 zoom / 点击 pick / H 隐藏 / R 恢复 / P 属性）在空场景
-  下安全 no-op，加载后正常。CLI 拖入 .fbx 仍自动转换打开；`--benchmark`
-  等需模型的旗标在无模型时提前报错。
+  （LMB press pick+设 pivot / 围绕 pivot orbit / 滚轮围绕 pivot zoom /
+  MMB pan / F 回模型中心 / H 隐藏 / R 恢复 / P 属性）在空场景下安全 no-op，
+  加载后正常。PUSH 即拾取：命中点成为 orbit/zoom 中心，未命中回退到上次
+  命中点或模型中心（`--pick-test` 共用 `pickAt()`，见 BENCHMARK §31）。
+  CLI 拖入 .fbx 仍自动转换打开；`--benchmark` 等需模型的旗标在无模型时
+  提前报错。
 - **HUD 加载异步化 + shader 缓存**：点 FVM/FBX 只把路径写入 mutex 保护的
   `loadRequestPath`（ImGui 回调内零 GL 操作），帧循环在 `gc->makeCurrent()`
   之后、ImGui 绘制之前的安全点消费并重建 Pipeline——避免在 ImGui 构建帧的
