@@ -169,3 +169,14 @@ Only five assets are kept for the ongoing benchmark suite: `S1_Combined.ifc`,
 architectural IFC, DigitalHub SAN and stress_1m were removed after the
 proxy/Hi-Z rounds - they added no coverage beyond the retained set. See
 BENCHMARK.md section 21.
+
+
+## Dordrecht underground utilities (2026-12-05)
+
+`dordrecht/dordrecht-3d.ifczip` from
+https://github.com/OpenAEC-Foundation/Open-Infra-Studio
+(`examples/dordrecht-3d`, IFC 4.3, 12.5 MB zipped / 63.8 MB IFC). City centre
+of Dordrecht (700 x 560 m) with BGT/BAG buildings, pavement, and a KLIC
+utility delivery (538 cables/pipes of 8 network operators) modelled as buried
+tubes and manholes. Repository licence: GPL-3.0. Used locally as a test asset
+only (gitignored).

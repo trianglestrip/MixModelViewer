@@ -43,7 +43,8 @@ def main():
         print(f"[gates] {name}: {'PASS' if ok else 'FAIL'}{detail}")
 
     # 1) Validate: cull outputs agree with the indirect commands.
-    for model in ("stress_310k.fvm", "occlusion_walls_proxy.fvm"):
+    for model in ("stress_310k.fvm", "occlusion_walls_proxy.fvm",
+                  "pipe_network_359k.fvm"):
         path = OUT / model
         if not path.exists():
             print(f"[gates] validate {model}: SKIP (missing asset)")

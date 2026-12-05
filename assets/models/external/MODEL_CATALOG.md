@@ -92,3 +92,46 @@ model carries one property record per instance (the converter's
 `source_mesh` self-check enforces instance/property pairing at build time).
 Note: `stress_310k`/`stress_10m` predate the per-tile proxy section
 (proxies=0) — the optional Hi-Z proxy path falls back to tile AABBs there.
+
+
+## Underground / utility networks (2026-12-05, round 30)
+
+The BIM sets above are architecture/MEP-centred; buried networks were missing.
+Two additions cover that workload: a real IFC 4.3 city model with KLIC
+utilities, and a synthetic layered pipe grid for scale.
+
+| FVM | Source | Geom / Inst | FVM | depth-hash (`--all-tiles`) |
+|---|---|---|---|---|
+| `Dordrecht_Underground.fvm` | Open-Infra-Studio `examples/dordrecht-3d` (IFC 4.3 city centre incl. 538 KLIC cables/pipes) | 7,405 / 7,725 | 20.0 MB | `0xa86b28c855f456c2` |
+| `pipe_network_359k.fvm` | synthetic `tools/gen_pipe_network_fbx.py --grid 200 --layers 3` | 5 / 358,800 | 60.7 MB | `0xf0c7d1edcf94b612` |
+| `pipe_network_1m.fvm` | synthetic `tools/gen_pipe_network_fbx.py --grid 300 --layers 4` | 5 / 1,077,600 | 182.8 MB | `0xff1025b12224f176` |
+
+Measured (RTX 2060 SUPER, `--all-tiles`, default camera): 60 fps on both pipe
+models; GL buffers 20.7 MB (359k) and 62.0 MB (1m). `--validate` PASS on all
+three; close-view depth hashes are identical between default / `--no-hiz` /
+`--no-frustum` (culling is pixel-neutral). The generator shares four pipe
+radii and one manhole shaft, so dedup has nothing to merge - the stress is
+instance count, long-thin geometry and layered occlusion.
+
+Source/licence: `OpenAEC-Foundation/Open-Infra-Studio` is GPL-3.0; the example
+data is used locally for testing only (gitignored). Dordrecht was converted
+with `tools/ifc2fvm.py --threads 16` (30.6 s tessellation, one product without
+geometry). Synthetic FBX sources live in `assets/models` (gitignored).
+
+## Recommended core test set (2026-12-05)
+
+The single-discipline S1 files overlap heavily; for day-to-day regression the
+following distinct scenes are enough:
+
+| Purpose | Asset |
+|---|---|
+| instancing pressure | `stress_310k`, `pipe_network_359k` / `pipe_network_1m` |
+| occlusion + proxies | `occlusion_walls_proxy` |
+| max federated BIM | `S1_Combined` |
+| MEP / electrical | `S1_Electrical`, `S1_Plumbing`, `DigitalHub_SAN` |
+| envelope / thin members | `S1_Architectural`, `S1_CurtainWall` |
+| city infrastructure + buried utilities | `Dordrecht_Underground` |
+
+`S1_Kitchens`, `S1_Structure`, `S1_PrefabConcrete`, `S1_SteelAnchors`,
+`S1_4DConstruction` and `DigitalHub_HZG` remain available but need not be
+re-verified every round; the representative set above covers their paths.
