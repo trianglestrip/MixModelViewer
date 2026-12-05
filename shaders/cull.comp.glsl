@@ -151,7 +151,12 @@ void appendVisible(const InstanceRecord inst, uint i)
     uint g = inst.geometryId;
     if (uLodPx > 0.0) {
         float d = length(worldCenter - uCameraPos);
-        float px = d > 1e-3 ? inst.scale * uPixelScale / d : 1e9;
+        // Projected diameter of the instance's TRUE world bound. inst.scale
+        // alone under-estimates IFC assets whose geometry local frame sits
+        // far from the instance origin (Dordrecht: 91% of the city was
+        // classified sub-2px and flipped to proxy boxes while interacting).
+        // radius already covers |extent|/2 * |scale| for the transformed AABB.
+        float px = d > 1e-3 ? 2.0 * radius * uPixelScale / d : 1e9;
         if (px < uLodPx) {
             atomicAdd(lodCounts[g], 1u);
             // Interaction-only proxy degrade: route the below-threshold

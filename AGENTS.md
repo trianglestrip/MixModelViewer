@@ -181,6 +181,14 @@ use the Visual Studio generator.
   几何记录在 cull 程序改绑 binding 7（5 是 tile 表）；重转 11 个
   IFC 资产并刷新哈希（`BENCHMARK §35`）。持久决策：世界包围一律用
   `expandInstanceAabb`，不得假设几何以实例原点为中心。
+- 第 30 轮：新增地下管网测试资产：Dordrecht_Underground（真实 IFC 4.3
+  城市 + KLIC 地下管线）与 `tools/gen_pipe_network_fbx.py` 合成的
+  359k/1.08M 实例分层管网；均 60 fps、validate PASS（MODEL_CATALOG）。
+  修复 LOD 代理 px 估计：只用 `inst.scale` 会把几何局部系远离原点
+  的资产全部判成 <2 px，交互期整城变代理盒再恢复="疯狂闪动"；改用
+  真实包围球半径投影 `2*radius*pixelScale/d`，Dordrecht 交互代理数
+  7029→747（`BENCHMARK §37`）。MODEL_CATALOG 同时给出精简后的
+  推荐核心测试集（单专业 S1 文件重复度高，不必每轮复测）。
 - 第 29 轮：交互手感——**左键按下即拾取并设轨道中心**（按下位置对应
   表面点，`pivot` 与 `focus` 解耦，视角不动），拖拽绕按下点旋转、
   手势期间中心恒定；**点击（按下+抬起、位移 ≤3 px）才提交选中高亮/

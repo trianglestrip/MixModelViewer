@@ -1751,3 +1751,28 @@ orbit-centre 变为拾取点，focus 不变）；`stress_310k --validate` 双 PA
 **说明**：此前"左键不跳变"的描述只对 eye 成立——朝向跳变正是本次
 修复的对象。轨道旋转改为绕拾取点后，`--motion-test` 脚本不受影响
 （脚本直接赋值 yaw/pitch，不经 `orbit`）。
+
+
+## 37. LOD 代理 px 估计修复（第 30 轮，2026-12-05）
+
+**症状**：Dordrecht_Underground（真实 IFC 4.3 城市）移动相机时画面"疯狂
+闪动"。`--motion-test` 遥测显示交互帧 `[lod-proxy] max=7029`——91% 的
+实例被降级成代理盒，静止帧又全部恢复为完整几何。
+
+**根因**：代理/分类阈值的投影尺寸只用 `inst.scale * pixelScale / d`。
+该资产的几何局部系远离实例原点（与 §35 同源），真实世界包围远大于
+scale；几乎所有构件被判为 <2 px，于是交互期整城变盒子、静止后变回，
+看起来就是闪动。`radius`（= `0.5*|extent|*|scale|`，§35 引入）已经是
+真实包围球半径，直接用它投影即可。
+
+**修复**（`cull.comp.glsl`）：
+`px = 2 * radius * uPixelScale / d`，即实例真实世界包围球的投影直径。
+惰性分类数据（`--lod-px`）与代理分流使用同一公式。
+
+**验证**：
+- Dordrecht 交互帧代理数 7,029 → **747**（占 9.7%，均为远处真 <2 px
+  构件）；运动截屏为完整城市外观，无盒代理/闪烁。
+- pipe_network_359k 交互帧峰值 67,071/358,800（18.7%，均为远景管道）；
+  pipe_network_1m `--motion-test` 全程 60 fps（GPU draw ≈5.4 ms）。
+- stress_310k 代理数保持 0；`python tools/run_gates.py` 5/5 PASS，
+  合成模型深度哈希不变（`0xd5f9527e26868a90`）。
