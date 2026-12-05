@@ -148,18 +148,22 @@ use the Visual Studio generator.
 - Hi-Z 审查（第 20 轮）：修 3 个缺陷——矩形 2x2 角采样漏中间 texel（改
   3x3）、相机运动仍用过期金字塔（运动时挂起）、运动脚本相位残差导致
   A/B 相机不一致（相位末吸附）。真实收益 6% 实例/5% 帧时，见 §27。
-- 自适应预算（第 17 轮）：draw pass GL_TIME_ELAPSED，默认按最近采样
-  10.5–13.0 ms 死区 AIMD（上限 8192）；`--no-present` 只测吞吐，不能
-  用于调度分析。
+- 自适应预算（第 17 轮，第 22 轮重调）：draw pass GL_TIME_ELAPSED，
+  10.5–13.0 ms 死区 AIMD（上限 8192）。第 22 轮改为最近 8 采样中位数、
+  收缩后 8 帧冷却、增长 ×1.10；GPU query 逐 slot 标记已读，避免同一
+  结果被消费 8 次；交互钳制按 headroom 自适应 1024–4096，瞬移突发
+  最后 15 帧退坡。`[sched]` 增加 actual/gpu/ctrl，详见 BENCHMARK §29。
+  `--no-present` 只测吞吐，不能用于调度分析。
 - LOD 分类（第 19 轮）：`--lod-px` 在 cull 阶段按屏幕像素计数候选；
   10M=100%、310k=0.6%、S1=0%（与 CPU 抽样一致）。基准新增 `vs=`
   真实索引量（10M 287.5M，而非 buf 的 1.04B）。
 - LOD 探测（第 18 轮）：`--lod-probe` 输出实例屏幕尺寸分布；10M 默认
   视角 100% <2 px、64.9% <1 px，P0 收益成立（BENCHMARK §25）。
 - 模拟操作遥测（第 16 轮）：`--motion-test` 固定时间轴（settle/orbit/
-  pitch/zoom/teleport），每 15 帧输出 `[sched]`（active/visible/eff/burst）；
-  `tools/analyze_sched_log.py` 做阶段统计与不变量断言。瞬移触发 60 帧
-  突发预算（32768/帧），10M 新视角填充快 8.5 倍（BENCHMARK §23）。
+  pitch/zoom/teleport），每 15 帧输出 `[sched]`（active/visible/eff/burst/
+  actual/gpu/ctrl）；`tools/analyze_sched_log.py` 做阶段统计、预算反转
+  计数与不变量断言。瞬移触发 60 帧突发预算（32768/帧，最后 15 帧退坡），
+  第 22 轮后 10M 新视角恢复从 1.44 s 降到 1.10 s（BENCHMARK §23/§29）。
 - `--tile-size auto`（第 12 轮）：按 ~8192 tile 目标取 2 的幂（[16,4096]）；
   墙体场景自动 16（7500 tile）、S1 16.6k→16（1041 tile）、10M→1024。
   见 BENCHMARK §19。

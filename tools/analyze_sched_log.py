@@ -24,7 +24,8 @@ from collections import OrderedDict
 PATTERN = re.compile(
     r"\[sched\] t=([\d.]+) phase=(\w+) active=(\d+) visible=(\d+) total=(\d+) "
     r"budget=(\d+) eff=(\d+) burst=(\d+)(?: draw=([\d.]+))?"
-    r"(?: evict=(\d+) evtotal=(\d+) atiles=(\d+))? interacting=(\d)")
+    r"(?: evict=(\d+) evtotal=(\d+) atiles=(\d+))? interacting=(\d)"
+    r"(?: actual=(\d+))?(?: gpu=([\d.]+))?(?: ctrl=([\d.]+))?")
 
 
 def read_lines(path):
@@ -54,6 +55,9 @@ def main(path):
                 "evtotal": int(m.group(11)) if m.group(11) else 0,
                 "atiles": int(m.group(12)) if m.group(12) else 0,
                 "interacting": int(m.group(13)),
+                "actual": int(m.group(14)) if m.group(14) else int(m.group(7)),
+                "gpu": float(m.group(15)) if m.group(15) else 0.0,
+                "ctrl": float(m.group(16)) if m.group(16) else 0.0,
             })
     if not samples:
         raise SystemExit("no [sched] samples")
@@ -74,6 +78,25 @@ def main(path):
         print(f"{name:<10}{len(rows):>4}{dur:>7.2f}{d_active:>12}{rate:>10.0f}"
               f"{min(r['visible'] for r in rows):>10}{max(r['visible'] for r in rows):>10}"
               f"{ratio:>8.2f}{eff:>6}")
+
+    # Controller stability: how often the adaptive budget reverses direction,
+    # and the instantaneous GPU cost the controller actually sees (the draw=
+    # column remains the cumulative average for historical comparison).
+    budgets = [s["budget"] for s in samples]
+    dirs = [(b - a) // abs(b - a) for a, b in zip(budgets, budgets[1:]) if a != b]
+    reversals = sum(1 for a, b in zip(dirs, dirs[1:]) if a != b)
+    gpu = sorted(s["gpu"] for s in samples if s["gpu"] > 0)
+    if gpu:
+        p50 = gpu[len(gpu) // 2]
+        p95 = gpu[min(len(gpu) - 1, int(len(gpu) * 0.95))]
+        ctrl = sorted(s["ctrl"] for s in samples if s["ctrl"] > 0)
+        ctrl50 = ctrl[len(ctrl) // 2] if ctrl else 0.0
+        print(f"controller: reversals={reversals} changes={len(dirs)} "
+              f"budget=[{min(budgets)},{max(budgets)}] gpu_p50={p50:.2f} gpu_p95={p95:.2f} "
+              f"ctrl_p50={ctrl50:.2f}")
+    else:
+        print(f"controller: reversals={reversals} changes={len(dirs)} "
+              f"budget=[{min(budgets)},{max(budgets)}] gpu=n/a")
 
     # Teleport recovery: first sample after phase becomes teleport, then how
     # long until visible reaches 90% of its post-teleport maximum.
@@ -100,8 +123,15 @@ def main(path):
             print(f"FAIL: visible > active at t={b['t']} ({b['visible']} > {b['active']})")
             ok = False
     for s in samples:
-        if s["phase"] in ("orbit", "pitch", "zoom") and s["eff"] > 1024:
-            print(f"FAIL: motion phase {s['phase']} used full budget at t={s['t']}")
+        if s["actual"] < s["eff"]:
+            print(f"FAIL: actual budget below interaction clamp at t={s['t']} "
+                  f"({s['actual']} < {s['eff']})")
+            ok = False
+        if s["burst"] == 0 and s["actual"] != s["eff"]:
+            print(f"FAIL: actual budget differs from clamp without burst at t={s['t']}")
+            ok = False
+        if s["phase"] in ("orbit", "pitch", "zoom") and s["eff"] > 4096:
+            print(f"FAIL: motion phase {s['phase']} exceeded adaptive clamp at t={s['t']}")
             ok = False
         if s["phase"] in ("idle1", "idle2", "backfill") and s["interacting"] == 0 \
                 and s["eff"] < s["budget"]:

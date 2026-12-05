@@ -309,6 +309,11 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         g->glGenQueries(kTimerSlots, _drawQuery);
         g->glGenQueries(kTimerSlots, _tsA);
         g->glGenQueries(kTimerSlots, _tsB);
+        for (int i = 0; i < kTimerSlots; ++i)
+        {
+            _cullQueryConsumed[i] = false;
+            _drawQueryConsumed[i] = false;
+        }
         _timerActive = true;
     }
 
@@ -344,6 +349,11 @@ void Pipeline::release(osg::GLExtensions* g)
     {
         if (q) g->glDeleteQueries(1, &q);
         q = 0;
+    }
+    for (int i = 0; i < kTimerSlots; ++i)
+    {
+        _cullQueryConsumed[i] = false;
+        _drawQueryConsumed[i] = false;
     }
     _timerActive = false;
     destroyHiZ(g);
@@ -561,7 +571,11 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     const auto t0 = std::chrono::high_resolution_clock::now();
     // Time the whole cull region on the GPU: the CPU submit cost below is
     // microseconds, the dispatch execution is what actually costs frame time.
-    if (_timerActive) g->glBeginQuery(GL_TIME_ELAPSED, _timerQuery[_timerSlot]);
+    if (_timerActive)
+    {
+        _cullQueryConsumed[_timerSlot] = false; // slot reused after kTimerSlots frames
+        g->glBeginQuery(GL_TIME_ELAPSED, _timerQuery[_timerSlot]);
+    }
     resetSlot(g, _buffers.countSsbo[slot], _buffers.commandSsbo[slot]);
     const auto t1 = std::chrono::high_resolution_clock::now();
     cull(g, viewProj, frustum, tileActivation, _buffers.countSsbo[slot], _buffers.commandSsbo[slot]);
@@ -613,7 +627,11 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         ::glEnable(GL_BLEND);
         ::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
-    if (_timerActive) g->glBeginQuery(GL_TIME_ELAPSED, _drawQuery[_drawSlot]);
+    if (_timerActive)
+    {
+        _drawQueryConsumed[_drawSlot] = false; // slot reused after kTimerSlots frames
+        g->glBeginQuery(GL_TIME_ELAPSED, _drawQuery[_drawSlot]);
+    }
     g->glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr,
                                    static_cast<GLsizei>(_buffers.geometryCount),
                                    static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
@@ -762,13 +780,16 @@ bool Pipeline::pollGpuCullMs(osg::GLExtensions* g)
     // tolerant of a query that is still open.
     for (int i = 0; i < kTimerSlots; ++i)
     {
+        if (_cullQueryConsumed[i]) continue;
         GLuint available = GL_FALSE;
         g->glGetQueryObjectuiv(_timerQuery[i], GL_QUERY_RESULT_AVAILABLE, &available);
         if (!available) continue;
 
         GLuint64 ns = 0;
         g->glGetQueryObjectui64v(_timerQuery[i], GL_QUERY_RESULT, &ns);
-        _stats.gpuCullMsSum += static_cast<double>(ns) / 1.0e6;
+        _cullQueryConsumed[i] = true;
+        _stats.lastGpuCullMs = static_cast<double>(ns) / 1.0e6;
+        _stats.gpuCullMsSum += _stats.lastGpuCullMs;
         ++_stats.gpuCullSamples;
         return true;
     }
@@ -780,12 +801,14 @@ bool Pipeline::pollGpuDrawMs(osg::GLExtensions* g)
     if (!_timerActive) return false;
     for (int i = 0; i < kTimerSlots; ++i)
     {
+        if (_drawQueryConsumed[i]) continue;
         GLuint available = GL_FALSE;
         g->glGetQueryObjectuiv(_drawQuery[i], GL_QUERY_RESULT_AVAILABLE, &available);
         if (!available) continue;
 
         GLuint64 ns = 0;
         g->glGetQueryObjectui64v(_drawQuery[i], GL_QUERY_RESULT, &ns);
+        _drawQueryConsumed[i] = true;
         _stats.lastGpuDrawMs = static_cast<double>(ns) / 1.0e6;
         _stats.gpuDrawMsSum += _stats.lastGpuDrawMs;
         ++_stats.gpuDrawSamples;

@@ -1281,3 +1281,58 @@ frustum 行。GPU 侧代码路径少了一条 if 分支，行为不变（该分�
 - 10M 运动脚本：`analyze_sched_log.py` 全断言 PASS（active 下降仅在
   `evtotal` 增长时允许）；
 - Hi-Z 在驱逐下仍只剔不可见 tile（哈希 `0xd0e56797…` 与修复后基线一致）。
+
+## 29. 调度预算再调：采样修正 + 自适应交互钳制（第 22 轮，2026-12-05）
+
+### 29.1 三个缺陷
+
+1. **GPU 查询被重复消费**。`pollGpuDrawMs` / `pollGpuCullMs` 遍历 8 个
+   query slot 取第一个 available，但不标记已读；GL 结果在 slot 被复用前
+   一直可读，所以同一帧的结果最多被控制器消费 8 次。新增
+   `_drawQueryConsumed[]` / `_cullQueryConsumed[]`，在 beginQuery 时复位；
+   `FrameStats::lastGpuCullMs` 与 draw 采样配对，控制器不再拿 cull 的
+   **终生均值**配 draw 的瞬时值。
+2. **单采样驱动 AIMD**（§27.5 已记录）。改为最近 8 个 draw+cull 采样的
+   **中位数**，只在 `gpuDrawSamples` 增长时入窗；收缩后 8 帧冷却才允许
+   重新增长，增长系数 1.15 → 1.10。
+3. **交互钳制写死 1024**。实测 orbit 阶段 GPU 只有 6–8 ms（deadline
+   13 ms）却仍以 61k/s 加载。改为按 headroom 线性插值 1024–4096
+   （12 ms → 1024，7 ms → 4096）；瞬移突发最后 15 帧从 32768 线性退坡，
+   不再出现 32k → 1k 的硬断崖。
+
+`[sched]` 新增 `actual=`（含突发的真实预算）、`gpu=`（瞬时采样）、
+`ctrl=`（中位数），`draw=` 保留累计均值；`analyze_sched_log.py` 同步
+输出控制器方向反转次数与 gpu p50/p95，并断言 `actual >= eff`。
+
+### 29.2 stress_10m 同一 CLI A/B（`--motion-test --benchmark 20 --frame-hash --no-hud`）
+
+| 指标 | 旧（budget_a） | 新（budget_b） |
+|---|---|---|
+| settle 激活速率 | 418,856/s | **451,020/s** |
+| orbit 激活速率 | 61,386/s | **176,117/s（2.87×）** |
+| zoom 激活速率 | 61,483/s | **128,000/s（2.08×）** |
+| idle1 激活速率 | 425,133/s | 158,202/s |
+| backfill 激活速率 | 440,752/s | 359,320/s |
+| 瞬移后可见恢复 | 1.44 s | **1.10 s（−24%）** |
+| 终态 active / visible | 4,358,144 / 4,013,818 | **4,433,920 / 4,058,874** |
+| 预算方向反转 | 3 | 3（未宣称改善） |
+| GPU 瞬时采样（p50/p95） | 11.01 / 30.87 ms（measurement 版） | 12.93 / 31.46 ms |
+
+idle1/backfill 变慢是**同一反馈环的代价**：orbit/zoom 多加载了几何
+（可见上限从 1.07 M 抬到 1.55 M），GPU 提前进入 13–15 ms 区间，控制器
+按设计收缩。20 s 终态 active 反而多 1.7%、visible 多 1.1%，所以不是
+吞吐回退。GPU 在 close view 下稳定 30 ms 是常驻几何成本，预算已到底
+1024，继续调预算无法改善。
+
+### 29.3 正确性回归
+
+- 渐进激活的 10M 深度哈希不同（`0x2c531630…` → `0x96e92524…`）：终态
+  active 不同，哈希覆盖的是实际绘制的几何，属于**预期差异**，不是剔除错误。
+- 同一 CLI 加 `--all-tiles`（激活集与预算无关）哈希仍为
+  `0xd0e567974ae809e6`，与 §28 基线逐位一致。
+- `stress_310k` 与 `S1_Combined` 同一 CLI 下旧/新代码哈希均逐位一致：
+  310k `0x5827d5a3a8bfd5bf`，S1 `0x9c168ba087923601`；两个场景的
+  `analyze_sched_log.py` 全断言 PASS。
+- 所有日志可通过 `tools/analyze_sched_log.py` 解析（旧日志缺少新字段时
+  自动退化为 `actual=eff`）。
+

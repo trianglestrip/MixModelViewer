@@ -51,6 +51,7 @@
 #include <psapi.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -744,11 +745,15 @@ int main(int argc, char** argv)
     // 4096 default, but not unboundedly: one frame should never enqueue a
     // multi-second upload.
     constexpr size_t kStreamingBudgetCap = 8192;
+    // After a shrink, require several fresh headroom samples before growing
+    // again. Without it the budget changed direction 7 times in a 20 s run.
+    int budgetCooldownFrames = 0;
+    constexpr int kBudgetCooldownFrames = 8;
 
     // Navisworks-aligned interaction: every non-MOVE input marks
     // lastInputTime, and while the mark is fresh the streaming budget (how
     // many NEW instances may activate per frame) is clamped to
-    // kInteractiveBudget. Geometry that is already active NEVER disappears -
+    // interactiveBudget. Geometry that is already active NEVER disappears -
     // the scheduler's monotonic mask is always rendered in full - so
     // orbiting a huge scene stays responsive without the "parts vanish from
     // some viewpoints" artifact of hiding far tiles. After kInteractiveMs of
@@ -757,7 +762,46 @@ int main(int argc, char** argv)
     std::chrono::steady_clock::time_point lastInputTime =
         std::chrono::steady_clock::now();
     constexpr int kInteractiveMs = 300;
-    constexpr size_t kInteractiveBudget = 1024;
+    // The clamp follows measured GPU headroom: a 6 ms frame can afford four
+    // times the streaming work of a 13 ms frame. A fixed 1024 pinning made
+    // motion phases load at 61k/s even with 7 ms of idle GPU time.
+    constexpr size_t kInteractiveBudgetMin = 1024;
+    constexpr size_t kInteractiveBudgetMax = 4096;
+    constexpr double kInteractiveFastMs = 7.0;
+    constexpr double kInteractiveSlowMs = 12.0;
+    size_t interactiveBudget = kInteractiveBudgetMin;
+
+    // Median of the last 8 draw+cull samples. The AIMD loop used to steer on
+    // a single sample; one HUD/shader spike could halve the budget for the
+    // next eight frames (BENCHMARK 27.5). Only fresh samples are inserted:
+    // the GL query ring keeps old results readable until a slot is reused.
+    std::array<double, 8> gpuHistory{};
+    size_t gpuHistoryCount = 0;
+    size_t gpuHistoryPos = 0;
+    uint64_t lastDrawSampleCount = 0;
+    double controllerGpuMs = 0.0;
+    auto refreshGpuMedian = [&](const gpu::FrameStats& stats) {
+        if (stats.gpuDrawSamples == lastDrawSampleCount) return;
+        lastDrawSampleCount = stats.gpuDrawSamples;
+        gpuHistory[gpuHistoryPos] = stats.lastGpuDrawMs + stats.lastGpuCullMs;
+        gpuHistoryPos = (gpuHistoryPos + 1) % gpuHistory.size();
+        gpuHistoryCount = std::min(gpuHistoryCount + 1, gpuHistory.size());
+        std::array<double, 8> sorted{};
+        std::copy_n(gpuHistory.begin(), gpuHistoryCount, sorted.begin());
+        std::sort(sorted.begin(), sorted.begin() + gpuHistoryCount);
+        controllerGpuMs = (gpuHistoryCount % 2)
+            ? sorted[gpuHistoryCount / 2]
+            : 0.5 * (sorted[gpuHistoryCount / 2 - 1] + sorted[gpuHistoryCount / 2]);
+    };
+    auto refreshInteractiveBudget = [&]() {
+        const double headroom = std::clamp(
+            (kInteractiveSlowMs - controllerGpuMs) /
+                (kInteractiveSlowMs - kInteractiveFastMs),
+            0.0, 1.0);
+        interactiveBudget = static_cast<size_t>(
+            kInteractiveBudgetMin +
+            headroom * (kInteractiveBudgetMax - kInteractiveBudgetMin));
+    };
 
     // UI-facing events: producers (pick, HUD reload, conversion poll) emit
     // and slots wired further down react. Single-threaded by design; the
@@ -1058,6 +1102,17 @@ int main(int argc, char** argv)
     bool jumpPrevValid = false;
     int jumpBurstFrames = 0;
     size_t jumpBurstBudget = 32768;
+    // The last 15 frames ramp from 32k down to the normal clamp instead of
+    // dropping off a cliff; a hard stop caused a one-frame 32k -> 1k step.
+    constexpr int kJumpBurstTailFrames = 15;
+    auto burstBudgetFor = [&](size_t clampedBudget) {
+        if (jumpBurstFrames <= 0) return clampedBudget;
+        if (jumpBurstFrames >= kJumpBurstTailFrames) return jumpBurstBudget;
+        return std::max<size_t>(
+            clampedBudget,
+            jumpBurstBudget * static_cast<size_t>(jumpBurstFrames) /
+                static_cast<size_t>(kJumpBurstTailFrames));
+    };
     uint32_t lastFrameVisible = 0;
     double hudAccum = 0.0;
     // Hoisted out of the frame loop so the validation pass can replay the
@@ -1339,9 +1394,15 @@ int main(int argc, char** argv)
                     std::chrono::steady_clock::now() - lastInputTime).count();
                 const bool interacting = idleMs < kInteractiveMs;
                 const size_t effBudget = interacting
-                    ? std::min<size_t>(schedBudget, kInteractiveBudget) : schedBudget;
+                    ? std::min<size_t>(schedBudget, interactiveBudget) : schedBudget;
+                // eff is the interaction clamp; actual also includes the
+                // teleport burst, which now ramps down over its last frames.
+                const size_t actualBudget = burstBudgetFor(effBudget);
+                const double sampleGpuMs = pipeline->stats().lastGpuDrawMs +
+                                           pipeline->stats().lastGpuCullMs;
                 std::printf("[sched] t=%.2f phase=%s active=%zu visible=%llu total=%zu "
-                            "budget=%zu eff=%zu burst=%d draw=%.2f evict=%zu evtotal=%zu atiles=%zu interacting=%d\n",
+                            "budget=%zu eff=%zu burst=%d draw=%.2f evict=%zu evtotal=%zu atiles=%zu interacting=%d "
+                            "actual=%zu gpu=%.2f ctrl=%.2f\n",
                             motionT, motionPhase,
                             scheduler->activeInstanceCount(),
                             static_cast<unsigned long long>(lastVisibleTelemetry),
@@ -1350,7 +1411,8 @@ int main(int argc, char** argv)
                             scheduler->evictedTilesLastUpdate(),
                             scheduler->evictedTilesTotal(),
                             scheduler->activeTileCount(),
-                            interacting ? 1 : 0);
+                            interacting ? 1 : 0,
+                            actualBudget, sampleGpuMs, controllerGpuMs);
             }
 
             {
@@ -1568,19 +1630,17 @@ int main(int argc, char** argv)
 
         // Adaptive instance budget (roadmap 4.2, the viewer-side half of
         // Guarantee Frame Rate): AIMD with hysteresis around the deadline.
-        // Over the deadline by 10% -> geometric shrink; under it by 25% and
-        // the scheduler still has work -> additive growth, bounded so one
-        // fast frame cannot spike the next one. frameMs is the instantaneous
-        // last-frame cost, which is what the deadline protects.
+        // --target-fps still steers on frame time; the default controller
+        // steers on the median of the last 8 draw+cull samples, because the
+        // Windows present queue pins frame time and a single GPU spike used
+        // to shrink the budget for eight straight frames (BENCHMARK 27.5).
         //
         // Navisworks-aligned interaction: fresh input NEVER hides geometry.
-        // The scheduler's monotonic activation mask is rendered in full every
-        // frame; interaction only clamps the streaming budget (new instances
-        // per frame) to kInteractiveBudget, so navigation stays responsive on
-        // huge scenes while everything already visible stays visible. The
-        // clamp applies to the effective budget only - schedBudget keeps its
-        // AIMD trajectory, and after kInteractiveMs of stillness the clamp
-        // lifts and the full state converges at full speed.
+        // Only the streaming budget is clamped, now by measured GPU headroom
+        // (1024-4096) instead of a fixed 1024. The clamp applies to the
+        // effective budget only - schedBudget keeps its AIMD trajectory.
+        refreshGpuMedian(pipeline ? pipeline->stats() : gpu::FrameStats{});
+        refreshInteractiveBudget();
         const auto sinceInputMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - lastInputTime).count();
         const bool interacting = sinceInputMs < kInteractiveMs && scheduler != nullptr;
@@ -1596,36 +1656,31 @@ int main(int argc, char** argv)
                     schedBudget = std::min<size_t>(kMaxSchedBudget,
                         static_cast<size_t>(static_cast<double>(schedBudget) * 1.25) + 1);
             }
-            else if (!scheduler->complete() && pipeline->stats().gpuDrawSamples > 8)
+            else if (!scheduler->complete() &&
+                     pipeline->stats().gpuDrawSamples > 8 && gpuHistoryCount >= 4)
             {
-                // Default controller: keep the GPU draw pass under ~13 ms and
-                // spend any headroom on streaming. Frame time is useless here
-                // because the Windows present queue pins it to the refresh
-                // rate; the draw query measures the work itself.
-                const double gpuMs = pipeline->stats().lastGpuDrawMs +
-                                     pipeline->stats().avgGpuCullMs();
-                if (gpuMs > 13.0)
+                // Default controller: keep draw+cull under ~13 ms and spend
+                // headroom on streaming. Median filtering removes one-frame
+                // spikes; the cooldown stops an 8192 -> 1024 -> 8192 ping-pong.
+                if (controllerGpuMs > 13.0)
+                {
                     schedBudget = std::max<size_t>(1024,
                         static_cast<size_t>(static_cast<double>(schedBudget) * 0.85));
-                else if (gpuMs > 0.0 && gpuMs < 10.5)
+                    budgetCooldownFrames = kBudgetCooldownFrames;
+                }
+                else if (controllerGpuMs > 0.0 && controllerGpuMs < 10.5 &&
+                         budgetCooldownFrames == 0)
                     schedBudget = std::min<size_t>(kStreamingBudgetCap,
-                        static_cast<size_t>(static_cast<double>(schedBudget) * 1.15) + 1);
+                        static_cast<size_t>(static_cast<double>(schedBudget) * 1.10) + 1);
+                if (budgetCooldownFrames > 0) --budgetCooldownFrames;
             }
+            const size_t clampedBudget = interacting
+                ? std::min<size_t>(schedBudget, interactiveBudget) : schedBudget;
             // Camera jumps make the frame cheap (the new view is mostly
             // unloaded), so a short burst can fill it without hurting frame
-            // time. Without this, a 180-degree teleport on stress_10m took
-            // ~4 s of 1024-instance frames to refill (BENCHMARK 23).
-            if (jumpBurstFrames > 0)
-            {
-                scheduler->setBudget(std::max<size_t>(
-                    interacting ? std::min<size_t>(schedBudget, kInteractiveBudget) : schedBudget,
-                    jumpBurstBudget));
-                --jumpBurstFrames;
-            }
-            else
-                scheduler->setBudget(interacting
-                                         ? std::min<size_t>(schedBudget, kInteractiveBudget)
-                                         : schedBudget);
+            // time. The tail ramps down to avoid a 32k -> 1k cliff.
+            scheduler->setBudget(burstBudgetFor(clampedBudget));
+            if (jumpBurstFrames > 0) --jumpBurstFrames;
         }
 
         // Close the per-frame profile snapshot now that every zone of this

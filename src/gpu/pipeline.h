@@ -38,6 +38,9 @@ struct FrameStats
     // Most recent completed sample: the controller needs the current cost,
     // not a lifetime average that lags behind a budget change.
     double lastGpuDrawMs = 0.0;
+    // Same for the cull region. The budget controller sums this with
+    // lastGpuDrawMs so a cull regression is not mistaken for draw headroom.
+    double lastGpuCullMs = 0.0;
     // Hi-Z frames: pyramid used vs skipped because the camera moved.
     uint32_t hizUsedFrames = 0;
     uint32_t hizSkippedFrames = 0;
@@ -318,6 +321,11 @@ private:
     static constexpr int kTimerSlots = 8;
     unsigned int _timerQuery[kTimerSlots] = {};
     unsigned int _drawQuery[kTimerSlots] = {};
+    // GL query results stay readable until the slot is reused. Without an
+    // explicit consumed flag pollGpu*Ms returns the same old result on every
+    // call, so a short spike can drive the adaptive budget for eight frames.
+    bool _cullQueryConsumed[kTimerSlots] = {};
+    bool _drawQueryConsumed[kTimerSlots] = {};
     int _drawSlot = 0;
     // Timestamp pair around the phase-2 dispatch. GL_TIME_ELAPSED queries
     // cannot nest, so the inner measurement uses GL_TIMESTAMP markers, which
