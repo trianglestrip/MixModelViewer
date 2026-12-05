@@ -316,6 +316,7 @@ static void printUsage()
         "--no-telemetry] [--no-present] [--lod-probe] [--lod-px <f>] "
         "[--lod-proxy-px <f>|--no-lod-proxy] "
         "[--max-active <n>|--no-eviction] [--backface|--no-backface] "
+        "[--alpha-blend|--no-alpha-blend] "
         "[--target-fps <fps>|--no-target-fps] "
         "[--budget <n>|--fixed-budget|--adaptive-budget] "
         "[--no-jump-burst] [--no-frustum]\n"
@@ -701,6 +702,7 @@ int main(int argc, char** argv)
             pipeline->setFrustumCulling(cfg.is(viewer::Feature::FrustumCulling));
             pipeline->setHiZEnabled(cfg.is(viewer::Feature::HizOcclusion));
             pipeline->setLodThreshold(cfg.lodPx, pixelScaleForConfig);
+            pipeline->setAlphaBlend(cfg.is(viewer::Feature::AlphaBlend));
         }
         if (scheduler) scheduler->setMaxActive(cfg.maxActive);
         budgetController.configure(cfg);
@@ -1634,6 +1636,8 @@ int main(int argc, char** argv)
                 // the progressive scheduler's activation progress.
                 ImGui::Text("Colors         %s", model.hasColors() ? "on" : "off");
                 ImGui::Text("Backface       %s", backfaceCulling ? "on" : "off");
+                ImGui::Text("Alpha blend    %s",
+                            features.is(viewer::Feature::AlphaBlend) ? "on" : "off (glass opaque)");
                 ImGui::Text("Shading        PBR (GGX+ACES)");
                 ImGui::Text("PBR            rough=%.2f metal=%.2f", pbrRoughness, pbrMetalness);
                 if (scheduler)

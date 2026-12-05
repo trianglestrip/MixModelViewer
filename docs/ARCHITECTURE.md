@@ -509,6 +509,7 @@ X-macro `FVM_VIEWER_FEATURES` 同时生成 enum、默认值、CLI 元数据与�
 | Hud | 开 | `--no-hud` | ImGui HUD。 |
 | Present | 开 | `--no-present` | 跳过 swap，仅吞吐测量。 |
 | BackfaceCulling | 关 | `--backface` | 显式开启背面剔除；默认双面渲染（真实资产含单面片）。 |
+| AlphaBlend | 关 | `--alpha-blend` | 默认不透明渲染；开启后用近似 alpha 混合（无排序，v1 限制）。 |
 
 `--budget n` 会同时关闭 AIMD、JumpBurst、TargetFpsBudget；
 `--adaptive-budget` 解除此前的 `--fixed-budget`/`--budget` 钉死。

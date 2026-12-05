@@ -216,6 +216,10 @@ public:
     // updateHiZ() must be called after the scene draw (the viewer does it
     // right after render()), before the buffer swap.
     void setHiZEnabled(bool enabled) { _hizEnabled = enabled; }
+    // Approximate per-instance alpha blending (unsorted, depth writes on).
+    // Off by default: unsorted glass over a dark background reads as
+    // missing geometry, and true sorted transparency is a roadmap item.
+    void setAlphaBlend(bool enabled) { _alphaBlend = enabled; }
     bool hizEnabled() const { return _hizEnabled; }
     // eye is the camera position of the frame that was just drawn: the
     // pyramid is only valid for that viewpoint. When the camera moved since,
@@ -295,6 +299,7 @@ private:
     float _lodProxyPx = 0.0f;
     float _lastCameraPos[3] = {0.0f, 0.0f, 0.0f};
     bool _hizEnabled = false;
+    bool _alphaBlend = false;
     bool _hizReady = false;
     int _hizW = 0;
     int _hizH = 0;

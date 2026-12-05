@@ -747,7 +747,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     // transparent surface drawn BEFORE something behind it hides that
     // geometry - no sort, documented v1 limitation (roadmap 3.2a).
     // The proxy MDI below shares the same blend state.
-    if (_buffers.hasColors)
+    if (_buffers.hasColors && _alphaBlend)
     {
         ::glEnable(GL_BLEND);
         ::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -784,7 +784,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         g->glEndQuery(GL_TIME_ELAPSED);
         _drawSlot = (_drawSlot + 1) % kTimerSlots;
     }
-    if (_buffers.hasColors) ::glDisable(GL_BLEND);
+    if (_buffers.hasColors && _alphaBlend) ::glDisable(GL_BLEND);
     g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
     g->glBindVertexArray(0);
 
