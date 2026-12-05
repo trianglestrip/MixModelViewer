@@ -1907,3 +1907,30 @@ resolve，帧循环无需额外 pass；拾取仍走独立的 1x1 R32UI FBO。
 的代价全部来自 Hi-Z 被关闭后的全量提交。因此 MSAA 与 Hi-Z 的正确组合
 （MSAA 深度用一次 R32F max-resolve compute 代替 blit）是后续优化项，
 不影响当前 `--msaa` 的可用性。
+
+
+## 42. P1 显示模式：着色 / 线框 / 单色（第 35 轮，2026-12-06）
+
+**实现**：`gpu::DisplayMode`（Shaded / Wireframe / Mono）与特征边开关正交。
+
+- `--display wireframe`：主三角形 pass 用 `glPolygonMode(GL_FRONT_AND_BACK,
+  GL_LINE)` 光栅化，绘制后立即恢复 `GL_FILL`；深度测试/写入不变，拾取、
+  剔除、代理路径不受影响。线框已覆盖全部三角边，故跳过特征边叠加
+  （drawCalls=1）。
+- `--display mono`：`instance.frag` 新增 `uMono`，把 albedo 换成中性灰
+  `vec3(0.62)`，光照/ACES/gamma 不变，保留形体与深度线索。
+- `--display edges`：语法糖 = 着色 + `Edges` feature 开（等价 `--edges`）。
+- HUD Statistics 面板新增 Shaded / Wireframe / Mono 单选 + Feature edges
+  复选框，切换即 `bus.configChanged.emit`，不需要重启。
+
+**实测**（stress_310k，`--all-tiles`，RTX 2060 SUPER）：
+
+| 模式 | fps | drawCalls |
+|---|---|---|
+| shaded（默认） | 60.5 | 1 |
+| wireframe | 60.6 | 1 |
+| mono | 60.4 | 1 |
+| edges（shaded+特征边） | 60.3 | 2 |
+
+**说明**：显示模式是纯输出端状态，不改 FVM、剔除与调度；默认 shaded 的
+深度哈希与门禁口径完全不变（run_gates 5/5）。

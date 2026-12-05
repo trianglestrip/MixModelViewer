@@ -258,6 +258,7 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uProxyDrawPick = uniformLocation(g, s.pick, "uProxyDraw");
     s.uEdgeCmdBase = uniformLocation(g, s.cull, "uEdgeCmdBase");
     s.uEdgeMode = uniformLocation(g, s.draw, "uEdgeMode");
+    s.uMono = uniformLocation(g, s.draw, "uMono");
     s.uRoughness = uniformLocation(g, s.draw, "uRoughness");
     s.uMetalness = uniformLocation(g, s.draw, "uMetalness");
     s.ready = true;
@@ -309,6 +310,7 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _uProxyDrawPick = s.uProxyDrawPick;
         _uEdgeCmdBase = s.uEdgeCmdBase;
         _uEdgeMode = s.uEdgeMode;
+        _uMono = s.uMono;
     }
 
     _ringCounts.assign(std::max<size_t>(1, _buffers.geometryCount), 0);
@@ -812,6 +814,9 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     if (_uHasColors >= 0) g->glUniform1i(_uHasColors, _buffers.hasColors ? 1 : 0);
     if (_uRoughness >= 0) g->glUniform1f(_uRoughness, pbr.roughness);
     if (_uMetalness >= 0) g->glUniform1f(_uMetalness, pbr.metalness);
+    // Monochrome review mode (roadmap P1): flat neutral albedo, lighting
+    // kept, so shape reads without per-instance colors.
+    if (_uMono >= 0) g->glUniform1i(_uMono, _displayMode == DisplayMode::Mono ? 1 : 0);
 
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.instanceSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.compactSsbo);
@@ -844,14 +849,22 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         _drawQueryConsumed[_drawSlot] = false; // slot reused after kTimerSlots frames
         g->glBeginQuery(GL_TIME_ELAPSED, _drawQuery[_drawSlot]);
     }
+    // Display mode (roadmap P1): wireframe rasterizes the triangle pass as
+    // lines. Depth handling is unchanged, so picking, culling and the proxy
+    // path keep working; only the rasterization of the main pass changes.
+    const bool wireframe = _displayMode == DisplayMode::Wireframe;
+    if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
     g->glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr,
                                    static_cast<GLsizei>(_buffers.geometryCount),
                                    static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+    if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     // Feature edges (roadmap P0): crease/boundary lines over the SAME compact
     // instances. Depth writes are disabled and polygon-offset-line pulls the
     // lines toward the viewer, so the edge pass never changes the depth
     // buffer - occlusion, Hi-Z and every baseline frame hash stay valid.
-    const bool edgesDrawn = _edgesEnabled && _buffers.hasEdges && _buffers.edgeVao != 0;
+    // Wireframe already draws every triangle edge, so the overlay is skipped.
+    const bool edgesDrawn = _edgesEnabled && !wireframe && _buffers.hasEdges &&
+                            _buffers.edgeVao != 0;
     if (edgesDrawn)
     {
         if (_uEdgeMode >= 0) g->glUniform1i(_uEdgeMode, 1);

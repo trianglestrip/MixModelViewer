@@ -124,10 +124,10 @@ use the Visual Studio generator.
 - 已落地 P1：物理 Cell 分桶（第 7 轮）、几何去重（第 8 轮）、网格整形/自动
   背面剔除（第 7 轮）、属性 blob tile 序（第 8 轮）、P=f(D,A,V) 调度
   （第 7 轮）、活跃集驱逐（第 21 轮）、feature bus 解耦（第 23 轮）、
-  target fps 默认 60 死区换算（第 25 轮）。
-- 开放差距（top）：显示模式切换、多选/隔离、SSAO、逐面材质/纹理、
-  大网格拆分、预测性 IO/out-of-core（P1）；排序透明、剖切、背景/光控、
-  显存回收（P2）。详见 `PARITY_ROADMAP §2`。
+  target fps 默认 60 死区换算（第 25 轮）、显示模式（第 35 轮）。
+- 开放差距（top）：多选/隔离、SSAO、逐面材质/纹理、大网格拆分、
+  预测性 IO/out-of-core（P1）；排序透明、剖切、背景/光控、显存回收（P2）。
+  详见 `PARITY_ROADMAP §2`。
 - 操作约定：
   - 构建命令见 §2；改 C++ 后必须真实编译 Release。
   - 一键门禁：`python tools/run_gates.py`（validate 双模型 + pick-test 相机
@@ -235,6 +235,11 @@ use the Visual Studio generator.
   轮修过的空洞类风险），故不启用；frame-hash 的多采样深度读取不可逐位
   比较。实测 stress 8x 仍 60.4 fps，1M 管网因 Hi-Z 关闭降至 41.5 fps；
   run_gates 5/5 不变（`BENCHMARK §41`）。
+- 第 35 轮：P1 显示模式。`gpu::DisplayMode`（Shaded/Wireframe/Mono）：
+  线框用 `glPolygonMode(GL_FRONT_AND_BACK, GL_LINE)` 包住主 pass（深度
+  语义不变，跳过特征边叠加）；单色在 frag 用 `uMono` 把 albedo 换成中性
+  灰、保留 PBR；`--display shaded|edges|wireframe|mono`，HUD 增设单选 +
+  Feature edges 复选框。四种模式均 60 fps（`BENCHMARK §42`）。
 
 ## 7. Git workflow
 

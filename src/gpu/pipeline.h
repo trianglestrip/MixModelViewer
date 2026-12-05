@@ -9,7 +9,19 @@
 #include <string_view>
 #include <vector>
 
-namespace gpu {
+// Display modes (roadmap P1). Orthogonal to the optimization switches:
+// Shaded is the default PBR path, Wireframe rasterizes the triangle pass as
+// lines, Mono keeps lighting but replaces the per-instance albedo with a
+// neutral grey (Navisworks' "monochrome" review look). Feature edges are a
+// separate switch (Pipeline::setEdgesEnabled) that overlays any mode.
+namespace gpu{
+
+enum class DisplayMode
+{
+    Shaded = 0,
+    Wireframe = 1,
+    Mono = 2
+};
 
 struct FrameStats
 {
@@ -227,6 +239,10 @@ public:
     // edge section (older v3 files).
     void setEdgesEnabled(bool enabled) { _edgesEnabled = enabled; }
     bool edgesEnabled() const { return _edgesEnabled; }
+    // Display mode (roadmap P1): shaded / wireframe / monochrome. Separate
+    // from the feature-edge switch, which overlays the shaded mode.
+    void setDisplayMode(DisplayMode mode) { _displayMode = mode; }
+    DisplayMode displayMode() const { return _displayMode; }
     bool hizEnabled() const { return _hizEnabled; }
     // eye is the camera position of the frame that was just drawn: the
     // pyramid is only valid for that viewpoint. When the camera moved since,
@@ -260,6 +276,7 @@ private:
         int uProxyDrawPick = -1;   // pick program copy of uProxyDraw
         int uEdgeCmdBase = -1;     // cull: first edge command, 0xFFFFFFFFu = off
         int uEdgeMode = -1;        // draw: 1 = flat feature-edge color
+        int uMono = -1;            // draw: 1 = neutral albedo (monochrome mode)
         // Hi-Z uniforms.
         int uHizDepth = -1, uHizOut = -1, uHizSize = -1;
         int uHizSrc = -1, uHizSrcSize = -1, uHizDst = -1;
@@ -310,6 +327,7 @@ private:
     bool _hizEnabled = false;
     bool _alphaBlend = false;
     bool _edgesEnabled = false;
+    DisplayMode _displayMode = DisplayMode::Shaded;
     bool _hizReady = false;
     int _hizW = 0;
     int _hizH = 0;
@@ -358,6 +376,7 @@ private:
     int _uProxyDrawPick = -1;
     int _uEdgeCmdBase = -1;
     int _uEdgeMode = -1;
+    int _uMono = -1;
     FrameStats _stats;
     bool _initialized = false;
     bool _frustumCulling = true;

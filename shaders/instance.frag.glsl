@@ -21,6 +21,10 @@ uniform int uUseSelectionMask;
 // no lighting. The edge pass shares program/vertex stage with the triangle
 // pass, so this switch is cheaper than a second draw program.
 uniform int uEdgeMode;
+// Monochrome review mode (roadmap P1): replaces the per-instance albedo with
+// a neutral grey while keeping the PBR response, so shape and depth cues
+// survive without the color coding.
+uniform int uMono;
 // Physically based shading parameters (GGX specular + ACES tone mapping).
 uniform float uRoughness;
 uniform float uMetalness;

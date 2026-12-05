@@ -317,7 +317,7 @@ static void printUsage()
         "[--lod-proxy-px <f>|--no-lod-proxy] "
         "[--max-active <n>|--no-eviction] [--backface|--no-backface] "
         "[--alpha-blend|--no-alpha-blend] [--edges|--no-edges] "
-        "[--msaa|--no-msaa] [--msaa-samples <n>] "
+        "[--msaa|--no-msaa] [--msaa-samples <n>] [--display shaded|edges|wireframe|mono] "
         "[--target-fps <fps>|--no-target-fps] "
         "[--budget <n>|--fixed-budget|--adaptive-budget] "
         "[--no-jump-burst] [--no-frustum]\n"
@@ -333,6 +333,9 @@ static void printUsage()
         "MSAA: --msaa requests 8x samples for the default framebuffer "
         "(--msaa-samples <n> overrides); Hi-Z and --frame-hash are disabled "
         "while multisampling is active because both read single-sample depth.\n"
+        "Display: --display wireframe rasterizes the triangle pass as lines; "
+        "--display mono keeps lighting with a neutral albedo; --display edges "
+        "is shaded + feature edges (same as --edges).\n"
         "Budget: adaptive AIMD on measured GPU draw time is the default; the "
         "shrink/grow deadzone scales from the target fps (--target-fps <fps>, "
         "default 60; 0 or --no-target-fps falls back to the fixed 13.0/10.5 ms "
@@ -384,6 +387,9 @@ int main(int argc, char** argv)
     // shader). Roughness/metalness are global material overrides.
     float pbrRoughness = 0.45f;
     float pbrMetalness = 0.05f;
+    // Display mode (roadmap P1): shaded / wireframe / monochrome. --display
+    // edges is sugar for shaded + the feature-edge overlay.
+    gpu::DisplayMode displayMode = gpu::DisplayMode::Shaded;
     // Test hook: drive the exact same deferred HUD-click load path with a
     // real mouse omitted. After `--after` seconds the frame loop queues
     // `--switch-to <path>` through requestModelLoad(), so a headless/CI run
@@ -424,6 +430,18 @@ int main(int argc, char** argv)
         }
         else if (arg == "--switch-to" && i + 1 < argc) switchToPath = argv[++i];
         else if (arg == "--after" && i + 1 < argc) switchAfterSec = std::atof(argv[++i]);
+        else if (arg == "--display" && i + 1 < argc)
+        {
+            const std::string mode = argv[++i];
+            if (mode == "wireframe") displayMode = gpu::DisplayMode::Wireframe;
+            else if (mode == "mono") displayMode = gpu::DisplayMode::Mono;
+            else if (mode == "edges")
+            {
+                displayMode = gpu::DisplayMode::Shaded;
+                features.set(viewer::Feature::Edges, true);
+            }
+            else displayMode = gpu::DisplayMode::Shaded;
+        }
         else if (!arg.empty() && arg[0] != '-')
         {
             // Positional: the model file (first one wins).
@@ -751,6 +769,7 @@ int main(int argc, char** argv)
             pipeline->setLodThreshold(cfg.lodPx, pixelScaleForConfig);
             pipeline->setAlphaBlend(cfg.is(viewer::Feature::AlphaBlend));
             pipeline->setEdgesEnabled(cfg.is(viewer::Feature::Edges));
+            pipeline->setDisplayMode(displayMode);
         }
         if (scheduler) scheduler->setMaxActive(cfg.maxActive);
         budgetController.configure(cfg);
@@ -1690,6 +1709,27 @@ int main(int argc, char** argv)
                     ImGui::Text("Edges          %s", model.hasEdges() ? "on" : "n/a (no edge section)");
                 if (features.is(viewer::Feature::Msaa))
                     ImGui::Text("MSAA           %d samples", static_cast<int>(grantedSamples));
+                // Display mode (roadmap P1): shaded / wireframe / monochrome,
+                // plus an independent feature-edge overlay checkbox.
+                ImGui::Separator();
+                int displayIndex = static_cast<int>(displayMode);
+                bool displayChanged = false;
+                displayChanged |= ImGui::RadioButton("Shaded", &displayIndex, 0);
+                ImGui::SameLine();
+                displayChanged |= ImGui::RadioButton("Wireframe", &displayIndex, 1);
+                ImGui::SameLine();
+                displayChanged |= ImGui::RadioButton("Mono", &displayIndex, 2);
+                if (displayChanged)
+                {
+                    displayMode = static_cast<gpu::DisplayMode>(displayIndex);
+                    bus.configChanged.emit(features);
+                }
+                bool edgesOn = features.is(viewer::Feature::Edges);
+                if (ImGui::Checkbox("Feature edges", &edgesOn))
+                {
+                    features.set(viewer::Feature::Edges, edgesOn);
+                    bus.configChanged.emit(features);
+                }
                 ImGui::Text("Shading        PBR (GGX+ACES)");
                 ImGui::Text("PBR            rough=%.2f metal=%.2f", pbrRoughness, pbrMetalness);
                 if (scheduler)
