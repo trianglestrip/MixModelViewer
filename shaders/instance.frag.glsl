@@ -11,14 +11,18 @@ layout(std430, binding = 9) readonly buffer TriColors {
     uint triColors[];
 };
 
+uniform vec3 uCameraPos;
+// Key light (roadmap P2 view controls): direction is normalized in the
+// shader, intensity scales the light color. Defaults reproduce the previous
+// hardcoded values exactly.
+uniform vec3 uLightDir;
+uniform float uLightIntensity;
 // Per-instance selection mask (binding 11), uploaded on selection changes.
 // Multi-select highlight reads it by the flat instance id the vertex stage
 // forwards, so no per-frame uniform is needed.
 layout(std430, binding = 11) readonly buffer Selection {
     uint selection[];
 };
-
-uniform vec3 uCameraPos;
 // Feature-edge pass (roadmap P0 "shaded with edges"): 1 = flat edge color,
 // no lighting. The edge pass shares program/vertex stage with the triangle
 // pass, so this switch is cheaper than a second draw program.
@@ -106,7 +110,7 @@ void main()
     // no-op - culled fragments never reach the depth test.
     vec3 N = normalize(vNormal);
     if (!gl_FrontFacing) N = -N;
-    vec3 L = normalize(vec3(0.45, 0.8, 0.35));
+    vec3 L = normalize(uLightDir);
     vec3 V = normalize(uCameraPos - vWorldPos);
     vec3 H = normalize(V + L);
 
@@ -128,7 +132,7 @@ void main()
     if (uMono != 0) albedo = uMonoAlbedo;
 
     // Cook-Torrance direct light, single key directional light.
-    vec3 lightColor = vec3(1.0, 0.97, 0.92) * 2.6;
+    vec3 lightColor = vec3(1.0, 0.97, 0.92) * uLightIntensity;
     vec3 F0 = mix(vec3(0.04), albedo, uMetalness);
     float ndl = max(dot(N, L), 0.0);
 

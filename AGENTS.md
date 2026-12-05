@@ -255,6 +255,10 @@ use the Visual Studio generator.
   `--ssao` / `--ssao-radius`（默认 0.6）；`--ssao-test` 读回 AO 纹理
   断言非平凡（stress min/mean/max=0.878/0.993/1.000），`run_gates.py`
   7/7（`BENCHMARK §44`）。
+- 第 38 轮：P2 背景/主光控制。清屏色 `--bg <r> <g> <b>`；PBR 主光方向
+  `--light-dir` 与强度 `--light-intensity` 改成 uniform（默认 0.45 0.8 0.35
+  / 2.6，逐位复现旧画面）；HUD 加背景取色器与光强滑杆。纯颜色改动，
+  深度哈希与门禁 7/7 不变（`BENCHMARK §45`）。
 
 ## 7. Git workflow
 

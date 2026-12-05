@@ -58,7 +58,7 @@
 | **P1** | **`--target-fps` 默认 60** —— 已落地（第 25 轮） | 默认 60；死区 = `0.78/0.63 × 1000/fps`，60 fps 精确复现旧 13.0/10.5 ms | 帧时 AIMD 退役；`--no-target-fps`/`--target-fps 0` 回退固定死区 | 无结构改动；见 `BENCHMARK §32` |
 | **P2** | 排序透明 | 近似 alpha 混合，深度写入开启，无排序 | 两 pass：不透明 MDI + 透明子集按 tile 眼距序提交；先实测透明实例占比 | 当前资产大多 alpha=1 |
 | **P2** | 剖切（Section planes） | 无 | `gl_ClipDistance` + cull 每 tile AABB-平面测试；pick/属性不受影响 | 若产品化则移出非目标 |
-| **P2** | 背景 / 雾 / 光源控制 | 固定清屏色 + 固定主光 | 背景=clear color/全屏渐变；光控=主光方向 uniform + HUD 滑杆 | 纯 cosmetic |
+| **P2** | 背景 / 雾 / 光源控制 —— 部分落地（第 38 轮） | `--bg <r> <g> <b>` 控制 clear color，`--light-dir` / `--light-intensity` 驱动 PBR 主光 uniform；HUD 提供取色器与滑杆 | 雾（大气深度衰减）仍开放；纯 cosmetic，深度哈希不受影响 | 详见 `BENCHMARK §45` |
 | **P2** | 驱逐不回收显存 | 驱逐只停用激活；GL 缓冲全量常驻 | tile 级缓冲池 + 驻留 LRU，属 out-of-core | P1 out-of-core |
 
 排序依据：视觉影响优先（边线/AA > 显示模式/交互语义 > 工作量或收益未证实项）；
@@ -105,6 +105,7 @@
 | 显示模式（着色 / 线框 / 单色 + HUD 单选） | 第 35 轮 | `BENCHMARK §42` |
 | 多选掩码 + 隔离（`--isolate-test` 门禁） | 第 36 轮 | `BENCHMARK §43` |
 | 深度-only SSAO（`--ssao` + `--ssao-test` 门禁） | 第 37 轮 | `BENCHMARK §44` |
+| 背景色 / 主光控制（`--bg`、`--light-dir`/`--light-intensity`） | 第 38 轮 | `BENCHMARK §45` |
 
 **持久决策（不要重新讨论）**
 

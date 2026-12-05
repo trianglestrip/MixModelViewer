@@ -310,7 +310,8 @@ static void printUsage()
         "[--all-tiles] [--pick-test] [--validate] "
         "[--orbit-distance-scale <f>] [--hud-font-size <px>] "
         "[--profile-log <path.csv>] "
-        "[--switch-to <model> --after <seconds>] [--isolate-test] [--ssao-test]\n"
+        "[--switch-to <model> --after <seconds>] [--isolate-test] [--ssao-test] "
+        "[--bg <r> <g> <b>] [--light-dir <x> <y> <z>] [--light-intensity <f>]\n"
         "Optimization switches (see features.h / FVM_VIEWER_FEATURES): "
         "[--gpu-hiz|--no-hiz] [--no-hud] [--frame-hash] [--motion-test|"
         "--no-telemetry] [--no-present] [--lod-probe] [--lod-px <f>] "
@@ -340,6 +341,9 @@ static void printUsage()
         "SSAO (--ssao, --ssao-radius <world units>, default 0.6): depth-only "
         "screen-space ambient occlusion, multiplied over the finished frame; "
         "disabled while MSAA is active because it reads single-sample depth.\n"
+        "View: --bg <r> <g> <b> (0-1 clear color), --light-dir <x> <y> <z> "
+        "(world key-light direction, default 0.45 0.8 0.35), "
+        "--light-intensity <f> (default 2.6). HUD has a color picker and slider.\n"
         "Budget: adaptive AIMD on measured GPU draw time is the default; the "
         "shrink/grow deadzone scales from the target fps (--target-fps <fps>, "
         "default 60; 0 or --no-target-fps falls back to the fixed 13.0/10.5 ms "
@@ -398,6 +402,11 @@ int main(int argc, char** argv)
     // Display mode (roadmap P1): shaded / wireframe / monochrome. --display
     // edges is sugar for shaded + the feature-edge overlay.
     gpu::DisplayMode displayMode = gpu::DisplayMode::Shaded;
+    // View controls (roadmap P2): background clear color and the PBR key
+    // light. Defaults reproduce the historical hardcoded values exactly.
+    viewer::vec3 backgroundColor = {0.055f, 0.065f, 0.085f};
+    float lightDirection[3] = {0.45f, 0.8f, 0.35f};
+    float lightIntensity = 2.6f;
     // Test hook: drive the exact same deferred HUD-click load path with a
     // real mouse omitted. After `--after` seconds the frame loop queues
     // `--switch-to <path>` through requestModelLoad(), so a headless/CI run
@@ -456,6 +465,20 @@ int main(int argc, char** argv)
             }
             else displayMode = gpu::DisplayMode::Shaded;
         }
+        else if (arg == "--bg" && i + 3 < argc)
+        {
+            backgroundColor = {static_cast<float>(std::atof(argv[++i])),
+                               static_cast<float>(std::atof(argv[++i])),
+                               static_cast<float>(std::atof(argv[++i]))};
+        }
+        else if (arg == "--light-dir" && i + 3 < argc)
+        {
+            lightDirection[0] = static_cast<float>(std::atof(argv[++i]));
+            lightDirection[1] = static_cast<float>(std::atof(argv[++i]));
+            lightDirection[2] = static_cast<float>(std::atof(argv[++i]));
+        }
+        else if (arg == "--light-intensity" && i + 1 < argc)
+            lightIntensity = static_cast<float>(std::atof(argv[++i]));
         else if (!arg.empty() && arg[0] != '-')
         {
             // Positional: the model file (first one wins).
@@ -1631,7 +1654,7 @@ int main(int argc, char** argv)
         }
 
         ::glViewport(0, 0, width, height);
-        ::glClearColor(0.055f, 0.065f, 0.085f, 1.0f);
+        ::glClearColor(backgroundColor.x, backgroundColor.y, backgroundColor.z, 1.0f);
         ::glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         if (pipeline && scheduler)
@@ -1667,6 +1690,7 @@ int main(int argc, char** argv)
             {
                 FVM_SCOPED_TIMER("render");
                 const gpu::Pipeline::PbrStyle pbr{pbrRoughness, pbrMetalness};
+                pipeline->setLighting(lightDirection, lightIntensity);
                 pipeline->render(g, viewProj, frustum, &eyePos.x, activation,
                                  width, height, pbr);
             }
@@ -1839,6 +1863,10 @@ int main(int argc, char** argv)
                 }
                 if (features.is(viewer::Feature::Ssao))
                     ImGui::Text("SSAO           radius %.2f", features.ssaoRadius);
+                ImGui::Separator();
+                ImGui::ColorEdit3("Background", &backgroundColor.x,
+                                  ImGuiColorEditFlags_NoInputs);
+                ImGui::SliderFloat("Light intensity", &lightIntensity, 0.0f, 6.0f, "%.2f");
                 ImGui::Text("Shading        PBR (GGX+ACES)");
                 ImGui::Text("PBR            rough=%.2f metal=%.2f", pbrRoughness, pbrMetalness);
                 if (scheduler)

@@ -1994,3 +1994,21 @@ resolve，帧循环无需额外 pass；拾取仍走独立的 1x1 R32UI FBO。
 **结论**：SSAO 为纯输出端效果，深度哈希与既有基线全部不变；成本
 < 0.02 ms（720p、8 样本、8x8 tile）。后续质量项：双边模糊、法线 G-buffer、
 半径随视距自适应。
+
+
+## 45. P2 背景 / 主光控制（第 38 轮，2026-12-06）
+
+**实现**：把渲染端两个硬编码常量提成可配置项，默认值逐位复现旧行为：
+
+- `--bg <r> <g> <b>`（0–1）：清屏色，帧循环 `glClearColor` 直接使用；
+- `--light-dir <x> <y> <z>`：PBR 主光方向（着色器内 normalize），默认
+  `(0.45, 0.8, 0.35)`；
+- `--light-intensity <f>`：主光强度，默认 2.6（原 `lightColor * 2.6`）；
+- HUD Statistics 面板：背景 ColorEdit3 + 光强滑杆，实时生效。
+
+`instance.frag.glsl` 新增 `uLightDir` / `uLightIntensity`；`Pipeline::setLighting`
+在每帧 draw 前写入。默认参数下画面与旧版本一致（深度哈希不受影响——
+光控只改颜色）。
+
+**验证**：`--bg 0.2 0.3 0.4 --light-dir 1 0 0 --light-intensity 1.0`
+60.4 fps；`run_gates.py` 7/7，基线哈希不变。雾/渐变背景仍为开放项。

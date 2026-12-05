@@ -262,6 +262,18 @@ public:
     void setSsaoEnabled(bool enabled) { _ssaoEnabled = enabled; }
     void setSsaoRadius(float radius) { _ssaoRadius = std::max(0.0f, radius); }
     bool ssaoEnabled() const { return _ssaoEnabled; }
+
+    // Key light for the PBR pass (roadmap P2 view controls). Direction is
+    // world-space and normalized by the shader; intensity scales the
+    // default warm-white light color. Defaults match the historical
+    // hardcoded values, so images without explicit settings are unchanged.
+    void setLighting(const float dir[3], float intensity)
+    {
+        _lightDir[0] = dir[0];
+        _lightDir[1] = dir[1];
+        _lightDir[2] = dir[2];
+        _lightIntensity = intensity;
+    }
     // Test hook: min/mean/max of the AO factor texture produced by the most
     // recent render (0 = fully occluded, 1 = open sky). Used by --ssao-test.
     bool readSsaoStats(osg::GLExtensions* g, float* outMin, float* outMean,
@@ -305,6 +317,7 @@ private:
         int uEdgeCmdBase = -1;     // cull: first edge command, 0xFFFFFFFFu = off
         int uEdgeMode = -1;        // draw: 1 = flat feature-edge color
         int uMono = -1;            // draw: 1 = neutral albedo (monochrome mode)
+        int uLightDir = -1, uLightIntensity = -1;
         int uIsolate = -1;         // cull: 1 = draw only selected instances
         // Hi-Z uniforms.
         int uHizDepth = -1, uHizOut = -1, uHizSize = -1;
@@ -353,6 +366,8 @@ private:
     // Per-frame proxy decision from the viewer (see setLodProxy).
     float _lodProxyPx = 0.0f;
     float _lastCameraPos[3] = {0.0f, 0.0f, 0.0f};
+    float _lightDir[3] = {0.45f, 0.8f, 0.35f};
+    float _lightIntensity = 2.6f;
     bool _hizEnabled = false;
     bool _alphaBlend = false;
     bool _edgesEnabled = false;
@@ -420,6 +435,8 @@ private:
     int _uEdgeCmdBase = -1;
     int _uEdgeMode = -1;
     int _uMono = -1;
+    int _uLightDir = -1;
+    int _uLightIntensity = -1;
     int _uIsolate = -1;
     bool _isolate = false;
     FrameStats _stats;

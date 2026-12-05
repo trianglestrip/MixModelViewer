@@ -292,6 +292,8 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uEdgeCmdBase = uniformLocation(g, s.cull, "uEdgeCmdBase");
     s.uEdgeMode = uniformLocation(g, s.draw, "uEdgeMode");
     s.uMono = uniformLocation(g, s.draw, "uMono");
+    s.uLightDir = uniformLocation(g, s.draw, "uLightDir");
+    s.uLightIntensity = uniformLocation(g, s.draw, "uLightIntensity");
     s.uIsolate = uniformLocation(g, s.cull, "uIsolate");
     s.uRoughness = uniformLocation(g, s.draw, "uRoughness");
     s.uMetalness = uniformLocation(g, s.draw, "uMetalness");
@@ -344,6 +346,8 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _uEdgeCmdBase = s.uEdgeCmdBase;
         _uEdgeMode = s.uEdgeMode;
         _uMono = s.uMono;
+        _uLightDir = s.uLightDir;
+        _uLightIntensity = s.uLightIntensity;
         _uIsolate = s.uIsolate;
     }
 
@@ -856,6 +860,8 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     // Monochrome review mode (roadmap P1): flat neutral albedo, lighting
     // kept, so shape reads without per-instance colors.
     if (_uMono >= 0) g->glUniform1i(_uMono, _displayMode == DisplayMode::Mono ? 1 : 0);
+    if (_uLightDir >= 0) g->glUniform3fv(_uLightDir, 1, _lightDir);
+    if (_uLightIntensity >= 0) g->glUniform1f(_uLightIntensity, _lightIntensity);
 
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.instanceSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.compactSsbo);
