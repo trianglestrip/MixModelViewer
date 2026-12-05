@@ -31,7 +31,7 @@ namespace viewer {
     X(LodProbe,           false, "--lod-probe",   nullptr,           nullptr) \
     X(Hud,                true,  nullptr,         "--no-hud",        nullptr) \
     X(Present,            true,  nullptr,         "--no-present",    nullptr) \
-    X(BackfaceCulling,    true,  nullptr,         "--no-backface",   nullptr)
+    X(BackfaceCulling,    false, "--backface",    "--no-backface",   nullptr)
 
 enum class Feature : std::size_t
 {

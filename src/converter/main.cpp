@@ -194,6 +194,83 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
             }
         }
     }
+
+    // Whole-mesh orientation for CLOSED meshes: the per-triangle pass above
+    // aligns winding with the SHADING normals, but IFC exporters can hand
+    // over an entire solid with consistently INWARD normals (measured: 1,282
+    // closed geometries on Dordrecht). Winding and normals then agree, so
+    // nothing flips, and backface culling would hide the element from
+    // outside. Signed volume is only meaningful for a closed surface, so
+    // first verify manifoldness on position values (the corner stream is
+    // unindexed): every undirected edge must appear exactly twice. Closed
+    // meshes with negative volume are reversed and their normals negated;
+    // open sheets are left untouched.
+    if (!dst->indices.empty())
+    {
+        std::unordered_map<std::uint64_t, std::uint32_t> uniquePositions;
+        std::vector<std::uint32_t> posIds(dst->indices.size());
+        for (size_t i = 0; i < dst->indices.size(); ++i)
+        {
+            const float* p = &dst->positions[dst->indices[i] * 3];
+            std::uint64_t h = 1469598103934665603ull;
+            for (int c = 0; c < 3; ++c)
+            {
+                std::uint32_t bits = 0;
+                std::memcpy(&bits, &p[c], sizeof(bits));
+                h ^= bits;
+                h *= 1099511628211ull;
+            }
+            const auto inserted = uniquePositions.emplace(h, static_cast<std::uint32_t>(uniquePositions.size()));
+            posIds[i] = inserted.first->second;
+        }
+        std::unordered_map<std::uint64_t, std::uint32_t> edgeCount;
+        auto addEdge = [&edgeCount](std::uint32_t a, std::uint32_t b) {
+            const std::uint64_t key = (static_cast<std::uint64_t>(std::min(a, b)) << 32) |
+                                      static_cast<std::uint64_t>(std::max(a, b));
+            ++edgeCount[key];
+        };
+        for (size_t t = 0; t + 2 < posIds.size(); t += 3)
+        {
+            addEdge(posIds[t + 0], posIds[t + 1]);
+            addEdge(posIds[t + 1], posIds[t + 2]);
+            addEdge(posIds[t + 2], posIds[t + 0]);
+        }
+        bool closed = !edgeCount.empty();
+        for (const auto& e : edgeCount)
+        {
+            if (e.second != 2)
+            {
+                closed = false;
+                break;
+            }
+        }
+        if (closed)
+        {
+            double volume = 0.0;
+            for (size_t t = 0; t + 2 < dst->indices.size(); t += 3)
+            {
+                const float* a = &dst->positions[dst->indices[t + 0] * 3];
+                const float* b = &dst->positions[dst->indices[t + 1] * 3];
+                const float* c = &dst->positions[dst->indices[t + 2] * 3];
+                volume += (static_cast<double>(a[0]) *
+                               (static_cast<double>(b[1]) * c[2] - static_cast<double>(b[2]) * c[1]) -
+                           static_cast<double>(a[1]) *
+                               (static_cast<double>(b[0]) * c[2] - static_cast<double>(b[2]) * c[0]) +
+                           static_cast<double>(a[2]) *
+                               (static_cast<double>(b[0]) * c[1] - static_cast<double>(b[1]) * c[0])) / 6.0;
+            }
+            const double size = std::max({static_cast<double>(dst->max[0] - dst->min[0]),
+                                          static_cast<double>(dst->max[1] - dst->min[1]),
+                                          static_cast<double>(dst->max[2] - dst->min[2])});
+            if (volume < -1e-6 * size * size * size)
+            {
+                for (size_t t = 0; t + 2 < dst->indices.size(); t += 3)
+                    std::swap(dst->indices[t + 1], dst->indices[t + 2]);
+                for (float& v : dst->normals) v = -v;
+                dst->flipped += dst->indices.size() / 3;
+            }
+        }
+    }
 }
 
 int16_t quantize(float value, float minValue, float extent)

@@ -28,47 +28,51 @@ def ring(radius, offset):
             for i in range(SIDES)]
 
 
-def cylinder_x(length, radius):
-    """Closed cylinder along +X, from x=0 to x=length."""
+def _ring(radius):
+    return [(radius * math.cos(2 * math.pi * i / SIDES),
+             radius * math.sin(2 * math.pi * i / SIDES)) for i in range(SIDES)]
+
+
+def _prism(axis, length, radius):
+    """Closed prism along `axis` ('x' or 'z'), centred on the origin.
+
+    Returns FBX-style (vertices, polygon_vertex_indices) with consistent
+    outward winding: ring 0 at -length/2, ring 1 at +length/2, side quads
+    split into two triangles, and both caps fanned from ring vertex 0. The
+    previous version encoded the second cap's last index wrongly, producing
+    8 degenerate triangles per cap and leaving every pipe open.
+    """
+    ring = _ring(radius)
     verts = []
-    for x in (0.0, length):
-        for y, z, _ in ring(radius, 0.0):
-            verts.extend((x, y, z))
-    faces = []
+    for off in (-length / 2.0, length / 2.0):
+        for u, v in ring:
+            if axis == "x":
+                verts.extend((off, u, v))
+            else:
+                verts.extend((u, v, off))
+    tris = []
     for i in range(SIDES):
-        a = i
-        b = SIDES + i
-        c = SIDES + (i + 1) % SIDES
-        d = (i + 1) % SIDES
-        faces.extend([a, b, c, -(d + 1)])
-    # Caps: fans from the first vertex of each ring.
+        j = (i + 1) % SIDES
+        a, b = i, j
+        c, d = SIDES + j, SIDES + i
+        tris.append((a, b, c))
+        tris.append((a, c, d))
     for i in range(1, SIDES - 1):
-        faces.extend([0, i + 1, -(i + 1)])
-    base = SIDES
-    for i in range(1, SIDES - 1):
-        faces.extend([base, base + i, -(base + i + 1)])
+        tris.append((0, i + 1, i))              # bottom cap, faces -axis
+        tris.append((SIDES, SIDES + i, SIDES + i + 1))  # top cap, faces +axis
+    faces = []
+    for t in tris:
+        # The last vertex of an FBX polygon is encoded as ~index = -index-1.
+        faces.extend([t[0], t[1], -(t[2] + 1)])
     return verts, faces
+
+
+def cylinder_x(length, radius):
+    return _prism("x", length, radius)
 
 
 def cylinder_z(height, radius):
-    """Closed vertical cylinder centred on z=0."""
-    verts = []
-    for z in (-height / 2.0, height / 2.0):
-        for x, y, _ in ring(radius, 0.0):
-            verts.extend((x, y, z))
-    faces = []
-    for i in range(SIDES):
-        a = i
-        b = SIDES + i
-        c = SIDES + (i + 1) % SIDES
-        d = (i + 1) % SIDES
-        faces.extend([a, d, c, -(b + 1)])
-    for i in range(1, SIDES - 1):
-        faces.extend([0, i, -(i + 1)])
-    base = SIDES
-    for i in range(1, SIDES - 1):
-        faces.extend([base, base + i + 1, -(base + i)])
-    return verts, faces
+    return _prism("z", height, radius)
 
 
 def fmt_array(values, per_line=12):

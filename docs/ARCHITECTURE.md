@@ -508,7 +508,7 @@ X-macro `FVM_VIEWER_FEATURES` 同时生成 enum、默认值、CLI 元数据与�
 | LodProbe | 关 | `--lod-probe` | CPU 抽样屏幕尺寸分布。 |
 | Hud | 开 | `--no-hud` | ImGui HUD。 |
 | Present | 开 | `--no-present` | 跳过 swap，仅吞吐测量。 |
-| BackfaceCulling | 开 | `--no-backface` | header 允许时背面剔除。 |
+| BackfaceCulling | 关 | `--backface` | 显式开启背面剔除；默认双面渲染（真实资产含单面片）。 |
 
 `--budget n` 会同时关闭 AIMD、JumpBurst、TargetFpsBudget；
 `--adaptive-budget` 解除此前的 `--fixed-budget`/`--budget` 钉死。

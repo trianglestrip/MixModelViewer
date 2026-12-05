@@ -315,7 +315,7 @@ static void printUsage()
         "[--gpu-hiz|--no-hiz] [--no-hud] [--frame-hash] [--motion-test|"
         "--no-telemetry] [--no-present] [--lod-probe] [--lod-px <f>] "
         "[--lod-proxy-px <f>|--no-lod-proxy] "
-        "[--max-active <n>|--no-eviction] [--no-backface] "
+        "[--max-active <n>|--no-eviction] [--backface|--no-backface] "
         "[--target-fps <fps>|--no-target-fps] "
         "[--budget <n>|--fixed-budget|--adaptive-budget] "
         "[--no-jump-burst] [--no-frustum]\n"

@@ -111,8 +111,9 @@ use the Visual Studio generator.
   测量证据见 `docs/BENCHMARK.md`。
 - 开关默认（`src/viewer/features.h`）：FrustumCulling / HizOcclusion /
   WorkingSetEviction / AdaptiveBudget / JumpBurst /
-  TargetFpsBudget / LodProxyDegrade / BackfaceCulling / Hud / Present = 开；
-  LodClassification / Telemetry / FrameHash / LodProbe = 关。
+  TargetFpsBudget / LodProxyDegrade / Hud / Present = 开；
+  LodClassification / Telemetry / FrameHash / LodProbe / BackfaceCulling = 关
+  （`--backface` 显式开启背面剔除）。
   参数默认：`lodProxyPx=2.0`、`maxActive=4,000,000`、`targetFps=60`、`lodPx=0`。
 - 已落地 P0：PBR（GGX+ACES+gamma，aa8dd7a，轮次未标）、逐实例颜色（第 7 轮）、
   Hi-Z（第 10/15/20 轮）+ per-tile 代理盒（第 13 轮）、第 26 轮 V 项遮挡回流
@@ -181,6 +182,14 @@ use the Visual Studio generator.
   几何记录在 cull 程序改绑 binding 7（5 是 tile 表）；重转 11 个
   IFC 资产并刷新哈希（`BENCHMARK §35`）。持久决策：世界包围一律用
   `expandInstanceAabb`，不得假设几何以实例原点为中心。
+- 第 31 轮：正反面/显示完整性——审计证实闭合实体朝向正确（Dordrecht
+  1,110 个闭合网格 0 个朝内；初版"1,282 朝内"是度量缺陷：开放面片
+  的符号体积与原点相关），真正缺面来源是**单面片**（树/地形/路面，
+  Dordrecht 6,295 个开放网格）+ 默认背面剔除：开关剔除差 5.6% 像素。
+  修复：背面剔除默认关（`--backface` 显式开启，双侧渲染零性能差）；
+  转换器对闭合网格做朝外定向（流形检查：每条边恰好 2 次 + 符号体积）；
+  修复管网生成器封盖 FBX 索引编码（每盖 8 个退化三角、管道开口）。
+  全部基线哈希随默认值刷新（MODEL_CATALOG，`BENCHMARK §38`）。
 - 第 30 轮：新增地下管网测试资产：Dordrecht_Underground（真实 IFC 4.3
   城市 + KLIC 地下管线）与 `tools/gen_pipe_network_fbx.py` 合成的
   359k/1.08M 实例分层管网；均 60 fps、validate PASS（MODEL_CATALOG）。

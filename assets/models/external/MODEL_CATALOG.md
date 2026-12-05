@@ -21,25 +21,25 @@ zip. Conversion used `tools/ifc2fvm.py --threads 16` on the 32 GB machine.
 
 | FVM (assets/output/) | Style category | Source IFC | Geom / Inst | FVM | Tessellate | depth-hash (`--all-tiles`) |
 |---|---|---|---|---|---|---|
-| `S1_Architectural.fvm` | high-rise residential architecture | O-S1-BWK-BIM architectural | 3,207 / 16,650 | 14.1 MB | 41.5 s | `0x91f13c2930097e6c` |
-| `S1_Kitchens.fvm` | interior / kitchen fit-out | BIM kitchens total | 393 / 3,099 | 9.3 MB | 16.0 s | `0x9e8657c0859dd0fb` |
-| `S1_Electrical.fvm` | electrical installation | O-S1-INS-E Installatie | 4,789 / 19,875 | 24.1 MB | 24.1 s | `0x4b0dbd796a688d59` |
-| `S1_Plumbing.fvm` | plumbing / sanitary | O-S1-INS-Plumbing - Sanitair | 5,604 / 22,703 | 41.9 MB | 39.5 s | `0x1d1ab081459af33b` |
+| `S1_Architectural.fvm` | high-rise residential architecture | O-S1-BWK-BIM architectural | 3,207 / 16,650 | 14.1 MB | 41.5 s | `0x058d259b00b6bc9b` |
+| `S1_Kitchens.fvm` | interior / kitchen fit-out | BIM kitchens total | 393 / 3,099 | 9.3 MB | 16.0 s | `0x03f9a0a8135f8793` |
+| `S1_Electrical.fvm` | electrical installation | O-S1-INS-E Installatie | 4,789 / 19,875 | 24.1 MB | 24.1 s | `0x9b9a9e526c0a0486` |
+| `S1_Plumbing.fvm` | plumbing / sanitary | O-S1-INS-Plumbing - Sanitair | 5,604 / 22,703 | 41.9 MB | 39.5 s | `0x7d6a038a659124a9` |
 | `S1_PrefabConcrete.fvm` | precast concrete structure | E-S1-RWB-Lammers-Prefab beton | 694 / 5,624 | 37.3 MB | 81.1 s | `0x656c03d7905f0133` |
-| `S1_SteelAnchors.fvm` | steel connection / anchor detail | E-S1-RWB-Jordahl-Verankeringsconsoles | 2,352 / 9,492 | 33.0 MB | 123.1 s | `0xd3ac6240e6f2477e` |
-| `S1_CurtainWall.fvm` | curtain wall / aluminium frames | E-S1-RWB-VPG-Aluminium kozijnen | 300 / 5,738 | 7.8 MB | 12.9 s | `0x6af82854d8af915e` |
+| `S1_SteelAnchors.fvm` | steel connection / anchor detail | E-S1-RWB-Jordahl-Verankeringsconsoles | 2,352 / 9,492 | 33.0 MB | 123.1 s | `0x56a735ee95887f3b` |
+| `S1_CurtainWall.fvm` | curtain wall / aluminium frames | E-S1-RWB-VPG-Aluminium kozijnen | 300 / 5,738 | 7.8 MB | 12.9 s | `0x4e6224a1fa4d0eb3` |
 | `S1_Structure.fvm` | structural engineering | O-S1-CON-Structural engineering | 1,508 / 2,647 | 4.9 MB | 6.8 s | `0xc23ef6e32a4a47a4` |
-| `S1_4DConstruction.fvm` | 4D construction sequencing | BIM 4D Blok S1_IFC (63 MB zip) | 3,821 / 16,316 | 18.7 MB | 71.0 s | `0x6cddc7dafa1d1c4c` |
+| `S1_4DConstruction.fvm` | 4D construction sequencing | BIM 4D Blok S1_IFC (63 MB zip) | 3,821 / 16,316 | 18.7 MB | 71.0 s | `0x20d3ba5657d675f3` |
 | `S1_Combined.fvm` | full 42-discipline federation (max real scene) | S1_Combined.zip (1.59 GB IFC) | 25,376 / 140,105 | 229 MB | 630.8 s | `0xb76181ef704587fc` |
 | `DigitalHub_HZG.fvm` | HVAC / heating system (RWTH) | DigitalHub_FM-HZG_v2.ifc | 937 / 1,795 | 9.0 MB | 11.1 s | `0xedd1209c7773e123` |
-| `DigitalHub_SAN.fvm` | sanitary / drainage system (RWTH) | DigitalHub_FM-SAN_v2.ifc | 669 / 1,034 | 13.6 MB | 42.3 s | `0x6318a39993d3af49` |
+| `DigitalHub_SAN.fvm` | sanitary / drainage system (RWTH) | DigitalHub_FM-SAN_v2.ifc | 669 / 1,034 | 13.6 MB | 42.3 s | `0xed77bfc440988389` |
 
 ## Synthetic stress / functional assets
 
 | FVM | Style / purpose | Generator | Inst | FVM | depth-hash |
 |---|---|---|---|---|---|
 | `stress_310k.fvm` | medium instancing pressure | `tools/gen_test_fbx.py ... 310000` | 310,000 | 53 MB | `0xd5f9527e26868a90` |
-| `stress_10m.fvm` | extreme instancing / vertex-bound pressure | `tools/gen_test_fbx.py ... 10000000` | 10,000,000 | 1.7 GB | `0x9e107e36b899ac54` |
+| `stress_10m.fvm` | extreme instancing / vertex-bound pressure | `tools/gen_test_fbx.py ... 10000000` | 10,000,000 | 1.7 GB | `0xe95d1ad9f813d83d` |
 | `occlusion_walls_proxy.fvm` | Hi-Z / occlusion test proxy | generated walls | ~120k tris | 23 MB | `0xf4732ad1c2124dae` |
 
 ## Style coverage map
@@ -102,9 +102,9 @@ utilities, and a synthetic layered pipe grid for scale.
 
 | FVM | Source | Geom / Inst | FVM | depth-hash (`--all-tiles`) |
 |---|---|---|---|---|
-| `Dordrecht_Underground.fvm` | Open-Infra-Studio `examples/dordrecht-3d` (IFC 4.3 city centre incl. 538 KLIC cables/pipes) | 7,405 / 7,725 | 20.0 MB | `0xa86b28c855f456c2` |
-| `pipe_network_359k.fvm` | synthetic `tools/gen_pipe_network_fbx.py --grid 200 --layers 3` | 5 / 358,800 | 60.7 MB | `0xf0c7d1edcf94b612` |
-| `pipe_network_1m.fvm` | synthetic `tools/gen_pipe_network_fbx.py --grid 300 --layers 4` | 5 / 1,077,600 | 182.8 MB | `0xff1025b12224f176` |
+| `Dordrecht_Underground.fvm` | Open-Infra-Studio `examples/dordrecht-3d` (IFC 4.3 city centre incl. 538 KLIC cables/pipes) | 7,405 / 7,725 | 20.0 MB | `0xf25da73b121a3f4b` |
+| `pipe_network_359k.fvm` | synthetic `tools/gen_pipe_network_fbx.py --grid 200 --layers 3` | 5 / 358,800 | 60.7 MB | `0x694e257b0239e92d` |
+| `pipe_network_1m.fvm` | synthetic `tools/gen_pipe_network_fbx.py --grid 300 --layers 4` | 5 / 1,077,600 | 182.8 MB | `0xe16cb9f435e91d79` |
 
 Measured (RTX 2060 SUPER, `--all-tiles`, default camera): 60 fps on both pipe
 models; GL buffers 20.7 MB (359k) and 62.0 MB (1m). `--validate` PASS on all
@@ -135,3 +135,16 @@ following distinct scenes are enough:
 `S1_Kitchens`, `S1_Structure`, `S1_PrefabConcrete`, `S1_SteelAnchors`,
 `S1_4DConstruction` and `DigitalHub_HZG` remain available but need not be
 re-verified every round; the representative set above covers their paths.
+
+
+## Backface-culling default change (2026-12-05, round 31)
+
+Depth hashes above were re-baselined with the new default: **backface culling
+is OFF** (`--backface` opts in). Real-world assets contain single-sided
+surfaces (trees, terrain, pavement sheets - Dordrecht has 6,295 open meshes)
+that a Navisworks-style double-sided display must keep visible; toggling
+culling changed 5.6% of the window there. Closed solids are still oriented
+outward at conversion (manifold check: every edge exactly twice, then signed
+volume). Synthetic pipe networks were regenerated: their cap triangulation
+had a broken FBX index encoding (8 degenerate triangles per cap, open
+pipes); now 0 degenerate triangles and 5/5 closed meshes.
