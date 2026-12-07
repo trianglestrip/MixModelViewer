@@ -73,8 +73,17 @@ struct OrbitCamera
             : qyaw;
         focus = pivot + q * (focus - pivot);
         const vec3 dirNew = glm::normalize(q * dir);
-        pitch = std::asin(std::max(-1.0f, std::min(1.0f, dirNew.z)));
-        yaw = std::atan2(dirNew.x, dirNew.y);
+        // Clamp pitch to avoid pole singularity/gimbal jump.
+        constexpr float kMaxPitch = 89.0f * 3.14159265358979323846f / 180.0f;
+        float newPitch = std::asin(std::max(-1.0f, std::min(1.0f, dirNew.z)));
+        newPitch = std::max(-kMaxPitch, std::min(kMaxPitch, newPitch));
+        const float newYaw = std::atan2(dirNew.x, dirNew.y);
+        const float cp = std::cos(newPitch);
+        const vec3 clampedDir(cp * std::sin(newYaw), cp * std::cos(newYaw), std::sin(newPitch));
+        const float pivotDist = glm::length(focus - pivot);
+        if (pivotDist > 1e-6f) focus = pivot + clampedDir * pivotDist;
+        pitch = newPitch;
+        yaw = newYaw;
     }
 
     // Multiplicative zoom; the caller clamps distance to its scene radius.
