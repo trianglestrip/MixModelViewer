@@ -4,12 +4,25 @@ in vec3 vNormal;
 in vec3 vWorldPos;
 flat in uint vInstanceId;
 flat in vec4 vColor;
+flat in uint vTriColorFirst;
+flat in uint vTriColorCount;
+
+layout(std430, binding = 12) readonly buffer Selection {
+    uint selectedMask[];
+};
+layout(std430, binding = 9) readonly buffer TriColors {
+    uint triColors[];
+};
 
 uniform vec3 uCameraPos;
 uniform uint uSelectedId;
+uniform int uUseSelectionMask;
 // Physically based shading parameters (GGX specular + ACES tone mapping).
 uniform float uRoughness;
 uniform float uMetalness;
+uniform int uMono;      // 0 = shaded, 1 = force mono albedo
+uniform vec3 uMonoAlbedo;
+uniform bool uHasTriColors;
 
 out vec4 fragColor;
 
@@ -74,7 +87,22 @@ void main()
     vec3 V = normalize(uCameraPos - vWorldPos);
     vec3 H = normalize(V + L);
 
-    vec3 albedo = max(vColor.rgb, vec3(0.02));
+    vec3 baseColor = vColor.rgb;
+    if (uHasTriColors && vTriColorCount > 0u) {
+        uint tri = uint(gl_PrimitiveID);
+        if (tri < vTriColorCount) {
+            uint c = triColors[vTriColorFirst + tri];
+            vec4 srgb = vec4(float(c & 0xffu), float((c >> 8u) & 0xffu),
+                             float((c >> 16u) & 0xffu), float((c >> 24u) & 0xffu)) / 255.0;
+            // decode sRGB like instance color
+            bvec3 cutoff = lessThanEqual(srgb.rgb, vec3(0.04045));
+            vec3 lower = srgb.rgb / 12.92;
+            vec3 higher = pow((srgb.rgb + 0.055) / 1.055, vec3(2.4));
+            baseColor = mix(higher, lower, vec3(cutoff));
+        }
+    }
+    vec3 albedo = max(baseColor, vec3(0.02));
+    if (uMono != 0) albedo = uMonoAlbedo;
 
     // Cook-Torrance direct light, single key directional light.
     vec3 lightColor = vec3(1.0, 0.97, 0.92) * 2.6;
@@ -102,7 +130,11 @@ void main()
     // Tone map and encode gamma; alpha stays authored sRGB.
     vec3 color = linearToSrgb(acesTonemap(linear));
 
-    if (vInstanceId == uSelectedId) {
+    bool isSel = (vInstanceId == uSelectedId);
+    if (uUseSelectionMask != 0 && vInstanceId < selectedMask.length()) {
+        isSel = isSel || (selectedMask[vInstanceId] != 0u);
+    }
+    if (isSel) {
         color = mix(color, vec3(1.0, 0.65, 0.15), 0.65);
     }
 

@@ -72,6 +72,9 @@ layout(std430, binding = 9) buffer LodCounts {
 layout(std430, binding = 10) buffer ProxyList {
     uint proxy[];
 };
+layout(std430, binding = 11) buffer EdgeCommands {
+    DrawCommand edgeCommands[];
+};
 
 uniform vec4 uFrustum[6];
 uniform uint uDisableFrustum;
@@ -180,6 +183,9 @@ void appendVisible(const InstanceRecord inst, uint i)
     // atomicMax avoids the write-after-write race that a plain assignment
     // would have when several workgroups finish at different times.
     atomicMax(commands[g].instanceCount, slot + 1u);
+    if (g < edgeCommands.length()) {
+        atomicMax(edgeCommands[g].instanceCount, slot + 1u);
+    }
 }
 
 void main()

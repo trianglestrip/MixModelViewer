@@ -32,7 +32,9 @@ namespace viewer {
     X(Hud,                true,  nullptr,         "--no-hud",        nullptr) \
     X(Present,            true,  nullptr,         "--no-present",    nullptr) \
     X(BackfaceCulling,    false, "--backface",    "--no-backface",   nullptr) \
-    X(AlphaBlend,         false, "--alpha-blend", "--no-alpha-blend", nullptr)
+    X(AlphaBlend,         false, "--alpha-blend", "--no-alpha-blend", nullptr) \
+    X(EdgesOverlay,       true,  "--edges",       "--no-edges",      nullptr) \
+    X(Ssao,               false, "--ssao",        "--no-ssao",       nullptr)
 
 enum class Feature : std::size_t
 {

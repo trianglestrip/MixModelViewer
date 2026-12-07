@@ -38,6 +38,16 @@ enum SectionKind : uint32_t
     kSectionTileTable = 10,
     kSectionInstanceColor = 11,
     kSectionOcclusionProxy = 12,
+    // Per-geometry edge index ranges (first, count) for the "shaded with
+    // edges" overlay. Count is the number of uint32 indices (2 per edge).
+    kSectionEdgeRanges = 13,
+    // Edge index pairs (local vertex indices), concatenated per geometry.
+    kSectionEdgeIndices = 14,
+    // Per-geometry range into kSectionTriColors (one RGBA8 per triangle).
+    // Section payload: EdgeRange[geometryCount] (reused as {first,count}).
+    kSectionTriColorRanges = 15,
+    // Section payload: uint32 RGBA8 colors, one per triangle.
+    kSectionTriColors = 16,
 };
 
 // Header.flags bits. The converter writes them; the viewer reads them to
@@ -123,6 +133,15 @@ struct ProxyBox
 };
 static_assert(sizeof(ProxyBox) == 32, "proxy box must stay 32 bytes");
 
+// Per-geometry edge range into the global edge-index pool. Each edge is 2
+// uint32 local vertex indices (LINES). Optional section; absent => no edges.
+struct EdgeRange
+{
+    uint32_t first = 0; // index into the global edge-index array (uint32 elements)
+    uint32_t count = 0; // number of uint32 indices (2 per edge)
+};
+static_assert(sizeof(EdgeRange) == 8, "edge range must stay 8 bytes");
+
 // Read-only view of one geometry, pointing straight into the mapped file.
 struct GeometryView
 {
@@ -198,6 +217,25 @@ public:
     bool hasColors() const { return _colors && _colorCount == _header.instanceCount; }
     size_t fileSize() const { return _file.size(); }
 
+    // Optional edge overlay (shaded-with-edges). Ranges parallel the geometry
+    // table; indices are local vertex indices (2 per edge, LINES).
+    const EdgeRange* edgeRanges() const { return _edgeRanges; }
+    const uint32_t* edgeIndices() const { return _edgeIndices; }
+    size_t edgeIndexCount() const { return _edgeIndexCount; }
+    bool hasEdges() const
+    {
+        return _edgeRanges && _edgeIndices && _edgeRangeCount == _header.geometryCount;
+    }
+
+    // Optional per-face material colors (one RGBA8 per triangle).
+    const EdgeRange* triColorRanges() const { return _triColorRanges; }
+    const uint32_t* triColors() const { return _triColors; }
+    size_t triColorCount() const { return _triColorCount; }
+    bool hasTriColors() const
+    {
+        return _triColorRanges && _triColors && _triColorRangeCount == _header.geometryCount;
+    }
+
     // Zero-copy views of the bulk arrays. The pointers point straight into
     // the mapped file; the byte counts describe the whole section.
     const int16_t* positionsBase() const { return _positions; }
@@ -228,6 +266,14 @@ private:
     size_t _normalBytes = 0;
     size_t _indexBytes = 0;
     size_t _instanceBytes = 0;
+    const EdgeRange* _edgeRanges = nullptr;
+    size_t _edgeRangeCount = 0;
+    const uint32_t* _edgeIndices = nullptr;
+    size_t _edgeIndexCount = 0;
+    const EdgeRange* _triColorRanges = nullptr;
+    size_t _triColorRangeCount = 0;
+    const uint32_t* _triColors = nullptr;
+    size_t _triColorCount = 0;
     PropertyStore _properties;
 };
 
@@ -241,6 +287,7 @@ struct GeometryBuild
     std::vector<int16_t> positions; // 3 per vertex, quantized
     std::vector<int8_t> normals;   // 2 per vertex, oct-encoded
     std::vector<uint32_t> indices;
+    std::vector<uint32_t> triColors; // RGBA8 per triangle (optional)
     float min[3] = {0, 0, 0};
     float extent[3] = {1, 1, 1};
 };
@@ -264,6 +311,13 @@ struct ModelBuild
     std::vector<TileRecord> tiles;
     // tiles.size() * kProxiesPerTile, empty when the file has no proxies.
     std::vector<ProxyBox> proxies;
+    // Optional edge overlay (per-geometry ranges + global index pairs).
+    // edgeRanges.size() must equal geometries.size() when non-empty.
+    std::vector<EdgeRange> edgeRanges;
+    std::vector<uint32_t> edgeIndices; // pairs of local vertex indices
+    // Optional per-face material colors (one RGBA8 per triangle).
+    std::vector<EdgeRange> triColorRanges; // {first,count} per geometry
+    std::vector<uint32_t> triColors;       // per-triangle RGBA8
 };
 
 // Streams the model to disk section by section (never builds a full copy of

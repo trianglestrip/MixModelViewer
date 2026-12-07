@@ -319,6 +319,23 @@ bool writeModel(const std::string& path, const ModelBuild& build, std::string* e
     if (!build.proxies.empty())
         plans.push_back({kSectionOcclusionProxy, sizeof(ProxyBox), build.proxies.size(),
                          build.proxies.size() * sizeof(ProxyBox)});
+    const bool hasEdges = !build.edgeRanges.empty() && build.edgeRanges.size() == build.geometries.size();
+    if (hasEdges)
+    {
+        plans.push_back({kSectionEdgeRanges, sizeof(EdgeRange), build.edgeRanges.size(),
+                         build.edgeRanges.size() * sizeof(EdgeRange)});
+        plans.push_back({kSectionEdgeIndices, sizeof(uint32_t), build.edgeIndices.size(),
+                         build.edgeIndices.size() * sizeof(uint32_t)});
+    }
+
+    const bool hasTriColors = !build.triColorRanges.empty() && build.triColorRanges.size() == build.geometries.size();
+    if (hasTriColors)
+    {
+        plans.push_back({kSectionTriColorRanges, sizeof(EdgeRange), build.triColorRanges.size(),
+                         build.triColorRanges.size() * sizeof(EdgeRange)});
+        plans.push_back({kSectionTriColors, sizeof(uint32_t), build.triColors.size(),
+                         build.triColors.size() * sizeof(uint32_t)});
+    }
     const size_t kSectionCount = plans.size();
 
     Header header;
@@ -387,6 +404,16 @@ bool writeModel(const std::string& path, const ModelBuild& build, std::string* e
     writeBlob(build.tiles.data(), build.tiles.size() * sizeof(TileRecord));
     if (!build.proxies.empty())
         writeBlob(build.proxies.data(), build.proxies.size() * sizeof(ProxyBox));
+    if (hasEdges)
+    {
+        writeBlob(build.edgeRanges.data(), build.edgeRanges.size() * sizeof(EdgeRange));
+        writeBlob(build.edgeIndices.data(), build.edgeIndices.size() * sizeof(uint32_t));
+    }
+    if (hasTriColors)
+    {
+        writeBlob(build.triColorRanges.data(), build.triColorRanges.size() * sizeof(EdgeRange));
+        writeBlob(build.triColors.data(), build.triColors.size() * sizeof(uint32_t));
+    }
 
     file.flush();
     if (!file)
@@ -453,6 +480,10 @@ bool Model::open(const std::string& path, std::string* error)
     const SectionEntry* tileTable = nullptr;
     const SectionEntry* instanceColors = nullptr;
     const SectionEntry* occlusionProxy = nullptr;
+    const SectionEntry* edgeRangesSec = nullptr;
+    const SectionEntry* edgeIndicesSec = nullptr;
+    const SectionEntry* triColorRangesSec = nullptr;
+    const SectionEntry* triColorsSec = nullptr;
 
     for (uint32_t i = 0; i < _header.sectionCount; ++i)
     {
@@ -477,6 +508,10 @@ bool Model::open(const std::string& path, std::string* error)
         case kSectionTileTable: tileTable = &entry; break;
         case kSectionInstanceColor: instanceColors = &entry; break;
         case kSectionOcclusionProxy: occlusionProxy = &entry; break;
+        case kSectionEdgeRanges: edgeRangesSec = &entry; break;
+        case kSectionEdgeIndices: edgeIndicesSec = &entry; break;
+        case kSectionTriColorRanges: triColorRangesSec = &entry; break;
+        case kSectionTriColors: triColorsSec = &entry; break;
         default: break;
         }
     }
@@ -533,6 +568,34 @@ bool Model::open(const std::string& path, std::string* error)
         }
     }
 
+    // Optional edge overlay: both sections must be present and consistent.
+    if (edgeRangesSec && edgeIndicesSec)
+    {
+        const bool rangesOk = edgeRangesSec->size == _header.geometryCount * sizeof(EdgeRange);
+        const bool indicesOk = (edgeIndicesSec->size % sizeof(uint32_t)) == 0;
+        if (rangesOk && indicesOk)
+        {
+            _edgeRanges = reinterpret_cast<const EdgeRange*>(base + edgeRangesSec->offset);
+            _edgeRangeCount = _header.geometryCount;
+            _edgeIndices = reinterpret_cast<const uint32_t*>(base + edgeIndicesSec->offset);
+            _edgeIndexCount = edgeIndicesSec->size / sizeof(uint32_t);
+        }
+    }
+
+    // Optional per-face material colors (one RGBA8 per triangle).
+    if (triColorRangesSec && triColorsSec)
+    {
+        const bool rangesOk = triColorRangesSec->size == _header.geometryCount * sizeof(EdgeRange);
+        const bool colorsOk = (triColorsSec->size % sizeof(uint32_t)) == 0;
+        if (rangesOk && colorsOk)
+        {
+            _triColorRanges = reinterpret_cast<const EdgeRange*>(base + triColorRangesSec->offset);
+            _triColorRangeCount = _header.geometryCount;
+            _triColors = reinterpret_cast<const uint32_t*>(base + triColorsSec->offset);
+            _triColorCount = triColorsSec->size / sizeof(uint32_t);
+        }
+    }
+
     _properties._strings = strings ? reinterpret_cast<const char*>(base + strings->offset) : nullptr;
     _properties._stringSize = strings ? strings->size : 0;
     _properties._nameTable = propertyNames
@@ -558,12 +621,22 @@ void Model::close()
     _tileCount = 0;
     _proxies = nullptr;
     _proxyCount = 0;
+    _colors = nullptr;
+    _colorCount = 0;
     _geometryTable = nullptr;
     _positions = nullptr;
     _normals = nullptr;
     _indices = nullptr;
     _properties = PropertyStore();
     _positionBytes = _normalBytes = _indexBytes = _instanceBytes = 0;
+    _edgeRanges = nullptr;
+    _edgeRangeCount = 0;
+    _edgeIndices = nullptr;
+    _edgeIndexCount = 0;
+    _triColorRanges = nullptr;
+    _triColorRangeCount = 0;
+    _triColors = nullptr;
+    _triColorCount = 0;
     _header = Header();
     _file.close();
 }

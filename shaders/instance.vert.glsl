@@ -52,6 +52,14 @@ layout(std430, binding = 5) readonly buffer GeometryRecords {
 layout(std430, binding = 7) readonly buffer Colors {
     uint instanceColors[];
 };
+// Per-face material colors (P1, optional): range per geometry + packed RGBA8.
+struct TriColorRange { uint first; uint count; };
+layout(std430, binding = 8) readonly buffer TriColorRanges {
+    TriColorRange triColorRanges[];
+};
+layout(std430, binding = 9) readonly buffer TriColors {
+    uint triColors[];
+};
 // Shared proxy list (interaction LOD degrade), same buffer the cull pass
 // fills: element 0 = count, elements 1.. = instance indices.
 layout(std430, binding = 10) readonly buffer ProxyList {
@@ -60,6 +68,7 @@ layout(std430, binding = 10) readonly buffer ProxyList {
 
 uniform mat4 uViewProj;
 uniform bool uHasColors;
+uniform bool uHasTriColors;
 // 0 = proxy pass: resolve instances through the shared below-threshold
 // list (the proxy command carries baseInstance = 0, so gl_BaseInstance and
 // the compact-list path are meaningless there). -1 = full-geometry pass.
@@ -69,6 +78,8 @@ out vec3 vNormal;
 out vec3 vWorldPos;
 flat out uint vInstanceId;
 flat out vec4 vColor;
+flat out uint vTriColorFirst;
+flat out uint vTriColorCount;
 
 mat3 quatToMat3(vec4 q)
 {
@@ -134,6 +145,13 @@ void main()
         color = vec4(srgbToLinear(srgb.rgb), srgb.a);
     }
     vColor = color;
+    vTriColorFirst = 0u;
+    vTriColorCount = 0u;
+    if (uHasTriColors && inst.geometryId < triColorRanges.length()) {
+        TriColorRange r = triColorRanges[inst.geometryId];
+        vTriColorFirst = r.first;
+        vTriColorCount = r.count;
+    }
 
     // Dequantize. The encoder stores n = (v - min) / extent as
     // q = round(n * 16383) - 16384 (q in [-16384, -1]), so the exact inverse
