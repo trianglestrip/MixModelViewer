@@ -220,6 +220,13 @@ public:
     // Off by default: unsorted glass over a dark background reads as
     // missing geometry, and true sorted transparency is a roadmap item.
     void setAlphaBlend(bool enabled) { _alphaBlend = enabled; }
+    // Feature edges (roadmap P0 "shaded with edges"): draws the crease and
+    // boundary index section as GL_LINES after the triangle pass. Depth
+    // writes stay disabled so the depth buffer - and every baseline frame
+    // hash - matches the triangle-only image. Ignored for files without the
+    // edge section (older v3 files).
+    void setEdgesEnabled(bool enabled) { _edgesEnabled = enabled; }
+    bool edgesEnabled() const { return _edgesEnabled; }
     bool hizEnabled() const { return _hizEnabled; }
     // eye is the camera position of the frame that was just drawn: the
     // pyramid is only valid for that viewpoint. When the camera moved since,
@@ -251,6 +258,8 @@ private:
         int uProxyCmdIndex = -1;   // cull: proxy command slot, 0xFFFFFFFFu = off
         int uProxyDraw = -1;       // draw: 0 = proxy pass, -1 = full pass
         int uProxyDrawPick = -1;   // pick program copy of uProxyDraw
+        int uEdgeCmdBase = -1;     // cull: first edge command, 0xFFFFFFFFu = off
+        int uEdgeMode = -1;        // draw: 1 = flat feature-edge color
         // Hi-Z uniforms.
         int uHizDepth = -1, uHizOut = -1, uHizSize = -1;
         int uHizSrc = -1, uHizSrcSize = -1, uHizDst = -1;
@@ -300,6 +309,7 @@ private:
     float _lastCameraPos[3] = {0.0f, 0.0f, 0.0f};
     bool _hizEnabled = false;
     bool _alphaBlend = false;
+    bool _edgesEnabled = false;
     bool _hizReady = false;
     int _hizW = 0;
     int _hizH = 0;
@@ -346,6 +356,8 @@ private:
     // instance vertex shader, so each program has its own location).
     int _uProxyDraw = -1;
     int _uProxyDrawPick = -1;
+    int _uEdgeCmdBase = -1;
+    int _uEdgeMode = -1;
     FrameStats _stats;
     bool _initialized = false;
     bool _frustumCulling = true;

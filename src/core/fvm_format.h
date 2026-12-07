@@ -152,6 +152,10 @@ struct GeometryView
     size_t normalCount = 0;
     const uint32_t* indices = nullptr;
     size_t indexCount = 0;
+    // Optional feature-edge index pairs (2 u32 per edge, local to this
+    // geometry's vertex slice). Null when the file has no edge section.
+    const uint32_t* edges = nullptr;
+    size_t edgeCount = 0;
     float min[3] = {0, 0, 0};
     float extent[3] = {1, 1, 1};
 };
@@ -215,6 +219,12 @@ public:
     // mismatched color section is treated as absent rather than failing the
     // whole load.
     bool hasColors() const { return _colors && _colorCount == _header.instanceCount; }
+    // Optional feature-edge index section (kind 13): 2 u32 per edge, local to
+    // each geometry's vertex slice, concatenated in geometry order. Null when
+    // the section is absent (older v3 files).
+    const uint32_t* edgesBase() const { return _edges; }
+    bool hasEdges() const { return _edges != nullptr && _edgeBytes > 0; }
+    size_t edgeBytes() const { return _edgeBytes; }
     size_t fileSize() const { return _file.size(); }
 
     // Optional edge overlay (shaded-with-edges). Ranges parallel the geometry
@@ -256,6 +266,8 @@ private:
     size_t _proxyCount = 0;
     const uint32_t* _colors = nullptr;
     size_t _colorCount = 0;
+    const uint32_t* _edges = nullptr;
+    size_t _edgeBytes = 0;
     // Geometry table entries are an implementation detail of the format; the
     // reader casts this back to the on-disk record type.
     const uint8_t* _geometryTable = nullptr;
@@ -291,7 +303,7 @@ struct GeometryBuild
     float min[3] = {0, 0, 0};
     float extent[3] = {1, 1, 1};
 };
-
+ 
 struct PropertyBuild
 {
     std::string name;

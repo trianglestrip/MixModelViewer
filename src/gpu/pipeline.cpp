@@ -256,6 +256,8 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uProxyCmdIndex = uniformLocation(g, s.cull, "uProxyCmdIndex");
     s.uProxyDraw = uniformLocation(g, s.draw, "uProxyDraw");
     s.uProxyDrawPick = uniformLocation(g, s.pick, "uProxyDraw");
+    s.uEdgeCmdBase = uniformLocation(g, s.cull, "uEdgeCmdBase");
+    s.uEdgeMode = uniformLocation(g, s.draw, "uEdgeMode");
     s.uRoughness = uniformLocation(g, s.draw, "uRoughness");
     s.uMetalness = uniformLocation(g, s.draw, "uMetalness");
     s.ready = true;
@@ -305,6 +307,8 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _uHasColorsPick = s.uHasColorsPick;
         _uProxyDraw = s.uProxyDraw;
         _uProxyDrawPick = s.uProxyDrawPick;
+        _uEdgeCmdBase = s.uEdgeCmdBase;
+        _uEdgeMode = s.uEdgeMode;
     }
 
     _ringCounts.assign(std::max<size_t>(1, _buffers.geometryCount), 0);
@@ -510,12 +514,12 @@ void Pipeline::resetSlot(osg::GLExtensions* g, unsigned int countBuffer, unsigne
     // across ring slots - safe because reset/cull/draw of consecutive
     // frames execute strictly in command-stream order.
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, _buffers.proxyListSsbo);
-    // One thread per geometry or per tile, whichever array is larger. The
-    // command array holds one entry MORE than the count array (the proxy
-    // command at index geometryCount), so the dispatch must cover
-    // geometryCount + 1 for its instanceCount to be cleared every frame -
-    // a legacy file (tileCount 0) would otherwise keep accumulating it.
-    const size_t resetItems = std::max(_buffers.geometryCount + 1, _buffers.tileCount);
+    // One thread per command or per tile, whichever array is larger. The
+    // command array holds two entries MORE than the count array per geometry
+    // (the edge command and the trailing proxy command), so the dispatch must
+    // cover commandCount() for instanceCount to be cleared every frame - a
+    // legacy file (tileCount 0) would otherwise keep accumulating it.
+    const size_t resetItems = std::max(_buffers.commandCount(), _buffers.tileCount);
     const uint32_t groups = (static_cast<uint32_t>(std::max<size_t>(resetItems, 1)) + 63) / 64;
     if (groups > 0) g->glDispatchCompute(groups, 1, 1);
     g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
@@ -654,6 +658,13 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
         if (sp.uProxyCmdIndex >= 0)
             g->glUniform1ui(sp.uProxyCmdIndex,
                             proxyActive
+                                ? static_cast<unsigned int>(_buffers.proxyCommandIndex())
+                                : 0xFFFFFFFFu);
+        // Feature edges: the cull pass fills the second command half only
+        // while the edge pass will actually run (same frame decision).
+        if (sp.uEdgeCmdBase >= 0)
+            g->glUniform1ui(sp.uEdgeCmdBase,
+                            (_edgesEnabled && _buffers.hasEdges)
                                 ? static_cast<unsigned int>(_buffers.geometryCount)
                                 : 0xFFFFFFFFu);
     }
@@ -836,6 +847,29 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     g->glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr,
                                    static_cast<GLsizei>(_buffers.geometryCount),
                                    static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+    // Feature edges (roadmap P0): crease/boundary lines over the SAME compact
+    // instances. Depth writes are disabled and polygon-offset-line pulls the
+    // lines toward the viewer, so the edge pass never changes the depth
+    // buffer - occlusion, Hi-Z and every baseline frame hash stay valid.
+    const bool edgesDrawn = _edgesEnabled && _buffers.hasEdges && _buffers.edgeVao != 0;
+    if (edgesDrawn)
+    {
+        if (_uEdgeMode >= 0) g->glUniform1i(_uEdgeMode, 1);
+        ::glEnable(GL_POLYGON_OFFSET_LINE);
+        ::glPolygonOffset(-1.0f, -1.0f);
+        ::glDepthMask(GL_FALSE);
+        g->glBindVertexArray(_buffers.edgeVao);
+        g->glMultiDrawElementsIndirect(
+            GL_LINES, GL_UNSIGNED_INT,
+            reinterpret_cast<const void*>(
+                _buffers.geometryCount * sizeof(DrawElementsIndirectCommand)),
+            static_cast<GLsizei>(_buffers.geometryCount),
+            static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+        ::glDepthMask(GL_TRUE);
+        ::glDisable(GL_POLYGON_OFFSET_LINE);
+        g->glBindVertexArray(_buffers.vao);
+        if (_uEdgeMode >= 0) g->glUniform1i(_uEdgeMode, 0);
+    }
     if (proxyDrawn)
     {
         // Second MDI: one command at index geometryCount, selected via the
@@ -848,7 +882,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         g->glMultiDrawElementsIndirect(
             GL_TRIANGLES, GL_UNSIGNED_INT,
             reinterpret_cast<const void*>(
-                _buffers.geometryCount * sizeof(DrawElementsIndirectCommand)),
+                _buffers.proxyCommandIndex() * sizeof(DrawElementsIndirectCommand)),
             1, static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
         if (_uProxyDraw >= 0) g->glUniform1i(_uProxyDraw, -1);
         // VAO 0 (unbind) happens in the shared tail below.
@@ -865,7 +899,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     g->glBindVertexArray(0);
 
     const auto t3 = std::chrono::high_resolution_clock::now();
-    _stats.drawCalls = proxyDrawn ? 2 : 1;
+    _stats.drawCalls = 1 + (edgesDrawn ? 1 : 0) + (proxyDrawn ? 1 : 0);
     _stats.cullMs = std::chrono::duration<float, std::milli>(t2 - t1).count();
     _stats.drawMs = std::chrono::duration<float, std::milli>(t3 - t2).count();
 
@@ -978,7 +1012,7 @@ bool Pipeline::pollVisibleCount(osg::GLExtensions* g, uint64_t* out)
         if (_buffers.cubeVao != 0 && _buffers.geometryCount > 0)
         {
             const GLintptr proxyOffset = static_cast<GLintptr>(
-                _buffers.geometryCount * sizeof(DrawElementsIndirectCommand) +
+                _buffers.proxyCommandIndex() * sizeof(DrawElementsIndirectCommand) +
                 offsetof(DrawElementsIndirectCommand, instanceCount));
             uint32_t proxyCount = 0;
             g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.commandSsbo[slot]);

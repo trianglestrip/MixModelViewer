@@ -90,8 +90,11 @@ tile AABB containment (sampled), proxy count == tileCount*8 and finiteness,
 plus the header AABB covering sampled instance world bounds. All PASS; every
 model carries one property record per instance (the converter's
 `source_mesh` self-check enforces instance/property pairing at build time).
-Note: `stress_310k`/`stress_10m` predate the per-tile proxy section
-(proxies=0) — the optional Hi-Z proxy path falls back to tile AABBs there.
+Note: `stress_10m` predates the per-tile proxy section (proxies=0) — the
+optional Hi-Z proxy path falls back to tile AABBs there. `stress_310k` and
+`pipe_network_359k` were reconverted on 2026-12-06 with the feature-edge
+converter (section 12 proxies + section 13 edges); their depth hashes are
+unchanged, and the section/edge counts are recorded in `BENCHMARK §40`.
 
 
 ## Underground / utility networks (2026-12-05, round 30)

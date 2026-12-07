@@ -10,7 +10,8 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
 {
     if (vao) g->glDeleteVertexArrays(1, &vao);
     if (cubeVao) g->glDeleteVertexArrays(1, &cubeVao);
-    const unsigned int buffers[] = {positionVbo, normalVbo, ebo, instanceSsbo, compactSsbo,
+    if (edgeVao) g->glDeleteVertexArrays(1, &edgeVao);
+    const unsigned int buffers[] = {positionVbo, normalVbo, ebo, edgeEbo, instanceSsbo, compactSsbo,
                                     colorSsbo,
                                     pickCountSsbo, pickCommandSsbo,
                                     geometrySsbo, geomOffsetSsbo,
@@ -33,6 +34,8 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
         b = 0;
     }
     vao = positionVbo = normalVbo = ebo = instanceSsbo = compactSsbo = 0;
+    edgeEbo = edgeVao = 0;
+    hasEdges = false;
     colorSsbo = 0;
     hasColors = false;
     pickCountSsbo = pickCommandSsbo = geometrySsbo = geomOffsetSsbo = 0;
@@ -71,7 +74,12 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     geomRecords.reserve(model.geometryCount());
     std::vector<uint32_t> geomOffsets(model.geometryCount(), 0);
     std::vector<DrawElementsIndirectCommand> commands;
-    commands.reserve(model.geometryCount());
+    // [0..G) triangles, [G..2G) edges, [2G] proxy. Always the full layout so
+    // the command offsets never depend on whether the file carries edges.
+    commands.reserve(model.geometryCount() * 2 + 1);
+    std::vector<DrawElementsIndirectCommand> edgeCommands;
+    edgeCommands.reserve(model.geometryCount());
+    uint32_t totalEdgeIndices = 0;
 
     // Per-geometry instance capacity drives the compact buffer layout.
     // The same scan collects the instance tileId space: legacy files (no
@@ -117,17 +125,32 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
         // uniform change between the indirect draws.
         cmd.baseInstance = static_cast<uint32_t>(g);
         commands.push_back(cmd);
+        // Edge command (same geometry order): indexCount = 2 per feature
+        // edge, firstIndex = offset into the edge index blob, baseVertex
+        // lifts the stored local vertex pair into the global vertex array.
+        // Edge-less geometries keep count 0; the draw is a no-op.
+        DrawElementsIndirectCommand edgeCmd{};
+        edgeCmd.count = static_cast<uint32_t>(geom.edgeCount * 2);
+        edgeCmd.instanceCount = 0;
+        edgeCmd.firstIndex = geom.edges
+            ? static_cast<uint32_t>(geom.edges - model.edgesBase())
+            : 0;
+        edgeCmd.baseVertex = record.baseVertex;
+        edgeCmd.baseInstance = static_cast<uint32_t>(g);
+        edgeCommands.push_back(edgeCmd);
+        totalEdgeIndices += static_cast<uint32_t>(geom.edgeCount * 2);
 
         geomOffsets[g] = running;
         running += capacity[g];
     }
 
-    // Trailing proxy command at index geometryCount (interaction LOD
+    // Trailing proxy command at index 2*geometryCount (interaction LOD
     // degrade): count = 36 cube indices, instanceCount is mutated by the
     // cull shader (atomicMax against the shared proxy list) and cleared by
     // the reset pass like every per-geometry command. The draw pass
     // selects it through the MDI byte offset, so the main drawcount stays
     // geometryCount and legacy paths never see it.
+    commands.insert(commands.end(), edgeCommands.begin(), edgeCommands.end());
     DrawElementsIndirectCommand proxyCmd{};
     proxyCmd.count = 36;
     proxyCmd.instanceCount = 0;
@@ -164,6 +187,28 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
 
     g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out->ebo);
     g->glBindVertexArray(0);
+
+    // --- Feature edges ------------------------------------------------------
+    // Same vertex attributes, different element buffer. The edge blob holds
+    // local vertex pairs per geometry; baseVertex in each edge command lifts
+    // them into the shared vertex array, so the mapped bytes upload as-is.
+    out->hasEdges = model.hasEdges() && totalEdgeIndices > 0;
+    if (out->hasEdges)
+    {
+        out->edgeEbo = makeBuffer(g, GL_ELEMENT_ARRAY_BUFFER,
+                                  model.edgeBytes(), model.edgesBase(),
+                                  GL_STATIC_DRAW);
+        g->glGenVertexArrays(1, &out->edgeVao);
+        g->glBindVertexArray(out->edgeVao);
+        g->glBindBuffer(GL_ARRAY_BUFFER, out->positionVbo);
+        g->glEnableVertexAttribArray(0);
+        g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
+        g->glBindBuffer(GL_ARRAY_BUFFER, out->normalVbo);
+        g->glEnableVertexAttribArray(1);
+        g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
+        g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out->edgeEbo);
+        g->glBindVertexArray(0);
+    }
 
     // --- Interaction LOD proxy cube ----------------------------------------
     // 24 verts (4 per face, flat face normals), 36 indices. Winding is CCW
@@ -366,6 +411,7 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
          static_cast<size_t>(maxTileId) + 1});
     out->glBufferBytes =
         model.positionBytes() + model.normalBytes() + model.indexBytes() +
+        (out->hasEdges ? model.edgeBytes() : 0) +
         model.instanceBytes() +
         (out->hasColors ? model.instanceCount() : 1) * sizeof(uint32_t) +
         static_cast<uint64_t>(running) * sizeof(uint32_t) +

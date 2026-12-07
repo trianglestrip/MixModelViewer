@@ -222,8 +222,14 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
     // open sheets are left untouched.
     if (!dst->indices.empty())
     {
+        // Position-unique ids. The corner stream is unindexed, so adjacency -
+        // both the closed-mesh orientation check and feature-edge extraction -
+        // is derived from identical positions, not from the index buffer.
         std::unordered_map<std::uint64_t, std::uint32_t> uniquePositions;
         std::vector<std::uint32_t> posIds(dst->indices.size());
+        std::vector<std::uint32_t> repVertex;
+        uniquePositions.reserve(dst->indices.size());
+        repVertex.reserve(dst->indices.size());
         for (size_t i = 0; i < dst->indices.size(); ++i)
         {
             const float* p = &dst->positions[dst->indices[i] * 3];
@@ -236,6 +242,7 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
                 h *= 1099511628211ull;
             }
             const auto inserted = uniquePositions.emplace(h, static_cast<std::uint32_t>(uniquePositions.size()));
+            if (inserted.second) repVertex.push_back(dst->indices[i]);
             posIds[i] = inserted.first->second;
         }
         std::unordered_map<std::uint64_t, std::uint32_t> edgeCount;
@@ -284,6 +291,81 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
                 for (float& v : dst->normals) v = -v;
                 dst->flipped += dst->indices.size() / 3;
             }
+        }
+
+        // Feature edges (roadmap P0 "shaded with edges"): boundary edges
+        // (count 1), non-manifold edges (count > 2) and creases whose two
+        // face normals differ by more than 30 degrees. Interior edges of a
+        // smooth surface are dropped, otherwise every triangulated quad would
+        // show its diagonal. Winding flips above negate all normals at once,
+        // so the relative angles this pass measures are invariant.
+        struct EdgeRec
+        {
+            std::uint32_t a = 0;
+            std::uint32_t b = 0;
+            std::uint32_t count = 0;
+            float nx = 0, ny = 0, nz = 0;
+            bool crease = false;
+        };
+        constexpr float kCreaseCos = 0.8660254f; // cos(30 deg)
+        std::vector<EdgeRec> edgeRecs;
+        std::unordered_map<std::uint64_t, std::uint32_t> edgeLookup;
+        const size_t triCount = dst->indices.size() / 3;
+        edgeRecs.reserve(triCount * 3 / 2 + 16);
+        edgeLookup.reserve(triCount * 3 / 2 + 16);
+        auto featureEdge = [&](std::uint32_t pa, std::uint32_t pb,
+                               float nx, float ny, float nz) {
+            const std::uint64_t key = (static_cast<std::uint64_t>(std::min(pa, pb)) << 32) |
+                                      static_cast<std::uint64_t>(std::max(pa, pb));
+            const auto inserted = edgeLookup.emplace(key, static_cast<std::uint32_t>(edgeRecs.size()));
+            if (inserted.second)
+            {
+                EdgeRec rec;
+                rec.a = std::min(pa, pb);
+                rec.b = std::max(pa, pb);
+                rec.count = 1;
+                rec.nx = nx;
+                rec.ny = ny;
+                rec.nz = nz;
+                edgeRecs.push_back(rec);
+            }
+            else
+            {
+                EdgeRec& rec = edgeRecs[inserted.first->second];
+                ++rec.count;
+                if (rec.count == 2 && rec.nx * nx + rec.ny * ny + rec.nz * nz < kCreaseCos)
+                    rec.crease = true;
+            }
+        };
+        for (size_t t = 0; t < triCount; ++t)
+        {
+            const std::uint32_t va = dst->indices[t * 3 + 0];
+            const std::uint32_t vb = dst->indices[t * 3 + 1];
+            const std::uint32_t vc = dst->indices[t * 3 + 2];
+            const float* pa = &dst->positions[va * 3];
+            const float* pb = &dst->positions[vb * 3];
+            const float* pc = &dst->positions[vc * 3];
+            const float e1x = pb[0] - pa[0], e1y = pb[1] - pa[1], e1z = pb[2] - pa[2];
+            const float e2x = pc[0] - pa[0], e2y = pc[1] - pa[1], e2z = pc[2] - pa[2];
+            float nx = e1y * e2z - e1z * e2y;
+            float ny = e1z * e2x - e1x * e2z;
+            float nz = e1x * e2y - e1y * e2x;
+            const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+            if (len > 0.0f)
+            {
+                nx /= len;
+                ny /= len;
+                nz /= len;
+            }
+            featureEdge(posIds[t * 3 + 0], posIds[t * 3 + 1], nx, ny, nz);
+            featureEdge(posIds[t * 3 + 1], posIds[t * 3 + 2], nx, ny, nz);
+            featureEdge(posIds[t * 3 + 2], posIds[t * 3 + 0], nx, ny, nz);
+        }
+        for (const EdgeRec& e : edgeRecs)
+        {
+            if (e.count != 1 && e.count <= 2 && !e.crease) continue;
+            dst->edges.push_back(repVertex[e.a]);
+            dst->edges.push_back(repVertex[e.b]);
         }
     }
 }

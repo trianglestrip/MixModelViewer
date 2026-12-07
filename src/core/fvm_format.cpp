@@ -251,8 +251,6 @@ bool writeModel(const std::string& path, const ModelBuild& build, std::string* e
 
     // --- geometry table ------------------------------------------------------
     std::vector<GeometryEntry> geometryTable(build.geometries.size());
-    std::vector<uint32_t> vertexCursor(1, 0);
-    std::vector<uint32_t> indexCursor(1, 0);
     uint32_t runningVertices = 0;
     uint32_t runningIndices = 0;
     for (size_t i = 0; i < build.geometries.size(); ++i)
@@ -271,8 +269,6 @@ bool writeModel(const std::string& path, const ModelBuild& build, std::string* e
         runningVertices += entry.vertexCount;
         runningIndices += entry.indexCount;
     }
-    vertexCursor[0] = runningVertices;
-    indexCursor[0] = runningIndices;
 
     // --- concatenated pools --------------------------------------------------
     std::vector<int16_t> positions;
@@ -556,6 +552,8 @@ bool Model::open(const std::string& path, std::string* error)
         }
     }
 
+
+
     if (instanceColors)
     {
         // Optional section: 4 bytes (RGBA8 packed in a uint32) per instance.
@@ -657,6 +655,12 @@ GeometryView Model::geometry(size_t index) const
     view.normalCount = static_cast<size_t>(entry.vertexCount) * 2;
     view.indices = _indices + entry.indexOffset;
     view.indexCount = entry.indexCount;
+    if (_edgeRanges && index < _edgeRangeCount && _edgeIndices)
+    {
+        const EdgeRange& er = _edgeRanges[index];
+        view.edges = _edgeIndices + er.first;
+        view.edgeCount = er.count;
+    }
     for (int c = 0; c < 3; ++c)
     {
         view.min[c] = entry.min[c];

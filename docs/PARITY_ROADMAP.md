@@ -45,7 +45,7 @@
 
 | 优先级 | 差距 | 现状 | 落地要点 | 依赖 |
 |---|---|---|---|---|
-| **P0** | **着色加边**（Shaded with edges） | 无任何边渲染 | 转换器邻接分析抽共享边 → 新 FVM section `kind=13`（`u32 x2` 顶点索引对 + 几何偏移）→ 主 MDI 后加 LINES indirect pass（同一 VAO、同一反量化、`gl_BaseInstance` 复用）；边色/深度可调 | 转换器边抽取；本表 P1 大网格拆分可同批做 |
+| **P0** | **着色加边** —— 已落地（第 33 轮） | 转换器按位置邻接抽取边界/非流形/折痕（>30°）边 → 可选 FVM section `kind=13`（`u32` 对，几何区间在 `GeometryEntry.pad0/pad1`）；cull 对 `[G..2G)` 边命令做同样的 `atomicMax`；主 MDI 后追加 `GL_LINES` pass（独立 edgeVao、同一反量化、`gl_BaseInstance` 复用、深度写入关闭） | 边不写深度 ⇒ 所有基线深度哈希不变；`--edges` 默认关 | 无格式破坏；详见 `BENCHMARK §40` |
 | **P0** | **抗锯齿（MSAA）** | OSG traits 未请求 samples，零 AA | `traits->samples = 8` + 帧缓冲 MSAA；pick 为独立 1x1 FBO 不受影响；Hi-Z 深度源改 resolve；显存不足回退 FXAA | 无格式改动；Hi-Z blit 路径 |
 | **P0** | **V 项遮挡回流** —— 已落地（第 26 轮） | Hi-Z `tileVisible` 经 8 槽 staging 环（WGL 解析 `glCopyBufferSubData`）非阻塞回流；调度两趟遍历，mask!=0 先、mask==0 后 | **只重排不丢弃**，回填始终覆盖全模型；导航期 V 项仍由视锥优先级 0 覆盖；allVisible 短路帧掩码全零只损失一次排序 | 无格式改动；详见 `BENCHMARK §33` |
 | **P0** | **渲染级降载** —— 已落地（第 27 轮） | 交互帧（idle<300 ms）低于 `--lod-proxy-px`（默认 2.0）的实例路由到共享代理列表，第二条 MDI 绘制单位立方体；静止帧恢复全量 | 降精度不减内容；`renderPick` 永不降级；静止图像位级不变（`--frame-hash` 同哈希） | 无格式改动；详见 `BENCHMARK §34` |
@@ -96,15 +96,21 @@
 | tileVisible 回流调度（V 项） | 第 26 轮 | `BENCHMARK §33` |
 | 交互期 LOD 代理降载；legacy 激活 SSBO 修复 | 第 27 轮 | `BENCHMARK §34` |
 | 空间 AABB 全链修复（tile/代理/排序 + 实例视锥球） | 第 28 轮 | `BENCHMARK §35` |
+| 相机/输入重做（按下即 pivot、点击才选中、光标缩放） | 第 29 轮 | `BENCHMARK §36` |
+| 地下管网资产（Dordrecht IFC 4.3 + 合成管网 359k/1m） | 第 30 轮 | `MODEL_CATALOG` |
+| 双侧渲染默认 / 闭合网格朝外定向 / 管帽索引修复 | 第 31 轮 | `BENCHMARK §38` |
+| 不透明渲染默认（`--alpha-blend` 可选） | 第 32 轮 | `BENCHMARK §39` |
+| 着色加边（特征边 section 13 + 独立 LINES pass） | 第 33 轮 | `BENCHMARK §40` |
 
 **持久决策（不要重新讨论）**
 
 - **WGL 动态解析 `glCopyBufferSubData`**：OSG 3.6.5 的 `GLExtensions`
   不暴露该入口点；解析失败应静默关闭回流，因为这是排序提示而非正确性
   路径。不要为此升级 OSG 或引入 GL loader。
-- **reset 派发规模 = `max(geometryCount + 1, tileCount)`**：命令数组比
-  几何数多一条代理命令；漏掉 `+1` 会让 legacy 文件（无 tile 表）的代理
-  `instanceCount` 永不清零、逐帧累加。
+- **reset 派发规模 = `max(commandCount, tileCount)`，`commandCount = 2*G+1`**：
+  命令数组为 `[0..G)` 三角形、`[G..2G)` 边、`[2G]` 代理盒；漏掉任一尾部
+  命令都会让它的 `instanceCount` 永不清零、逐帧累加。新的代理/边命令一律
+  经 `UploadedBuffers::proxyCommandIndex()` / `commandCount()` 取址。
 - **legacy 激活 SSBO = `max(tileCount, maxTileId + 1)`**：无 tile 表文件
   仍按 `inst.tileId` 索引激活；只按 tileCount 分配会导致逐帧上传
   `GL_INVALID_BUFFER_SIZE`、全场景静默 visible=0。

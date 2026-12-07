@@ -17,6 +17,10 @@ layout(std430, binding = 9) readonly buffer TriColors {
 uniform vec3 uCameraPos;
 uniform uint uSelectedId;
 uniform int uUseSelectionMask;
+// Feature-edge pass (roadmap P0 "shaded with edges"): 1 = flat edge color,
+// no lighting. The edge pass shares program/vertex stage with the triangle
+// pass, so this switch is cheaper than a second draw program.
+uniform int uEdgeMode;
 // Physically based shading parameters (GGX specular + ACES tone mapping).
 uniform float uRoughness;
 uniform float uMetalness;
@@ -25,6 +29,10 @@ uniform vec3 uMonoAlbedo;
 uniform bool uHasTriColors;
 
 out vec4 fragColor;
+
+// Feature-edge ink. Kept display-referred because the triangle pass output
+// is already sRGB-encoded; a linear value here would read almost black.
+const vec3 kEdgeColor = vec3(0.08, 0.09, 0.11);
 
 // Schlick Fresnel. Dielectric F0 is 4% reflectance; metals take their
 // base color as F0.
@@ -77,6 +85,15 @@ vec3 linearToSrgb(vec3 c)
 
 void main()
 {
+    if (uEdgeMode != 0) {
+        // Edges never write depth, so the depth buffer keeps the triangle
+        // pass state exactly as before (frame hashes are unaffected when the
+        // feature is off, and identical to the triangle-only image when it
+        // is on).
+        fragColor = vec4(kEdgeColor, 1.0);
+        return;
+    }
+
     // Two-sided lighting: interior surfaces of open shells and mirrored
     // instances (whose screen winding is flipped) shade with the normal
     // pointing at the viewer. With backface culling enabled this is a

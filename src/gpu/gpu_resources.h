@@ -134,6 +134,24 @@ struct UploadedBuffers
     // zeroed by the reset pass like every other cull output.
     unsigned int proxyListSsbo = 0;
 
+    // --- Feature edges (roadmap P0 "shaded with edges") --------------------
+    // Separate index buffer + VAO over the SAME position/normal VBOs. The
+    // edge index section stores local vertex pairs per geometry; the edge
+    // commands below carry the global vertex offset in baseVertex, so the
+    // blob uploads verbatim. Absent for files without the section.
+    unsigned int edgeEbo = 0;
+    unsigned int edgeVao = 0;
+    bool hasEdges = false;
+
+    // Indirect command layout in commandSsbo:
+    //   [0 .. G)    triangles, one command per geometry
+    //   [G .. 2G)   edges, one command per geometry
+    //   [2G]        proxy cube (interaction LOD degrade)
+    // The proxy slot moved from G to 2G when edges landed; every consumer
+    // goes through these helpers so the layout lives in one place.
+    size_t proxyCommandIndex() const { return 2 * geometryCount; }
+    size_t commandCount() const { return 2 * geometryCount + 1; }
+
     // Exact byte count of every GL buffer this pipeline owns: the VBO/EBO
     // attribute backing, all SSBOs (instances, compact lists, cull-output
     // rings, pick targets, geometry records, tile tables) and the indirect

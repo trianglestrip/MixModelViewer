@@ -316,7 +316,7 @@ static void printUsage()
         "--no-telemetry] [--no-present] [--lod-probe] [--lod-px <f>] "
         "[--lod-proxy-px <f>|--no-lod-proxy] "
         "[--max-active <n>|--no-eviction] [--backface|--no-backface] "
-        "[--alpha-blend|--no-alpha-blend] "
+        "[--alpha-blend|--no-alpha-blend] [--edges|--no-edges] "
         "[--target-fps <fps>|--no-target-fps] "
         "[--budget <n>|--fixed-budget|--adaptive-budget] "
         "[--no-jump-burst] [--no-frustum]\n"
@@ -703,6 +703,7 @@ int main(int argc, char** argv)
             pipeline->setHiZEnabled(cfg.is(viewer::Feature::HizOcclusion));
             pipeline->setLodThreshold(cfg.lodPx, pixelScaleForConfig);
             pipeline->setAlphaBlend(cfg.is(viewer::Feature::AlphaBlend));
+            pipeline->setEdgesEnabled(cfg.is(viewer::Feature::Edges));
         }
         if (scheduler) scheduler->setMaxActive(cfg.maxActive);
         budgetController.configure(cfg);
@@ -1638,6 +1639,8 @@ int main(int argc, char** argv)
                 ImGui::Text("Backface       %s", backfaceCulling ? "on" : "off");
                 ImGui::Text("Alpha blend    %s",
                             features.is(viewer::Feature::AlphaBlend) ? "on" : "off (glass opaque)");
+                if (features.is(viewer::Feature::Edges))
+                    ImGui::Text("Edges          %s", model.hasEdges() ? "on" : "n/a (no edge section)");
                 ImGui::Text("Shading        PBR (GGX+ACES)");
                 ImGui::Text("PBR            rough=%.2f metal=%.2f", pbrRoughness, pbrMetalness);
                 if (scheduler)

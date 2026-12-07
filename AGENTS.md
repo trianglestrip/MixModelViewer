@@ -117,12 +117,13 @@ use the Visual Studio generator.
   参数默认：`lodProxyPx=2.0`、`maxActive=4,000,000`、`targetFps=60`、`lodPx=0`。
 - 已落地 P0：PBR（GGX+ACES+gamma，aa8dd7a，轮次未标）、逐实例颜色（第 7 轮）、
   Hi-Z（第 10/15/20 轮）+ per-tile 代理盒（第 13 轮）、第 26 轮 V 项遮挡回流
-  （排序提示，两趟遍历）、第 27 轮交互期 LOD 代理降载。
+  （排序提示，两趟遍历）、第 27 轮交互期 LOD 代理降载、第 33 轮着色加边
+  （section 13 + 独立 LINES pass，`--edges`）。
 - 已落地 P1：物理 Cell 分桶（第 7 轮）、几何去重（第 8 轮）、网格整形/自动
   背面剔除（第 7 轮）、属性 blob tile 序（第 8 轮）、P=f(D,A,V) 调度
   （第 7 轮）、活跃集驱逐（第 21 轮）、feature bus 解耦（第 23 轮）、
   target fps 默认 60 死区换算（第 25 轮）。
-- 开放差距（top）：着色加边与 MSAA（P0）；显示模式、多选/隔离、SSAO、
+- 开放差距（top）：MSAA（P0）；显示模式、多选/隔离、SSAO、
   逐面材质/纹理、大网格拆分、预测性 IO/out-of-core（P1）；排序透明、剖切、
   背景/光控、显存回收（P2）。详见 `PARITY_ROADMAP §2`。
 - 操作约定：
@@ -214,6 +215,16 @@ use the Visual Studio generator.
   yaw/pitch，而参数化存的是 eye−focus 偏移方向，导致每事件 pitch
   取反/相机翻边——统一用偏移方向；`FVM_INPUT_DEBUG=1` 可打输入/
   相机日志。转换完整性审计：15 个 FVM 结构/属性/颜色/瓦片全 PASS。
+- 第 33 轮：P0 着色加边。FVM 新增可选 section 13（`uint32` 顶点索引对，
+  按几何拼接；区间存 `GeometryEntry.pad0/pad1`，旧文件 0/0 视为无边）。
+  转换器按位置邻接抽边：边界(1 次)/非流形(>2 次)/折痕(夹角>30°)，光滑
+  内部边丢弃（不显示三角对角线）。GPU 命令布局改为 `[0..G)` 三角形、
+  `[G..2G)` 边、`[2G]` 代理盒；cull 对边命令同样 `atomicMax`；主 MDI 后
+  追加 `GL_LINES`（独立 edgeVao，`baseVertex` 抬升局部索引，深度写入关、
+  polygon-offset-line）。`Edges` 默认关，`--edges` 开启；深度哈希不变
+  （stress `0xd5f9527e…`、管网 `0x694e257b…`），run_gates 5/5
+  （`BENCHMARK §40`）。stress_310k 与 pipe_network_359k 已用新转换器
+  重转（现含 section 12/13）。
 
 ## 7. Git workflow
 

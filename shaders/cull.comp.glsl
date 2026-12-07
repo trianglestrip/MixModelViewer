@@ -72,9 +72,6 @@ layout(std430, binding = 9) buffer LodCounts {
 layout(std430, binding = 10) buffer ProxyList {
     uint proxy[];
 };
-layout(std430, binding = 11) buffer EdgeCommands {
-    DrawCommand edgeCommands[];
-};
 
 uniform vec4 uFrustum[6];
 uniform uint uDisableFrustum;
@@ -92,10 +89,14 @@ uniform uint uActiveTileCount;
 uniform float uLodPx;
 uniform float uPixelScale;   // height / (2 tan(fov/2))
 uniform vec3 uCameraPos;
-// Command slot of the proxy draw (index geometryCount in the command
+// Command slot of the proxy draw (index 2*geometryCount in the command
 // buffer). 0xFFFFFFFFu = proxy path disabled this frame; below-threshold
 // instances then only feed the lodCounts telemetry as before.
 uniform uint uProxyCmdIndex;
+// First edge command slot (index geometryCount); uEdgeCmdBase + g is the
+// edge command of geometry g. 0xFFFFFFFFu = feature edges are not drawn this
+// frame, so the cull pass skips the extra atomic.
+uniform uint uEdgeCmdBase;
 
 // Tile activation flags. This used to be `uniform uint uTileActivation[1024]`,
 // but NVIDIA's GLSL->HLSL translator caps constant registers at 1024: the
@@ -183,9 +184,11 @@ void appendVisible(const InstanceRecord inst, uint i)
     // atomicMax avoids the write-after-write race that a plain assignment
     // would have when several workgroups finish at different times.
     atomicMax(commands[g].instanceCount, slot + 1u);
-    if (g < edgeCommands.length()) {
-        atomicMax(edgeCommands[g].instanceCount, slot + 1u);
-    }
+    // Feature-edge command: same compact list, second half of the command
+    // array. The edge pass draws GL_LINES with depth writes disabled, so it
+    // depends on the exact same visible set as the triangle pass.
+    if (uEdgeCmdBase != 0xFFFFFFFFu)
+        atomicMax(commands[uEdgeCmdBase + g].instanceCount, slot + 1u);
 }
 
 void main()

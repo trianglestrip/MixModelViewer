@@ -69,13 +69,14 @@ FBX --fbx2fvm--> FVM v3 --mmap--> viewer
 | 10 | TileTable | `TileRecord[]`，48 B/tile，空间 tile 表 |
 | 11 | InstanceColor | RGBA8/实例，4 B，可选 |
 | 12 | OcclusionProxy | 每 tile 8 个 `ProxyBox`，32 B/个，可选 |
+| 13 | EdgeIndices | 特征边 `uint32` 顶点索引对（局部），按几何拼接；区间在 GeometryEntry.pad0/pad1，可选 |
 
 Header flags：`kFlagWindingUnified`（绕序已统一，可开启背面剔除）、
 `kFlagHasMirrored`（含镜像实例，屏幕绕序翻转，必须关闭背面剔除）、
-`kFlagHasColors`（存在颜色段）。旧文件缺 section 10/11/12 时对应能力
+`kFlagHasColors`（存在颜色段）。旧文件缺 section 10/11/12/13 时对应能力
 自动回退：无 tile 表 → legacy 逐实例剔除；无颜色 → 统一默认色；
-无代理盒 → Hi-Z 使用 tile AABB。颜色段尺寸与实例数不匹配按“缺失”处理，
-不拒绝加载。
+无代理盒 → Hi-Z 使用 tile AABB；无边表 → `--edges` 为 no-op。颜色段
+尺寸与实例数不匹配按“缺失”处理，不拒绝加载。
 
 ### 3.3 零拷贝契约
 

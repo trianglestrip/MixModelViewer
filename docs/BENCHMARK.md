@@ -1829,3 +1829,46 @@ scale；几乎所有构件被判为 <2 px，于是交互期整城变盒子、静
 **对照**：该资产是**幕墙专业模型**（IfcWindow 3,087 + Proxy 2,543 +
 FlowTerminal 108），本来只有立面窗框/面板，没有楼板与墙体（它们在其
 它 S1 专业文件里）。
+
+
+## 40. P0 着色加边：特征边抽取 + 独立 LINES pass（第 33 轮，2026-12-06）
+
+**目标**：Navisworks 默认的 "Shaded with edges" 观感——曲面保持平滑，
+只画轮廓/折痕，不显示三角剖分对角线。
+
+**格式（向后兼容）**：新增可选 section `kind=13`（`uint32` 对，局部顶点
+索引，按几何顺序拼接）；每几何的区间写入 `GeometryEntry.pad0/pad1`
+（旧文件为 0/0，读侧视为"无边"）。转换器改动：
+
+- `extractMesh` 先按**位置**建立唯一 id（corner 流是无索引的，邻接只能
+  由相同位置推导），复用该表做闭合网格朝向判定；
+- 边分类：出现 1 次 = 边界边；>2 次 = 非流形边；恰好 2 次时比较两个
+  面法线，夹角 > 30°（`dot < 0.866`）记为折痕；其余为光滑内部边丢弃；
+- 每条边存一对**代表顶点**索引，量化后仍指向同一位置。
+
+**GPU**：命令布局改为 `[0..G)` 三角形、`[G..2G)` 边、`[2G]` 代理盒
+（此前代理在 `G`，全部消费者改走 `UploadedBuffers::proxyCommandIndex()`）。
+cull 在写入三角形命令 `instanceCount` 后，对 `uEdgeCmdBase + g` 再
+`atomicMax` 一次——边命令与三角形共享同一 compact 实例列表；
+`uEdgeCmdBase = 0xFFFFFFFF` 时跳过（未开 `--edges` 或文件无边）。
+边使用独立 `edgeVao`（同一 position/normal VBO + 边 EBO），
+`baseVertex` 把局部索引抬到全局顶点数组。绘制为 `GL_LINES`，
+`glDepthMask(GL_FALSE)` + `GL_POLYGON_OFFSET_LINE(-1,-1)`。
+
+**门禁**：深度写入关闭 ⇒ 深度哈希不变。
+
+| 检查 | 结果 |
+|---|---|
+| stress_310k 重转 | 1 几何 / 12 条边（立方体轮廓）；section 13 = 24 u32 |
+| pipe_network_359k 重转 | 5 几何 × 60 条边（管口圆环 + 轴向轮廓） |
+| `--edges --frame-hash` stress_310k | `0xd5f9527e26868a90`，与无 edges 一致 |
+| `--edges --frame-hash` pipe_network_359k | `0x694e257b0239e92d`，一致 |
+| 两资产 `--validate --benchmark 6 --all-tiles` | 双 PASS（299,728 / 301,274） |
+| drawCalls（HUD/汇总行） | 无边 1 / 有边 2；60.0–60.6 fps，draw 0.02–0.04 ms |
+| 旧文件（occlusion_walls_proxy，无 section 13） | 正常加载，`--edges` 为 no-op |
+
+**默认**：`Edges` 关闭（`features.h`），`--edges` 开启。转换成本可忽略
+（stress_310k 总 3.0 s，extract 0.15 ms；管网 3.6 s）。
+
+**注意**：边表不参与几何去重哈希——它是 positions+indices 的确定性
+函数，输入相同则输出必然相同。

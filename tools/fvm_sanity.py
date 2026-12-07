@@ -11,7 +11,7 @@ import sys
 
 KIND_NAMES = {1: "geomTable", 2: "positions", 3: "normals", 4: "indices",
               5: "instances", 6: "propNames", 7: "propRanges", 8: "propValues",
-              9: "strings", 10: "tiles", 11: "colors"}
+              9: "strings", 10: "tiles", 11: "colors", 12: "proxies", 13: "edges"}
 
 
 def main(path):
