@@ -397,6 +397,58 @@ private:
     int _timerSlot = 0;
     int _tsSlot = 0;
     bool _timerActive = false;
+
+    // --- GPU buffer residency (P1 out-of-core) -----------------------------
+    // Geometry data uploaded on demand; evicted by LRU when budget exceeded.
+    // Tile instance/color ranges uploaded on demand when tile activated, marked
+    // evicted when scheduler deactivates tile.
+public:
+    struct ResidencyStats
+    {
+        size_t residentGeometries = 0;
+        size_t residentGeometryBytes = 0;
+        size_t evictedGeometries = 0;
+        size_t geometryUploads = 0;
+        size_t residentTiles = 0;
+        size_t evictedTiles = 0;
+        size_t tileUploads = 0;
+        size_t tileReuploads = 0;
+    };
+    void setGeometryResidencyBudget(size_t bytes) { _geomResidencyBudgetBytes = bytes; }
+    const ResidencyStats& residencyStats() const { return _residency; }
+    void ensureResidency(osg::GLExtensions* g, const std::vector<uint8_t>& tileActivation);
+private:
+    struct GeomResidency
+    {
+        bool resident = false;
+        uint64_t lastUse = 0;
+        size_t posBytes = 0, normBytes = 0, idxBytes = 0, edgeBytes = 0, triBytes = 0;
+        size_t totalBytes = 0;
+        uint32_t baseVertex = 0;
+        uint32_t firstIndex = 0;
+    };
+    struct TileResidency
+    {
+        bool resident = false;
+        uint64_t lastUse = 0;
+    };
+    bool ensureGeometryResident(osg::GLExtensions* g, size_t geomIndex);
+    void evictGeometry(osg::GLExtensions* g, size_t geomIndex);
+    void uploadGeometryData(osg::GLExtensions* g, size_t geomIndex);
+    void updateGeometryGpuRecord(osg::GLExtensions* g, size_t geomIndex);
+
+    std::vector<GeomResidency> _geomRes;
+    std::vector<TileResidency> _tileRes;
+    std::vector<std::vector<uint32_t>> _tileGeomRefs;
+    std::vector<uint8_t> _geomNeeded;
+    ResidencyStats _residency;
+    size_t _geomResidencyBudgetBytes = 0;
+    size_t _geomResidentBytes = 0;
+    uint64_t _residencyFrame = 0;
+    std::vector<GeometryRecord> _geomRecordsCpu;
+    std::vector<DrawElementsIndirectCommand> _geomCommandsCpu;
+    std::vector<DrawElementsIndirectCommand> _edgeCommandsCpu;
+    bool _residencyInitialized = false;
 };
 
 // CPU-side property lookup, keyed by instance index.
@@ -444,6 +496,7 @@ public:
     // for a grace period are deactivated, oldest first. Eviction only touches
     // off-screen tiles, so nothing pops; turning back re-streams them.
     void setMaxActive(size_t maxActive) { _maxActive = maxActive; }
+    void setEvictGraceSeconds(double s) { _evictGraceSeconds = s; }
     size_t evictedTilesLastUpdate() const { return _evictedLastUpdate; }
     size_t evictedTilesTotal() const { return _evictedTotal; }
 
@@ -483,6 +536,7 @@ private:
     size_t _activeInstances = 0;
     size_t _activeTiles = 0;
     size_t _maxActive = 0;
+    double _evictGraceSeconds = 3.0;
     size_t _evictedLastUpdate = 0;
     size_t _evictedTotal = 0;
     uint64_t _frameIndex = 0;

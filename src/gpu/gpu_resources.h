@@ -146,7 +146,10 @@ struct UploadedBuffers
 
 // Uploads the mapped model. glBufferData copies the data immediately, so the
 // caller may unmap right after this call returns.
+// deferGeometry=true: allocate geometry/instance buffers but defer data upload;
+// Pipeline::ensureResidency() uploads on demand (LRU eviction supported).
 bool upload(osg::GLExtensions* g, const fvm::Model& model,
-            UploadedBuffers* out, std::string* error);
+            UploadedBuffers* out, std::string* error,
+            bool deferGeometry = false);
 
 } // namespace gpu

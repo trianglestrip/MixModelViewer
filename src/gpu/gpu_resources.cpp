@@ -58,7 +58,8 @@ unsigned int makeBuffer(osg::GLExtensions* g, GLenum target,
 } // namespace
 
 bool upload(osg::GLExtensions* g, const fvm::Model& model,
-            UploadedBuffers* out, std::string* error)
+            UploadedBuffers* out, std::string* error,
+            bool deferGeometry)
 {
     out->geometryCount = model.geometryCount();
     out->instanceCount = model.instanceCount();
@@ -137,14 +138,16 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     proxyCmd.baseInstance = 0;
     commands.push_back(proxyCmd);
 
+    const void* posData = deferGeometry ? nullptr : static_cast<const void*>(model.positionsBase());
+    const void* normData = deferGeometry ? nullptr : static_cast<const void*>(model.normalsBase());
+    const void* idxData = deferGeometry ? nullptr : static_cast<const void*>(model.indicesBase());
+    const GLenum geomUsage = deferGeometry ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW;
     out->positionVbo = makeBuffer(g, GL_ARRAY_BUFFER,
-                                  model.positionBytes(), model.positionsBase(),
-                                  GL_STATIC_DRAW);
+                                  model.positionBytes(), posData, geomUsage);
     out->normalVbo = makeBuffer(g, GL_ARRAY_BUFFER,
-                                 model.normalBytes(), model.normalsBase(),
-                                 GL_STATIC_DRAW);
+                                 model.normalBytes(), normData, geomUsage);
     out->ebo = makeBuffer(g, GL_ELEMENT_ARRAY_BUFFER,
-                           model.indexBytes(), model.indicesBase(), GL_STATIC_DRAW);
+                           model.indexBytes(), idxData, geomUsage);
 
     // OpenGL 4.6 core profile requires a bound VAO for vertex attribute setup.
     g->glGenVertexArrays(1, &out->vao);
@@ -245,7 +248,8 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     // The instance array has exactly the std430 layout of InstanceRecord, so
     // the mapped bytes go straight to the GPU with no conversion step.
     out->instanceSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                   model.instanceBytes(), instances,
+                                   model.instanceBytes(),
+                                   deferGeometry ? nullptr : static_cast<const void*>(instances),
                                    GL_DYNAMIC_DRAW);
     out->compactSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
                                    static_cast<size_t>(running) * sizeof(uint32_t),
@@ -262,10 +266,14 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     out->hasColors = model.hasColors();
     {
         const size_t colorEntries = out->hasColors ? model.instanceCount() : 1;
+        const uint32_t dummyColor = 0xffffffffu;
+        const void* colorSrc = out->hasColors
+            ? (deferGeometry ? nullptr : static_cast<const void*>(model.colorData()))
+            : static_cast<const void*>(&dummyColor);
         out->colorSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
                                     colorEntries * sizeof(uint32_t),
-                                    out->hasColors ? model.colorData() : nullptr,
-                                    GL_STATIC_DRAW);
+                                    colorSrc,
+                                    deferGeometry ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
     }
 
     // Ring of cull outputs. Each slot owns its own count and command buffer

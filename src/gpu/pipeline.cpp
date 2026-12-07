@@ -266,7 +266,7 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
 {
     if (_initialized) return true;
 
-    if (!upload(g, _model, &_buffers, error))
+    if (!upload(g, _model, &_buffers, error, /*deferGeometry=*/true))
     {
         if (error && error->empty()) *error = "GPU buffer upload failed";
         return false;
@@ -366,6 +366,79 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         }
         _timerActive = true;
     }
+
+    // Residency metadata (deferred upload, on-demand).
+    _geomRes.assign(_buffers.geometryCount, {});
+    _geomRecordsCpu.assign(_buffers.geometryCount, {});
+    _geomCommandsCpu.assign(_buffers.geometryCount, {});
+    _edgeCommandsCpu.assign(_buffers.geometryCount + 1, {});
+    _geomResidentBytes = 0;
+    _residency = {};
+    for (size_t gi = 0; gi < _model.geometryCount(); ++gi)
+    {
+        const fvm::GeometryView geom = _model.geometry(gi);
+        GeometryRecord rec{};
+        rec.firstIndex = static_cast<uint32_t>(geom.indices - _model.indicesBase());
+        rec.count = static_cast<uint32_t>(geom.indexCount);
+        rec.baseVertex = static_cast<uint32_t>(geom.positions - _model.positionsBase()) / 3;
+        for (int c = 0; c < 3; ++c) { rec.min[c] = geom.min[c]; rec.extent[c] = geom.extent[c]; }
+        _geomRecordsCpu[gi] = rec;
+        DrawElementsIndirectCommand cmd{};
+        cmd.count = static_cast<uint32_t>(geom.indexCount);
+        cmd.instanceCount = 0;
+        cmd.firstIndex = rec.firstIndex;
+        cmd.baseVertex = rec.baseVertex;
+        cmd.baseInstance = static_cast<uint32_t>(gi);
+        _geomCommandsCpu[gi] = cmd;
+        DrawElementsIndirectCommand ec{};
+        ec.instanceCount = 0; ec.baseVertex = rec.baseVertex; ec.baseInstance = static_cast<uint32_t>(gi);
+        _edgeCommandsCpu[gi] = ec;
+        _geomRes[gi].resident = false;
+        _geomRes[gi].totalBytes = geom.positionCount * 3 * sizeof(int16_t)
+                                + geom.normalCount * 2 * sizeof(int8_t)
+                                + geom.indexCount * sizeof(uint32_t);
+    }
+    _tileRes.assign(std::max<size_t>(1, _buffers.tileCount), {});
+    _tileGeomRefs.assign(_tileRes.size(), {});
+    if (_model.tileCount() > 0 && _model.tileData() && _model.instanceData())
+    {
+        for (size_t t = 0; t < _model.tileCount(); ++t)
+        {
+            const fvm::TileRecord& tr = _model.tileData()[t];
+            std::vector<uint8_t> seen(_buffers.geometryCount, 0);
+            for (uint32_t i = 0; i < tr.instanceCount; ++i)
+            {
+                const size_t idx = (size_t)tr.instanceOffset + i;
+                if (idx >= _model.instanceCount()) break;
+                const uint32_t gid = _model.instanceData()[idx].geometryId;
+                if (gid < seen.size() && !seen[gid]) { seen[gid] = 1; _tileGeomRefs[t].push_back(gid); }
+            }
+            _tileRes[t].resident = false;
+        }
+    }
+    _residency.residentGeometries = 0;
+    _residency.residentGeometryBytes = 0;
+    _geomResidentBytes = 0;
+    _residencyInitialized = true;
+
+    // Deferred upload: disable geometry commands until data is resident.
+    for (size_t gi = 0; gi < _buffers.geometryCount; ++gi)
+    {
+        DrawElementsIndirectCommand z{};
+        z.baseInstance = static_cast<uint32_t>(gi);
+        for (int slot = 0; slot < UploadedBuffers::kFrameRingSlots; ++slot)
+        {
+            g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.commandSsbo[slot]);
+            g->glBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                               (GLintptr)(gi * sizeof(DrawElementsIndirectCommand)),
+                               sizeof(DrawElementsIndirectCommand), &z);
+        }
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.pickCommandSsbo);
+        g->glBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                           (GLintptr)(gi * sizeof(DrawElementsIndirectCommand)),
+                           sizeof(DrawElementsIndirectCommand), &z);
+    }
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
     _initialized = true;
     return true;
@@ -656,6 +729,9 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     _lastCameraPos[1] = cameraPos[1];
     _lastCameraPos[2] = cameraPos[2];
 
+    // On-demand GPU buffer residency (tile instance/color ranges + geometry LRU).
+    ensureResidency(g, tileActivation);
+
     const auto t0 = std::chrono::high_resolution_clock::now();
     // Time the whole cull region on the GPU: the CPU submit cost below is
     // microseconds, the dispatch execution is what actually costs frame time.
@@ -806,6 +882,8 @@ void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
 
     // The pick pass uses its own count/command buffers so that a click never
     // disturbs the ring slot that the main draw is about to consume.
+    // Ensure GPU data is resident for active tiles.
+    ensureResidency(g, tileActivation);
     // Picking never degrades: full geometry for every visible instance.
     resetSlot(g, _buffers.pickCountSsbo, _buffers.pickCommandSsbo);
     cull(g, viewProj, frustum, tileActivation,
@@ -1842,7 +1920,7 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
     }
     if (_maxActive > 0 && _hasViewProj && _activeInstances > _maxActive)
     {
-        constexpr double kGraceSeconds = 3.0;
+        const double kGraceSeconds = _evictGraceSeconds;
         constexpr size_t kMaxEvictionsPerUpdate = 1024;
         for (size_t t = 0;
              t < _tileActivation.size() && _activeInstances > _maxActive &&
@@ -1860,6 +1938,201 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         }
     }
     return _tileActivation;
+}
+
+void Pipeline::updateGeometryGpuRecord(osg::GLExtensions* g, size_t geomIndex)
+{
+    if (geomIndex >= _geomRecordsCpu.size()) return;
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.geometrySsbo);
+    g->glBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                       static_cast<GLintptr>(geomIndex * sizeof(GeometryRecord)),
+                       sizeof(GeometryRecord), &_geomRecordsCpu[geomIndex]);
+    const DrawElementsIndirectCommand& cmd = _geomCommandsCpu[geomIndex];
+    for (int s = 0; s < UploadedBuffers::kFrameRingSlots; ++s)
+    {
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.commandSsbo[s]);
+        g->glBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                           static_cast<GLintptr>(geomIndex * sizeof(DrawElementsIndirectCommand)),
+                           sizeof(DrawElementsIndirectCommand), &cmd);
+    }
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.pickCommandSsbo);
+    g->glBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                       static_cast<GLintptr>(geomIndex * sizeof(DrawElementsIndirectCommand)),
+                       sizeof(DrawElementsIndirectCommand), &cmd);
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+}
+
+void Pipeline::uploadGeometryData(osg::GLExtensions* g, size_t geomIndex)
+{
+    if (geomIndex >= _geomRes.size()) return;
+    const fvm::GeometryView geom = _model.geometry(geomIndex);
+    GeomResidency& r = _geomRes[geomIndex];
+    const size_t posOff = static_cast<size_t>(geom.positions - _model.positionsBase()) * sizeof(int16_t);
+    const size_t posBytes = geom.positionCount * 3 * sizeof(int16_t);
+    const size_t normOff = static_cast<size_t>(geom.normals - _model.normalsBase()) * sizeof(int8_t);
+    const size_t normBytes = geom.normalCount * 2 * sizeof(int8_t);
+    const size_t idxOff = static_cast<size_t>(geom.indices - _model.indicesBase()) * sizeof(uint32_t);
+    const size_t idxBytes = geom.indexCount * sizeof(uint32_t);
+
+    g->glBindBuffer(GL_ARRAY_BUFFER, _buffers.positionVbo);
+    g->glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)posOff, (GLsizeiptr)posBytes, geom.positions);
+    g->glBindBuffer(GL_ARRAY_BUFFER, _buffers.normalVbo);
+    g->glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)normOff, (GLsizeiptr)normBytes, geom.normals);
+    g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, _buffers.ebo);
+    g->glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, (GLintptr)idxOff, (GLsizeiptr)idxBytes, geom.indices);
+
+    r.posBytes = posBytes; r.normBytes = normBytes; r.idxBytes = idxBytes;
+    r.baseVertex = static_cast<uint32_t>(geom.positions - _model.positionsBase()) / 3;
+    r.firstIndex = static_cast<uint32_t>(geom.indices - _model.indicesBase());
+    r.totalBytes = posBytes + normBytes + idxBytes;
+    g->glBindBuffer(GL_ARRAY_BUFFER, 0);
+    g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+}
+
+void Pipeline::evictGeometry(osg::GLExtensions* g, size_t geomIndex)
+{
+    if (geomIndex >= _geomRes.size()) return;
+    GeomResidency& r = _geomRes[geomIndex];
+    if (!r.resident) return;
+    r.resident = false;
+    _geomResidentBytes = (_geomResidentBytes > r.totalBytes) ? (_geomResidentBytes - r.totalBytes) : 0;
+    ++_residency.evictedGeometries;
+
+    DrawElementsIndirectCommand zeroCmd{};
+    zeroCmd.baseInstance = static_cast<uint32_t>(geomIndex);
+    for (int s = 0; s < UploadedBuffers::kFrameRingSlots; ++s)
+    {
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.commandSsbo[s]);
+        g->glBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                           (GLintptr)(geomIndex * sizeof(DrawElementsIndirectCommand)),
+                           sizeof(DrawElementsIndirectCommand), &zeroCmd);
+    }
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.pickCommandSsbo);
+    g->glBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                       (GLintptr)(geomIndex * sizeof(DrawElementsIndirectCommand)),
+                       sizeof(DrawElementsIndirectCommand), &zeroCmd);
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+}
+
+bool Pipeline::ensureGeometryResident(osg::GLExtensions* g, size_t geomIndex)
+{
+    if (geomIndex >= _geomRes.size()) return false;
+    GeomResidency& r = _geomRes[geomIndex];
+    r.lastUse = _residencyFrame;
+    if (r.resident) return true;
+
+    const fvm::GeometryView geom = _model.geometry(geomIndex);
+    const size_t total = geom.positionCount * 3 * sizeof(int16_t)
+                       + geom.normalCount * 2 * sizeof(int8_t)
+                       + geom.indexCount * sizeof(uint32_t);
+    if (_geomResidencyBudgetBytes > 0)
+    {
+        while (_geomResidentBytes + total > _geomResidencyBudgetBytes)
+        {
+            size_t victim = static_cast<size_t>(-1);
+            uint64_t best = UINT64_MAX;
+            for (size_t i = 0; i < _geomRes.size(); ++i)
+            {
+                if (!_geomRes[i].resident) continue;
+                if (_geomNeeded.size() == _geomRes.size() && _geomNeeded[i]) continue;
+                if (_geomRes[i].lastUse < best) { best = _geomRes[i].lastUse; victim = i; }
+            }
+            if (victim == static_cast<size_t>(-1) || victim == geomIndex) break;
+            evictGeometry(g, victim);
+        }
+    }
+
+    uploadGeometryData(g, geomIndex);
+    r.resident = true;
+    r.lastUse = _residencyFrame;
+    _geomResidentBytes += r.totalBytes;
+    ++_residency.geometryUploads;
+
+    if (geomIndex < _geomCommandsCpu.size())
+    {
+        _geomCommandsCpu[geomIndex].count = static_cast<uint32_t>(geom.indexCount);
+        _geomCommandsCpu[geomIndex].instanceCount = 0;
+        _geomCommandsCpu[geomIndex].firstIndex = static_cast<uint32_t>(geom.indices - _model.indicesBase());
+        _geomCommandsCpu[geomIndex].baseVertex = static_cast<uint32_t>(geom.positions - _model.positionsBase()) / 3;
+        _geomCommandsCpu[geomIndex].baseInstance = static_cast<uint32_t>(geomIndex);
+    }
+    updateGeometryGpuRecord(g, geomIndex);
+    return true;
+}
+
+void Pipeline::ensureResidency(osg::GLExtensions* g, const std::vector<uint8_t>& tileActivation)
+{
+    if (!_residencyInitialized) return;
+    ++_residencyFrame;
+    const size_t tileCount = _tileRes.size();
+    const size_t geomCount = _geomRes.size();
+    if (_geomNeeded.size() != geomCount) _geomNeeded.assign(geomCount, 0);
+    std::fill(_geomNeeded.begin(), _geomNeeded.end(), 0);
+
+    if (_model.tileCount() == 0)
+    {
+        for (size_t gi = 0; gi < geomCount; ++gi) ensureGeometryResident(g, gi);
+        _residency.residentGeometries = 0;
+        _residency.residentGeometryBytes = _geomResidentBytes;
+        for (size_t i = 0; i < geomCount; ++i) if (_geomRes[i].resident) ++_residency.residentGeometries;
+        return;
+    }
+
+    for (size_t t = 0; t < tileCount && t < tileActivation.size(); ++t)
+    {
+        const bool active = tileActivation[t] != 0;
+        TileResidency& tr = _tileRes[t];
+        if (active)
+        {
+            tr.lastUse = _residencyFrame;
+            if (!tr.resident)
+            {
+                if (t < _model.tileCount())
+                {
+                    const fvm::TileRecord& rec = _model.tileData()[t];
+                    const size_t ioff = rec.instanceOffset;
+                    const size_t icnt = rec.instanceCount;
+                    if (icnt > 0 && _model.instanceData())
+                    {
+                        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.instanceSsbo);
+                        g->glBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                                           (GLintptr)(ioff * sizeof(fvm::Instance)),
+                                           (GLsizeiptr)(icnt * sizeof(fvm::Instance)),
+                                           _model.instanceData() + ioff);
+                        if (_buffers.hasColors && _model.colorData())
+                        {
+                            g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.colorSsbo);
+                            g->glBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                                               (GLintptr)(ioff * sizeof(uint32_t)),
+                                               (GLsizeiptr)(icnt * sizeof(uint32_t)),
+                                               _model.colorData() + ioff);
+                        }
+                        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+                    }
+                }
+                tr.resident = true;
+                ++_residency.tileUploads;
+                ++_residency.residentTiles;
+            }
+            if (t < _tileGeomRefs.size())
+                for (uint32_t gid : _tileGeomRefs[t])
+                    if (gid < geomCount) _geomNeeded[gid] = 1;
+        }
+        else if (tr.resident)
+        {
+            tr.resident = false;
+            if (_residency.residentTiles > 0) --_residency.residentTiles;
+            ++_residency.evictedTiles;
+        }
+    }
+
+    for (size_t gi = 0; gi < geomCount; ++gi)
+        if (_geomNeeded[gi]) ensureGeometryResident(g, gi);
+
+    _residency.residentGeometries = 0;
+    _residency.residentGeometryBytes = _geomResidentBytes;
+    for (size_t i = 0; i < geomCount; ++i) if (_geomRes[i].resident) ++_residency.residentGeometries;
+
 }
 
 } // namespace gpu
