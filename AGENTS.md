@@ -131,10 +131,10 @@ use the Visual Studio generator.
   （第 7 轮）、活跃集驱逐（第 21 轮）、feature bus 解耦（第 23 轮）、
   target fps 默认 60 死区换算（第 25 轮）、显示模式（第 35 轮）、
   多选/隔离（第 36 轮，矩形框选与子树仍开放）、SSAO（第 37 轮）。
-- 开放差距（top）：1M 场景在 60fps 下只能驻留 745k/1.077M（69%，
-  25.5M/32.5M tris）；剩余 31% 需非 LOD 的顶点吞吐/更细遮挡优化；
-  矩形框选/子树选择、逐面材质/纹理、大网格拆分、预测性 IO/out-of-core（P1）；
-  排序透明、剖切、背景/光控、显存回收（P2）。详见 `PARITY_ROADMAP §2`。
+- 开放差距（top）：1M 全量已在 60.3 fps（gather 后，32.5M tris，
+  gl-buffer 119.6 MB）；剩余 P1：矩形框选/子树选择、逐面材质/纹理、
+  大网格拆分、预测性 IO/out-of-core；P2：排序透明、剖切、背景/光控、
+  显存回收。详见 `PARITY_ROADMAP §2`。
 - **决策（2026-12-08）：不采用 LOD**（用户明确要求）。1M 等超预算场景
   通过**调度成本上限 + 渐进激活**保持 60fps：只激活当前 GPU 预算能承受的
   面片，剩余面片随预算增长逐步出现；不做代理盒/低模替换，静止图像不因
@@ -295,6 +295,19 @@ use the Visual Studio generator.
   active、25.5M/32.5M tris（78.5%）。310k/359k 无回归；gates 7/7、hash
   `0xbd2e4a53a1eed5a6`（`BENCHMARK §48`）。持久决策：不采用 LOD；超预算
   场景用调度 cap，不用代理盒/低模。
+
+- 第 41 轮：非调度优化——per-instance attribute gather。cull 后新增
+  `gather.comp.glsl`：按 compact-list slot 把可见实例复制到 48 B gather
+  缓冲（`slotToGeom` 4 B/instance 映射 slot→geometry，chunk/page-table 解
+  引用复用 bindless）；draw 用 divisor=1 的实例属性读取（`iQ/iT/iScale/
+  iGeomId/iInstanceIndex/iPropertyId/iTileId`），主/边命令
+  `baseInstance=geomOffset[g]`，pick 单独复制命令并保持 `baseInstance=g`
+  （旧 compact-list 路径），proxy 旧路径。顶点阶段不再每顶点读 compact
+  list/page table/instance。1M 全量：55.9 → 60.3 fps，p95 50.2 → 18.1 ms，
+  默认 cap 达到 total（1.0776M active、32.5M tris）；310k/359k 60.2–60.3。
+  VRAM +52 B/instance（1M gl-buffer 66.1→119.6 MB）。gates 7/7、hash
+  `0xbd2e4a53a1eed5a6` 不变（`BENCHMARK §49`）。cap 阈值改用 frame target
+  （16.7 ms 的 98%/90%），全量能跑 60 时不再提前冻结。
 
 ## 7. Git workflow
 

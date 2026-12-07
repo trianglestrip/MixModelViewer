@@ -184,6 +184,7 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     if (!compute("reset.comp.glsl", &s.reset)) return false;
     if (!compute("tile_cull.comp.glsl", &s.tileCull)) return false;
     if (!compute("cull.comp.glsl", &s.cull)) return false;
+    if (!compute("gather.comp.glsl", &s.gather)) return false;
 
     unsigned int vertShader = 0;
     if (!compile(GL_VERTEX_SHADER, "instance.vert.glsl", &vertShader)) return false;
@@ -261,6 +262,14 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uPageTableRefDraw = uniformLocation(g, s.draw, "uPageTablePtr");
     s.uUseBindlessDraw = uniformLocation(g, s.draw, "uUseBindlessBuffers");
     s.uViewProjPick = uniformLocation(g, s.pick, "uViewProj");
+    s.uGatherChunkSize = uniformLocation(g, s.gather, "uChunkSize");
+    s.uGatherChunkCount = uniformLocation(g, s.gather, "uChunkCount");
+    s.uGatherInstanceCount = uniformLocation(g, s.gather, "uInstanceCount");
+    s.uGatherInstancesRef = uniformLocation(g, s.gather, "uInstancePtr");
+    s.uGatherPageTableRef = uniformLocation(g, s.gather, "uPageTablePtr");
+    s.uGatherUseBindless = uniformLocation(g, s.gather, "uUseBindlessBuffers");
+    s.uUseInstanceAttributesDraw = uniformLocation(g, s.draw, "uUseInstanceAttributes");
+    s.uUseInstanceAttributesPick = uniformLocation(g, s.pick, "uUseInstanceAttributes");
     s.uCameraPos = uniformLocation(g, s.draw, "uCameraPos");
     s.uHasColors = uniformLocation(g, s.draw, "uHasColors");
     s.uHasColorsPick = uniformLocation(g, s.pick, "uHasColors");
@@ -352,6 +361,7 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _resetProgram = s.reset;
         _tileCullProgram = s.tileCull;
         _cullProgram = s.cull;
+        _gatherProgram = s.gather;
         _drawProgram = s.draw;
         _pickProgram = s.pick;
         _uViewProjCull = s.uViewProjCull;
@@ -379,6 +389,14 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _uInstancesRefDraw = s.uInstancesRefDraw;
         _uPageTableRefDraw = s.uPageTableRefDraw;
         _uUseBindlessDraw = s.uUseBindlessDraw;
+        _uGatherChunkSize = s.uGatherChunkSize;
+        _uGatherChunkCount = s.uGatherChunkCount;
+        _uGatherInstanceCount = s.uGatherInstanceCount;
+        _uGatherInstancesRef = s.uGatherInstancesRef;
+        _uGatherPageTableRef = s.uGatherPageTableRef;
+        _uGatherUseBindless = s.uGatherUseBindless;
+        _uUseInstanceAttributesDraw = s.uUseInstanceAttributesDraw;
+        _uUseInstanceAttributesPick = s.uUseInstanceAttributesPick;
         _uViewProjPick = s.uViewProjPick;
         _uCameraPos = s.uCameraPos;
         _uHasColors = s.uHasColors;
@@ -855,6 +873,43 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
     }
 }
 
+void Pipeline::gatherVisible(osg::GLExtensions* g, unsigned int countBuffer)
+{
+    if (!_gatherProgram || !_buffers.gatherSsbo || !_buffers.slotToGeomSsbo) return;
+    g->glUseProgram(_gatherProgram);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.instanceSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.compactSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, countBuffer);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.geomOffsetSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, _buffers.slotToGeomSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.gatherSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, _buffers.pageTableSsbo);
+    if (_uGatherChunkSize >= 0) g->glUniform1ui(_uGatherChunkSize, _buffers.chunkSize);
+    if (_uGatherChunkCount >= 0) g->glUniform1ui(_uGatherChunkCount, _buffers.chunkCount);
+    if (_uGatherInstanceCount >= 0)
+        g->glUniform1ui(_uGatherInstanceCount, static_cast<unsigned int>(_buffers.instanceCount));
+    {
+        using U64Proc = void (APIENTRY *)(GLint, GLuint64);
+        static auto u64 = reinterpret_cast<U64Proc>(wglGetProcAddress("glUniformui64NV"));
+        const bool use = _bindlessBufferSupported && _instanceBufferAddr != 0 &&
+                         _pageTableBufferAddr != 0 && u64 &&
+                         _uGatherInstancesRef >= 0 && _uGatherPageTableRef >= 0;
+        if (_uGatherUseBindless >= 0) g->glUniform1ui(_uGatherUseBindless, use ? 1u : 0u);
+        if (use)
+        {
+            u64(_uGatherInstancesRef, static_cast<GLuint64>(_instanceBufferAddr));
+            u64(_uGatherPageTableRef, static_cast<GLuint64>(_pageTableBufferAddr));
+        }
+    }
+    const uint32_t groups =
+        (static_cast<uint32_t>(_buffers.instanceCount) + 63u) / 64u;
+    if (groups > 0)
+    {
+        g->glDispatchCompute(groups, 1, 1);
+        g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | 0x20u /*VERTEX_ATTRIB_ARRAY*/);
+    }
+}
+
 void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
                       const float frustum[24], const float cameraPos[3],
                       const std::vector<uint8_t>& tileActivation,
@@ -928,6 +983,9 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     const auto t1 = std::chrono::high_resolution_clock::now();
     cull(g, viewProj, frustum, tileActivation,
          _buffers.countSsbo[slot], _buffers.commandSsbo[slot], /*allowProxy=*/true);
+    // Gather the final compact list into the per-instance attribute buffer
+    // (after the optional retest pass, so rescued tiles are included).
+    gatherVisible(g, _buffers.countSsbo[slot]);
     // Task 3: second-pass retest for Hi-Z-rejected tiles (default off).
     _lastHizRetestCount = 0;
     if (_hizRetest && _hizEnabled && _hizReady && _buffers.tileCount > 0 && _buffers.tileVisibleSsbo != 0) {
@@ -1084,7 +1142,13 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     // pass used, so the routing and the draw can never disagree.
     const bool proxyDrawn = lodProxyActive();
 
-    g->glBindVertexArray(_buffers.vao);
+    // Main triangle/edge passes use the gathered per-instance attributes
+    // (one fetch per instance). The proxy and pick passes keep the old
+    // compact-list path, so the flag is toggled around those draws.
+    const bool gatherDraw = _buffers.gatherVao != 0 && _buffers.gatherSsbo != 0;
+    g->glBindVertexArray(gatherDraw ? _buffers.gatherVao : _buffers.vao);
+    if (_uUseInstanceAttributesDraw >= 0)
+        g->glUniform1i(_uUseInstanceAttributesDraw, gatherDraw ? 1 : 0);
     // Critical: indirect commands come from GL_DRAW_INDIRECT_BUFFER, not SSBO.
     g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.commandSsbo[slot]);
     // Approximate per-instance transparency: alpha blending with depth
@@ -1137,7 +1201,11 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         ::glEnable(GL_POLYGON_OFFSET_LINE);
         ::glPolygonOffset(-1.0f, -1.0f);
         ::glDepthMask(GL_FALSE);
-        g->glBindVertexArray(_buffers.edgeVao);
+        g->glBindVertexArray(_buffers.gatherEdgeVao ? _buffers.gatherEdgeVao
+                                                    : _buffers.edgeVao);
+        if (_uUseInstanceAttributesDraw >= 0)
+            g->glUniform1i(_uUseInstanceAttributesDraw,
+                           _buffers.gatherEdgeVao ? 1 : 0);
         g->glMultiDrawElementsIndirect(
             GL_LINES, GL_UNSIGNED_INT,
             reinterpret_cast<const void*>(
@@ -1146,7 +1214,9 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
             static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
         ::glDepthMask(GL_TRUE);
         ::glDisable(GL_POLYGON_OFFSET_LINE);
-        g->glBindVertexArray(_buffers.vao);
+        g->glBindVertexArray(gatherDraw ? _buffers.gatherVao : _buffers.vao);
+        if (_uUseInstanceAttributesDraw >= 0)
+            g->glUniform1i(_uUseInstanceAttributesDraw, gatherDraw ? 1 : 0);
         if (_uEdgeMode >= 0) g->glUniform1i(_uEdgeMode, 0);
     }
     if (proxyDrawn)
@@ -1157,6 +1227,8 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         // keep per-instance color and pick-id semantics (identical vertex
         // shader), so the visual language of the scene is preserved.
         if (_uProxyDraw >= 0) g->glUniform1i(_uProxyDraw, 0);
+        if (_uUseInstanceAttributesDraw >= 0)
+            g->glUniform1i(_uUseInstanceAttributesDraw, 0);
         g->glBindVertexArray(_buffers.cubeVao);
         g->glMultiDrawElementsIndirect(
             GL_TRIANGLES, GL_UNSIGNED_INT,
@@ -1164,6 +1236,8 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
                 _buffers.proxyCommandIndex() * sizeof(DrawElementsIndirectCommand)),
             1, static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
         if (_uProxyDraw >= 0) g->glUniform1i(_uProxyDraw, -1);
+        if (_uUseInstanceAttributesDraw >= 0)
+            g->glUniform1i(_uUseInstanceAttributesDraw, gatherDraw ? 1 : 0);
         // VAO 0 (unbind) happens in the shared tail below.
     }
     if (_timerActive)
@@ -1304,6 +1378,8 @@ void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
     ::glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     g->glUseProgram(_pickProgram);
+    if (_uUseInstanceAttributesPick >= 0)
+        g->glUniform1i(_uUseInstanceAttributesPick, 0); // pick uses the compact list
     if (_uViewProjPick >= 0) g->glUniformMatrix4fv(_uViewProjPick, 1, GL_FALSE, pickViewProj);
     {
         GLint cs = g->glGetUniformLocation(_pickProgram, "uChunkSize");

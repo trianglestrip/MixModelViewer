@@ -330,6 +330,11 @@ private:
     struct SharedPrograms
     {
         unsigned int reset = 0, tileCull = 0, cull = 0, draw = 0, pick = 0;
+        // Post-cull instance gather (per-instance attribute draw path).
+        unsigned int gather = 0;
+        int uGatherChunkSize = -1, uGatherChunkCount = -1, uGatherInstanceCount = -1;
+        int uGatherInstancesRef = -1, uGatherPageTableRef = -1, uGatherUseBindless = -1;
+        int uUseInstanceAttributesDraw = -1, uUseInstanceAttributesPick = -1;
         // Hi-Z programs: depth->R32F, max reduction, tile test.
         unsigned int hizInit = 0, hizReduce = 0, hizTest = 0;
         // SSAO: depth -> R8 AO compute, fullscreen multiply composite.
@@ -463,8 +468,15 @@ private:
     unsigned int _resetProgram = 0;
     unsigned int _tileCullProgram = 0;
     unsigned int _cullProgram = 0;
+    unsigned int _gatherProgram = 0;
     unsigned int _drawProgram = 0;
     unsigned int _pickProgram = 0;
+    int _uGatherChunkSize = -1, _uGatherChunkCount = -1, _uGatherInstanceCount = -1;
+    int _uGatherInstancesRef = -1, _uGatherPageTableRef = -1, _uGatherUseBindless = -1;
+    int _uUseInstanceAttributesDraw = -1, _uUseInstanceAttributesPick = -1;
+    // Copies the visible compact-list instances into the attribute gather
+    // buffer for the current ring slot. Runs after the cull dispatch.
+    void gatherVisible(osg::GLExtensions* g, unsigned int countBuffer);
     int _uViewProjCull = -1;
     int _uFrustum = -1;
     int _uDisableFrustum = -1;

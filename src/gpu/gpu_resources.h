@@ -25,6 +25,12 @@ using InstanceRecord = fvm::Instance;
 static_assert(sizeof(InstanceRecord) == 48);
 static_assert(offsetof(InstanceRecord, geometryId) == 32);
 
+// Gather record: the 48-byte instance record with its `visible` field
+// repurposed as the logical instance index (the draw never needs the cull
+// visibility flag). Keeping the 48-byte stride avoids std430 padding and
+// matches the instance attribute layout.
+constexpr size_t kGatherStride = 48;
+
 // std430, 20 bytes. DrawElementsIndirectCommand.
 struct alignas(4) DrawElementsIndirectCommand
 {
@@ -57,6 +63,14 @@ struct UploadedBuffers
     unsigned int ebo = 0;
     unsigned int instanceSsbo = 0;
     unsigned int compactSsbo = 0;
+    // Per-instance attribute gather (post-cull): one 52-byte record per
+    // compact-list slot, consumed by the draw as instanced attributes with
+    // divisor 1. This removes the per-vertex compact-list/page-table/instance
+    // fetch from the vertex stage (one fetch per instance instead of 108).
+    unsigned int gatherSsbo = 0;
+    unsigned int slotToGeomSsbo = 0;
+    unsigned int gatherVao = 0;
+    unsigned int gatherEdgeVao = 0;
     // Per-instance RGBA8 colors, straight from the optional color section.
     // Always allocated (1 dummy entry when the file has no colors) so the
     // draw program never reads an unbound SSBO block - the shader gates

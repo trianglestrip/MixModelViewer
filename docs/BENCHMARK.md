@@ -2251,3 +2251,59 @@ resolve，帧循环无需额外 pass；拾取仍走独立的 1x1 R32UI FBO。
 - 已试（2026-12-08）：per-instance Hi-Z（oriented AABB）。1M 全量 visible
   903,868 不变；默认 cap 仅 +1.7%（745k→758k）。细管道屏幕矩形包含背景，
   max-depth 饱和为 1.0，几乎不剔除；已回退，不保留该路径。
+## 49. 2026-12-08：非调度优化 —— per-instance attribute gather（1M 全量 60fps）
+
+> 目标：不采用 LOD，在不降低几何精度的前提下减少顶点阶段开销。调度 cap 已
+> 把 1M 限制在 745k/1.077M（60.2fps）；本轮把可见实例在 cull 后 gather 到
+> 实例属性缓冲，draw 用 divisor=1 读取，去掉每个顶点的 compact-list +
+> page-table + instance fetch。
+
+### 49.1 实现
+- 新增 `shaders/gather.comp.glsl`：cull 后按 compact-list slot 把可见实例
+  记录复制到 `gatherSsbo`（48 B/instance）；`slotToGeom`（4 B/instance）
+  映射 slot → geometry，`counts`/`geomOffset` 判断可见区间；chunk/page-table
+  解引用复用 cull 的 bindless 路径。gather 记录的 `visible` 字段复用为
+  逻辑实例索引（draw 的 selection/property 查找）。
+- `gpu_resources`：`gatherSsbo`、`slotToGeomSsbo`、`gatherVao`（position/
+  normal/ebo + 实例属性）与 `gatherEdgeVao`（edgeEbo + 同一实例属性）；
+  实例属性 divisor=1，stride 48。
+- 主三角形/边命令 `baseInstance = geomOffset[g]`（gather 偏移）；pick 命令
+  单独复制并保持 `baseInstance = g`（旧 compact-list 路径）；proxy 仍走
+  旧路径。
+- `instance.vert.glsl`：`uUseInstanceAttributes` 分支；属性路径直接读
+  `iQ/iT/iScale/iGeomId/iInstanceIndex/iPropertyId/iTileId`，不再每顶点读
+  compact list/page table/instance。pick/proxy 置 0。
+- 调度 cap 阈值从 draw-only 13 ms 改为 frame target（16.7 ms 的 98%/90%）：
+  gather 后 1M 全量 gpuMs=15.37 ms，cap 可增长到 total，不再提前冻结。
+
+### 49.2 1M 对比（pipe_network_1m，1280x720，benchmark 6，--no-hud）
+
+| 配置 | active | visible | drawn tris | gl-buffer | avg | p95 | FPS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 49 前：cap 默认（745k 上限） | 745,472 | 709,308 | 25,535,088 | 66.1 MB | 16.620 ms | 17.530 ms | 60.2 |
+| 49 前：全量 `--all-tiles` | 1,077,600 | 903,868 | 32,539,248 | 66.1 MB | 17.882 ms | 50.216 ms | 55.9 |
+| 49 后：gather + cap 默认 | **1,077,600** | **903,868** | **32,539,248** | 119.6 MB | 16.587 ms | 18.055 ms | **60.3** |
+| 49 后：gather 全量 `--all-tiles` | 1,077,600 | 903,868 | 32,539,248 | 119.6 MB | 16.593 ms | 18.117 ms | 60.3 |
+
+- **全量 1M：55.9 → 60.3 fps（+4.4）**，p95 **50.2 → 18.1 ms（-64%）**；
+  默认 cap 达到 total（1.0776M active、32.5M tris）。
+- VRAM 代价：gather 48 B/instance + slotToGeom 4 B/instance；1M
+  gl-buffer 66.1 → 119.6 MB（+53.5 MB），310k 19.0→34.4 MB，
+  359k 22.0→39.8 MB。
+- 310k / 359k 全量：60.2–60.3 fps，无回归。
+
+### 49.3 正确性
+- `run_gates.py` → **7/7 PASS**；frame-hash `0xbd2e4a53a1eed5a6`（与 gather
+  前逐位一致）。
+- 1M `--validate`：cull-outputs PASS visible=903,868；hide-instance PASS。
+- 新格式 `--edges`：occ_new 60.3、hub_new 60.3、stress_new 60.4 fps，
+  validate PASS，drawCalls=2；tri-color/edge 属性路径正常。
+
+### 49.4 结论
+- per-instance attribute gather 是本轮真正的非调度优化：顶点阶段从
+  “每顶点一次实例解析”变为“每实例一次属性获取”，1M 全量在 60fps 内完成，
+  不需要 LOD，也不需要 cap 截断。
+- 代价是 ~52 B/instance 的 VRAM 和一次 gather compute pass（1M 全量
+  gpuMs 仍 15.4 ms，余量 ~1.3 ms）。cap 保留为超预算场景的安全网。
+- 下一步：纹理/材质管线、几何 chunk LRU/VRAM 预算、选择完整性；顶点吞吐
+  仍有 ~1.3 ms 余量，可继续做 instance 属性压缩（如 q→mat3 预计算）。

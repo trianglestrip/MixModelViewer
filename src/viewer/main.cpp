@@ -2489,23 +2489,35 @@ int main(int argc, char** argv)
                     const double controllerMs = budgetController.controllerMs();
                     if (controllerMs > 0.0)
                     {
+                        // The cap targets the whole frame, not the streaming
+                        // controller's conservative draw-only deadzone: at
+                        // 60fps a 15.4ms GPU draw still leaves room for the
+                        // present. Grow while the draw is comfortably under the
+                        // frame target, freeze only when it approaches the
+                        // target, so a scene that fits at 60fps (the gathered
+                        // 1M case) can reach full activation.
+                        const double targetMs = budgetController.targetFpsEnabled()
+                            ? 1000.0 / budgetController.targetFps()
+                            : (1000.0 / 60.0);
+                        const double capShrinkMs = targetMs * 0.98;
+                        const double capGrowMs = targetMs * 0.90;
                         const size_t activeCost = scheduler->activeCost();
-                        if (controllerMs > budgetController.shrinkAboveMs())
+                        if (controllerMs > capShrinkMs)
                         {
-                            // Over the target deadzone: freeze the cap at the
-                            // current working set. The active geometry cannot
-                            // be unloaded without popping, so decaying the cap
+                            // Over the target: freeze the cap at the current
+                            // working set. The active geometry cannot be
+                            // unloaded without popping, so decaying the cap
                             // would only make the HUD lie; new tiles are
                             // blocked until eviction lowers the working set or
                             // the frame time recovers.
                             const double sustainable = activeCost > 0
                                 ? static_cast<double>(activeCost) *
-                                      (budgetController.shrinkAboveMs() / controllerMs)
+                                      (capShrinkMs / controllerMs)
                                 : static_cast<double>(activeCostCap);
                             activeCostCap = std::min(activeCostCap,
                                 std::max(static_cast<double>(activeCost), sustainable));
                         }
-                        else if (controllerMs < budgetController.growBelowMs())
+                        else if (controllerMs < capGrowMs)
                         {
                             activeCostCap *= 1.03;
                         }
@@ -2619,7 +2631,7 @@ int main(int argc, char** argv)
         // view it collapses to 0 as the second pass backfills everything.
         if (scheduler)
         {
-            std::printf("[sched] occlusion-deferred=%zu candidates=%zu residentTiles=%zu prefetchedTiles=%zu evictedTotal=%zu hardMaxActive=%d costBudget=%d maxActive=%zu costCap=%zu activeCost=%zu totalCost=%zu\n",
+            std::printf("[sched] occlusion-deferred=%zu candidates=%zu residentTiles=%zu prefetchedTiles=%zu evictedTotal=%zu hardMaxActive=%d costBudget=%d maxActive=%zu costCap=%zu activeCost=%zu totalCost=%zu gpuMs=%.2f\n",
                         scheduler->occludedDeferredTiles(),
                         scheduler->occlusionCandidateTiles(),
                         scheduler->residentTileCount(),
@@ -2630,7 +2642,8 @@ int main(int argc, char** argv)
                         features.maxActive,
                         scheduler->activeCostCap(),
                         scheduler->activeCost(),
-                        scheduler->totalCost());
+                        scheduler->totalCost(),
+                        budgetController.controllerMs());
         }
         // Interaction LOD proxy (PARITY_ROADMAP 8.2 P0, round 27): instances
         // routed to the box pass by the most recent completed cull, plus the

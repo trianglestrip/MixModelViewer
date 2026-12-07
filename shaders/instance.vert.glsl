@@ -16,6 +16,15 @@
 
 layout(location = 0) in vec3 aPositionQ; // int16 quantized, xyz
 layout(location = 1) in vec2 aNormalQ;   // int8 oct encoded, xy
+// Per-instance gather attributes (divisor 1). Only read when
+// uUseInstanceAttributes != 0; the proxy and pick VAOs do not provide them.
+layout(location = 2) in vec4 iQ;
+layout(location = 3) in vec3 iT;
+layout(location = 4) in float iScale;
+layout(location = 5) in uint iGeomId;
+layout(location = 6) in uint iInstanceIndex;
+layout(location = 7) in uint iPropertyId;
+layout(location = 8) in uint iTileId;
 
 struct InstanceRecord {
     vec4 q;
@@ -88,6 +97,9 @@ uniform bool uHasTriColors;
 uniform int uProxyDraw = -1;
 uniform uint uChunkSize;
 uniform uint uChunkCount;
+// 1 = read the gathered per-instance attributes (main triangle/edge draws);
+// 0 = old compact-list/proxy path (proxy cube and pick).
+uniform int uUseInstanceAttributes = 0;
 
 out vec3 vNormal;
 out vec3 vWorldPos;
@@ -155,24 +167,41 @@ int loadPageSlot(uint c) {
 }
 void main()
 {
-    // baseInstance carries the geometry id (see Pipeline::upload).
-    uint geometryId = uint(gl_BaseInstance);
-    uint instanceIndex = uProxyDraw >= 0
-        ? proxy[1u + uint(gl_InstanceID)]
-        : visibleIndex[geomOffset[geometryId] + uint(gl_InstanceID)];
-    uint fetchIndex = instanceIndex;
-    if (uChunkCount > 0u) {
-        uint chunk = instanceIndex / uChunkSize;
-        uint local = instanceIndex - chunk * uChunkSize;
-        int slot = (chunk < uChunkCount) ? loadPageSlot(chunk) : -1;
-        if (slot < 0) {
-            gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // culled/missing chunk fallback
-            vNormal = vec3(0.0,0.0,1.0); vWorldPos = vec3(0.0); vInstanceId = instanceIndex; vColor = vec4(0.0); vClip = vec4(0.0); vPrevClip = vec4(0.0);
-            return;
+    InstanceRecord inst;
+    uint instanceIndex;
+    if (uUseInstanceAttributes != 0) {
+        // Gathered per-instance attributes: the instance record is fetched
+        // once per instance by the vertex-fetch unit, not per vertex.
+        inst.q = iQ;
+        inst.t = iT;
+        inst.scale = iScale;
+        inst.geometryId = iGeomId;
+        inst.visible = 1u;
+        inst.propertyId = iPropertyId;
+        inst.tileId = iTileId;
+        instanceIndex = iInstanceIndex;
+    } else {
+        // Old path: baseInstance carries the geometry id; the compact list
+        // (or the proxy list) resolves the logical instance, then the chunk
+        // page table resolves the resident pool slot.
+        const uint geometryId = uint(gl_BaseInstance);
+        instanceIndex = uProxyDraw >= 0
+            ? proxy[1u + uint(gl_InstanceID)]
+            : visibleIndex[geomOffset[geometryId] + uint(gl_InstanceID)];
+        uint fetchIndex = instanceIndex;
+        if (uChunkCount > 0u) {
+            uint chunk = instanceIndex / uChunkSize;
+            uint local = instanceIndex - chunk * uChunkSize;
+            int slot = (chunk < uChunkCount) ? loadPageSlot(chunk) : -1;
+            if (slot < 0) {
+                gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // culled/missing chunk fallback
+                vNormal = vec3(0.0,0.0,1.0); vWorldPos = vec3(0.0); vInstanceId = instanceIndex; vColor = vec4(0.0); vClip = vec4(0.0); vPrevClip = vec4(0.0);
+                return;
+            }
+            fetchIndex = uint(slot) * uChunkSize + local;
         }
-        fetchIndex = uint(slot) * uChunkSize + local;
+        inst = loadInst(fetchIndex);
     }
-    InstanceRecord inst = loadInst(fetchIndex);
 
     // Both paths resolve the geometry through the instance record: for the
     // full-geometry pass inst.geometryId == geometryId == gl_BaseInstance

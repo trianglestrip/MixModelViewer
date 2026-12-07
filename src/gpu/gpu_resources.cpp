@@ -101,9 +101,13 @@ void destroyGeometryBuffers(osg::GLExtensions* g, UploadedBuffers* out)
     if (!g || !out) return;
     if (out->vao) { g->glDeleteVertexArrays(1, &out->vao); out->vao = 0; }
     if (out->edgeVao) { g->glDeleteVertexArrays(1, &out->edgeVao); out->edgeVao = 0; }
-    const unsigned int bufs[] = {out->positionVbo, out->normalVbo, out->ebo, out->edgeEbo};
+    if (out->gatherVao) { g->glDeleteVertexArrays(1, &out->gatherVao); out->gatherVao = 0; }
+    if (out->gatherEdgeVao) { g->glDeleteVertexArrays(1, &out->gatherEdgeVao); out->gatherEdgeVao = 0; }
+    const unsigned int bufs[] = {out->positionVbo, out->normalVbo, out->ebo, out->edgeEbo,
+                                 out->gatherSsbo, out->slotToGeomSsbo};
     for (unsigned int b : bufs) { if (b) g->glDeleteBuffers(1, &b); }
     out->positionVbo = out->normalVbo = out->ebo = out->edgeEbo = 0;
+    out->gatherSsbo = out->slotToGeomSsbo = 0;
 }
 
 bool upload(osg::GLExtensions* g, const fvm::Model& model,
@@ -166,10 +170,12 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
         cmd.instanceCount = 0;
         cmd.firstIndex = record.firstIndex;
         cmd.baseVertex = record.baseVertex;
-        // baseInstance carries the geometry id so the vertex shader can look
-        // up the geometry record and the compact list offset without a
-        // uniform change between the indirect draws.
-        cmd.baseInstance = static_cast<uint32_t>(g);
+        // baseInstance is the compact-list/gather offset of this geometry.
+        // The attribute path uses it to fetch the per-instance gather record
+        // (baseInstance + gl_InstanceID); the gather record itself carries
+        // the geometry id. The pick command buffer below keeps the old
+        // geometry-id value for its compact-list path.
+        cmd.baseInstance = running;
         commands.push_back(cmd);
         // Edge command (same geometry order): indexCount = 2 per feature
         // edge, firstIndex = offset into the edge index blob, baseVertex
@@ -182,13 +188,21 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
             ? static_cast<uint32_t>(geom.edges - model.edgesBase())
             : 0;
         edgeCmd.baseVertex = record.baseVertex;
-        edgeCmd.baseInstance = static_cast<uint32_t>(g);
+        edgeCmd.baseInstance = running;
         edgeCommands.push_back(edgeCmd);
         totalEdgeIndices += static_cast<uint32_t>(geom.edgeCount * 2);
 
         geomOffsets[g] = running;
         running += capacity[g];
     }
+
+    // Compact-list slot -> geometry id. The gather pass uses it to reject
+    // slots past each geometry's visible count and to write the gather record
+    // at the same offset the draw's instance attributes read.
+    std::vector<uint32_t> slotToGeom(running, 0);
+    for (size_t g = 0; g < model.geometryCount(); ++g)
+        for (uint32_t i = 0; i < capacity[g]; ++i)
+            slotToGeom[geomOffsets[g] + i] = static_cast<uint32_t>(g);
 
     // Trailing proxy command at index 2*geometryCount (interaction LOD
     // degrade): count = 36 cube indices, instanceCount is mutated by the
@@ -254,6 +268,57 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
         g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out->edgeEbo);
         g->glBindVertexArray(0);
     }
+
+    // --- Per-instance attribute gather --------------------------------------
+    // One 52-byte record per compact-list slot. The cull pass fills the
+    // compact list; a compute pass copies each visible instance record here;
+    // the draw reads it as instanced attributes (divisor 1), so the vertex
+    // stage no longer does the compact-list + page-table + instance fetch for
+    // every vertex. The gather record adds the logical instance index used by
+    // selection/property lookups.
+    out->slotToGeomSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                     slotToGeom.size() * sizeof(uint32_t),
+                                     slotToGeom.empty() ? nullptr : slotToGeom.data(),
+                                     GL_STATIC_DRAW);
+    out->gatherSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                 static_cast<size_t>(running) * kGatherStride,
+                                 nullptr, GL_DYNAMIC_DRAW);
+    auto setupGatherVao = [&](unsigned int elementBuffer, unsigned int* vaoOut) {
+        if (!elementBuffer || !out->gatherSsbo) return;
+        g->glGenVertexArrays(1, vaoOut);
+        g->glBindVertexArray(*vaoOut);
+        g->glBindBuffer(GL_ARRAY_BUFFER, out->positionVbo);
+        g->glEnableVertexAttribArray(0);
+        g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
+        g->glBindBuffer(GL_ARRAY_BUFFER, out->normalVbo);
+        g->glEnableVertexAttribArray(1);
+        g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
+        g->glBindBuffer(GL_ARRAY_BUFFER, out->gatherSsbo);
+        const GLsizei stride = static_cast<GLsizei>(kGatherStride);
+        g->glEnableVertexAttribArray(2);
+        g->glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(0));
+        g->glEnableVertexAttribArray(3);
+        g->glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(16));
+        g->glEnableVertexAttribArray(4);
+        g->glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(28));
+        g->glEnableVertexAttribArray(5);
+        g->glVertexAttribIPointer(5, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(32));
+        // The gather record's `visible` word carries the logical instance
+        // index (selection/property lookup); the draw never reads the cull
+        // visibility flag.
+        g->glEnableVertexAttribArray(6);
+        g->glVertexAttribIPointer(6, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(36));
+        g->glEnableVertexAttribArray(7);
+        g->glVertexAttribIPointer(7, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(40));
+        g->glEnableVertexAttribArray(8);
+        g->glVertexAttribIPointer(8, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(44));
+        for (unsigned int loc = 2; loc <= 8; ++loc)
+            g->glVertexAttribDivisor(loc, 1);
+        g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, elementBuffer);
+        g->glBindVertexArray(0);
+    };
+    setupGatherVao(out->ebo, &out->gatherVao);
+    if (out->edgeEbo) setupGatherVao(out->edgeEbo, &out->gatherEdgeVao);
 
     // --- Interaction LOD proxy cube ----------------------------------------
     // 24 verts (4 per face, flat face normals), 36 indices. Winding is CCW
@@ -405,9 +470,15 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     }
     out->pickCountSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
                                      out->countSlotBytes, nullptr, GL_DYNAMIC_DRAW);
+    // The pick program still uses the compact-list path, where baseInstance
+    // carries the geometry id. The main commands now carry the gather offset,
+    // so the pick buffer is a separate copy with the geometry-id value.
+    std::vector<DrawElementsIndirectCommand> pickCommands = commands;
+    for (size_t g = 0; g < model.geometryCount(); ++g)
+        pickCommands[g].baseInstance = static_cast<uint32_t>(g);
     out->pickCommandSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                       commands.size() * sizeof(DrawElementsIndirectCommand),
-                                       commands.empty() ? nullptr : commands.data(), GL_DYNAMIC_DRAW);
+                                       pickCommands.size() * sizeof(DrawElementsIndirectCommand),
+                                       pickCommands.empty() ? nullptr : pickCommands.data(), GL_DYNAMIC_DRAW);
 
     out->geometrySsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
                                    geomRecords.size() * sizeof(GeometryRecord),
@@ -482,6 +553,8 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
         model.positionBytes() + model.normalBytes() + model.indexBytes() +
         (out->hasEdges ? model.edgeBytes() : 0) +
         model.instanceBytes() +
+        static_cast<uint64_t>(running) * kGatherStride +
+        static_cast<uint64_t>(running) * sizeof(uint32_t) +
         (out->hasColors ? model.instanceCount() : 1) * sizeof(uint32_t) +
         std::max<size_t>(1, model.instanceCount()) * sizeof(uint32_t) +
         static_cast<uint64_t>(running) * sizeof(uint32_t) +

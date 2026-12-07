@@ -3,6 +3,9 @@
 Baseline: `python tools/run_gates.py` = 7/7 PASS, frame-hash `0xbd2e4a53a1eed5a6` (stress_310k, offscreen-default path).
 
 ## Done (verified slices)
+- Non-scheduling 2026-12-08: per-instance attribute gather (`gather.comp.glsl`
+  + `gatherVao`/`gatherEdgeVao`, divisor=1). 1M full 55.9 -> 60.3 fps, p95
+  50.2 -> 18.1 ms, 32.5M tris; gates 7/7, hash unchanged. VRAM +52 B/instance.
 - Scheduling 2026-12-08: sustained active-set cost cap (`--cost-cap`, default on;
   `--no-cost-cap` fallback; `--all-tiles` reference disables it). 1M: 55.9 -> 60.2
   fps, p95 50.2 -> 17.5 ms; 745k/1.077M active at 60fps. Gates 7/7, hash unchanged.
@@ -33,12 +36,13 @@ Baseline: `python tools/run_gates.py` = 7/7 PASS, frame-hash `0xbd2e4a53a1eed5a6
   the test rarely culls; reverted. Next: vertex throughput (per-instance
   attribute gather), texture/material, residency.
 
-### (0) 1M scene at 60fps: cost-capped, 31% not resident (OPEN, 2026-12-08)
-Cost cap default: 60.2 fps, active 745k/1.077M, drawn 25.5M/32.5M, p95 17.5 ms.
-Full activation (`--all-tiles`, cap off): 55.9 fps, 32.5M tris, p95 50.2 ms.
-No LOD (user decision). The remaining 31% is not displayable at 60fps on this GPU;
-next non-scheduling work: vertex/instance throughput, per-instance Hi-Z (no precision
-loss), texture/material pipeline, residency.
+### (0) 1M full scene at 60fps (RESOLVED 2026-12-08, gather)
+Per-instance attribute gather: 1M full = 60.3 fps, 1.0776M active, 32.5M tris,
+p95 18.1 ms; default cost cap reaches total and remains as a safety net for
+over-budget scenes. No LOD (user decision). VRAM cost +52 B/instance
+(gl-buffer 66.1 -> 119.6 MB). Next non-scheduling work: texture/material
+pipeline, geometry chunk LRU/VRAM budget, selection completeness; optional
+instance-attribute compression (q -> mat3) for more vertex headroom.
 
 ### (1) End-to-end texture pipeline (NOT DONE)
 Current gap: no UVs, no texture/material sections, no texture decode/upload, no shader sampling.
