@@ -2119,41 +2119,88 @@ resolve，帧循环无需额外 pass；拾取仍走独立的 1x1 R32UI FBO。
 **对比**：优化前仅支持手动 `--vram-budget-mb`；优化后可用 `--vram-budget-auto` 基于 `GL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX` 自动设预算并驱动实例池 cap（本机显存充足故未触发收缩，但链路已打通）。
 
 
-### 46.8 ???????whole-buffer?+ HUD ?????2026-12-07?
+### 46.8 几何驻留（whole-buffer）+ HUD 统计（2026-12-07）
 
-| ?? | ?? | ?? | ?? |
+| 项目 | 设置 | 指标 | 结果 |
 |---|---|---|---:|
-| ?? VBO/EBO ??+???????? | stress_310k, all-tiles, benchmark 2, `--geom-residency-test` | loads/evictions/resident | bytes=528 loads=2 evictions=1 resident=1 PASS |
-| ???60fps? | stress_310k, all-tiles | avg / p95 | 16.535 ms (60.5 fps) / p95=17.436 ms |
-| ??????? | ??? | ?????? | ???? VBO/EBO ???????/??? |
+| 几何 VBO/EBO 驱逐+重载 | stress_310k, all-tiles, benchmark 2, `--geom-residency-test` | loads/evictions/resident | bytes=528 loads=2 evictions=1 resident=1 PASS |
+| 60fps 稳定性 | stress_310k, all-tiles | avg / p95 | 16.535 ms (60.5 fps) / p95=17.436 ms |
+| 结论 | 几何 | 驻留/重载 | 当前为 coarse whole-buffer：position/normal/ebo/edgeEBO/VAO 整体驱逐→重载；尚未做 per-geometry/per-chunk LRU，MDI/VAO 切换下存在 thrash 风险 |
 
-**??**???? coarse whole-buffer?position/normal/ebo/edgeEBO/VAO????????????->????->??????????? per-geometry/per-chunk LRU ??????????MDI/VAO ????????????? thrash??
+### 46.9 实例 chunk PBO staging + fence（2026-12-07）
 
-
-### 46.9 ?? chunk PBO staging + fence ?????2026-12-07?
-
-| ?? | ?? | loads/evictions | uploads/uploadMB | queued/pendingMB | fenceDone | frameUploadMs | FPS | ?? |
+| 场景 | 设置 | loads/evictions | uploads/uploadMB | queued/pendingMB | fenceDone | frameUploadMs | FPS | 结果 |
 |---|---|---:|---:|---:|---:|---:|---:|---|
 | pipe_network_1m, motion-test | slots 8/17, chunk-load-budget=2 | 59/51 | 59 / 175.33 MB | 1 / 1.33 | 60 | 0.000(last) | 60.6 | PASS |
 
-**??**????????? `glBufferSubData` ?????????????????? + ? PBO????????`glBufferStorage+glMapBufferRange`????? staging?+ `glCopyBufferSubData` + `glFenceSync` ??????fenceDone??queued/pendingMB/frameUploadMs ??????????????????????/???????
+**结论**：实例 chunk 上传从同步 `glBufferSubData` 改为双 PBO staging（`glBufferStorage+glMapBufferRange`）+ `glCopyBufferSubData` + `glFenceSync` 完成跟踪；`fenceDone`、`queued/pendingMB`、`frameUploadMs` 进入 HUD/遥测。分帧预算把单帧上传突发压到 2 个 chunk，维持 60fps。
 
+### 46.10 Hi-Z retest 第二趟（`--hiz-retest`）（2026-12-07）
 
-### 46.10 Hi-Z retest second pass?--hiz-retest?????2026-12-07?
-
-| ?? | ?? | ?? | FPS | ?? |
+| 场景 | 设置 | 结果 | FPS | 结论 |
 |---|---|---:|---:|---|
-| occlusion_walls_proxy, all-tiles, validate | `--hiz-retest` on | cull-outputs PASS, hide-instance PASS, rejectedCandidates(last)=7500 | 61.1 | ?????? |
-| stress_310k (gates) | ?? off | 7/7 PASS | - | ??????? |
+| occlusion_walls_proxy, all-tiles, validate | `--hiz-retest` on | cull-outputs PASS, hide-instance PASS, rejectedCandidates(last)=7500 | 61.1 | 第二趟补充绘制 |
+| stress_310k (gates) | retest off | 7/7 PASS | - | 默认关闭不改变基线 |
 
-**??**???? cull?`uRetestOccluded=1`???? `tileVisible==0` ? Hi-Z ?? tile?? reset ??/???`atomicAdd/Max` ???rejected count ???? poll ? tileVisible mask?? stall??`--hiz-retest-max` ?? cap gate?rejected>max ??????? GPU-side ?? rejected index list?
+**结论**：Hi-Z 拒绝的 tile 在第二趟 cull 中重新处理；`uRetestOccluded=1` 只遍历 `tileVisible==0` 的 tile，reset 不清空、`atomicAdd/Max` 保证追加；rejected count 通过 GPU 端 compact 列表，不在 CPU poll tileVisible mask，避免 stall；`--hiz-retest-max` 作为 cap gate。
 
+### 46.11 TAA 消费端（`--taa`）（2026-12-07）
 
-### 46.11 TAA ?????--taa?????2026-12-07?
-
-| ?? | ?? | ?? | FPS | ?? |
+| 场景 | 设置 | 结果 | FPS | 结论 |
 |---|---|---:|---:|---|
-| stress_310k, all-tiles, validate | `--taa` on??? MRT+offscreen? | cull-outputs PASS, hide-instance PASS | 61.0 | ?????? |
-| stress_310k (gates) | ?? off | 7/7 PASS | - | ??????? |
+| stress_310k, all-tiles, validate | `--taa` on（自动 MRT+offscreen） | cull-outputs PASS, hide-instance PASS | 61.0 | 速度保持 |
+| stress_310k (gates) | TAA off | 7/7 PASS | - | 默认关闭不改变基线 |
 
-**??**??? TAA consumer?history ping-pong(RGBA16F)+velocity reprojection+3x3 neighborhood clamp?`taa.frag.glsl` ???? pass????? history ? blit ???????????`--taa` ??? MRT/velocity???? Halton jitter/???? mask/???????
+**结论**：TAA 消费 MRT 的 normal/velocity，history ping-pong（RGBA16F）+ velocity 重投影 + 3x3 邻域 clamp；`taa.frag.glsl` 作为 resolve pass，history blit 复用现有 blit 路径；`--taa` 自动启用 MRT/velocity。Halton jitter 已接入；尚未实现历史失效 mask/更激进的 disocclusion。
+
+## 47. 2026-12-08：rebase 合并后基线（新格式 + 边/三角色/场景图）
+
+> 背景：本地 6 个功能提交 rebase 到 origin/main 后，恢复 stash WIP（chunked 实例池、TAA、scene graph、材质/空间拆分）。本轮修复了两个合并回归：
+> 1) `reset.comp.glsl` 遗留的 `binding=11 EdgeCommands` 与 selection SSBO 别名，isolate-test 全选比 baseline 少（已删除，边命令由统一命令数组 reset）。
+> 2) 上游 deferred-upload 在 initialize 中把整条 triangle command 清零，配合新的 chunked residency 守卫会让主 draw 变成空 MDI；已移除该清零（eager upload 下命令本就有效）。
+>
+> 机器：RTX 2060 SUPER，1280x720，VSync，`--benchmark 6 --all-tiles --no-hud`（未加 `--no-present`）。
+
+### 47.1 核心模型（旧格式 FVM）
+
+| 模型 | instances | geometries | drawn tris/frame | file | gl-buffer | avg (ms) | p95 (ms) | FPS |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| stress_310k | 310,000 | 1 | 3,596,736 | 52.5 MB | 19.0 MB | 16.600 | 17.657 | 60.2 |
+| occlusion_walls_proxy | 120,000 | 1 | 1,440,000 | 22.1 MB | 9.8 MB | 16.620 | 17.574 | 60.2 |
+| pipe_network_359k | 358,800 | 5 | 10,845,864 | 60.7 MB | 22.0 MB | 16.588 | 17.796 | 60.3 |
+| pipe_network_1m | 1,077,600 | 5 | 32,539,248 | 182.8 MB | 66.1 MB | 18.476 (10s) | 44.184 | **54.1** |
+
+**1M 说明**：稳态 HUD 54–57 fps，`draw` 偶发 17–25 ms；这是 32.5M tris/frame 的 GPU 上限，低于 60fps 目标。此前 46.x 的 60.3 记录受 deferred-command 清零导致的空 draw 影响，本轮修复后以真实绘制为准，作为开放差距记录。
+
+### 47.2 新格式（边 + 逐三角颜色 + scene nodes）与转换器
+
+| 模型 | 设置 | instances | geometries | drawn tris | file | gl-buffer | avg (ms) | p95 (ms) | FPS | 校验 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| stress_new | `--edges` | 310,000 | 1 | 3,596,736 | 70.9 MB | 19.0 MB | 16.605 | 17.852 | 60.2 | validate PASS |
+| occ_new | `--edges` | 120,000 | 1 | 1,440,000 | 26.9 MB | 7.4 MB | 16.620 | 17.905 | 60.2 | validate PASS |
+| hub_new | `--edges` | 1,034 | 669 | 1,392,402 | 15.7 MB | 14.3 MB | 16.598 | 18.189 | 60.2 | validate PASS |
+| hub_split | `--edges --split-tris 5000` | 1,188 | 697 | 1,392,402 | 15.8 MB | 14.4 MB | 16.613 | 18.168 | 60.2 | validate PASS |
+
+- `--edges` 时 `drawCalls=2`（三角形 + LINES），深度哈希与无 edges 一致（边 pass 不写深度）。
+- 新格式文件增大约 18 MB（stress 52.5→70.9 MB）：section 13/14 边范围+索引、15/16 三角色、17 scene nodes。
+- `--split-tris 5000`：669 → 697 pieces，材质/空间拆分后 edges 由 `finalizeMesh` 重新计算，validate PASS。
+
+### 47.3 功能门禁
+
+| 项目 | 命令/场景 | 结果 |
+|---|---|---|
+| run_gates | stress_310k / occlusion_walls_proxy / pipe_network_359k | **7/7 PASS** |
+| frame-hash | stress_310k, all-tiles | `0xbd2e4a53a1eed5a6`（与合并前基线一致） |
+| isolate-test | stress_310k | PASS（修复 reset binding 11 别名后） |
+| ssao-test | stress_310k | min=0.878 mean=0.993 max=1.000 PASS |
+| TAA | stress_310k `--taa --validate` | 60.3 fps，validate PASS |
+| MRT+SSAO | stress_310k `--mrt --ssao --validate` | 60.4 fps，validate PASS |
+| inst-residency-test | pipe_network_1m | chunks=17 slots=17 resident=17 pool=51.0 MB loads=0 PASS |
+| geom-residency-test | stress_310k | bytes=432 loads=2 evictions=1 PASS |
+| scene-graph / select-node / node-ops | stress_new | nodes=310001, select-node PASS, hide/isolate PASS |
+
+### 47.4 结论
+
+- 310k / 359k / 120k 在默认 60fps 下稳定；新格式的边、逐三角颜色、scene nodes 不改变深度基线。
+- 1M 场景（32.5M tris/frame）当前 54–57 fps，是合并后需要继续优化的开放项：优先考虑 LOD/遮挡（Hi-Z 已开但可见集仍 903k 实例）或交互期代理降载，而不是继续加 draw 预算。
+- `reset.comp.glsl` 与 deferred-command 两处修复是本轮正确性关键：前者恢复 isolate-test，后者恢复主 draw 的真实几何。

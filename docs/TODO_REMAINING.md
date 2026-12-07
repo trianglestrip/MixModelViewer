@@ -1,8 +1,13 @@
-# TODO / Remaining (recorded 2026-12-07)
+# TODO / Remaining (recorded 2026-12-07, updated 2026-12-08)
 
 Baseline: `python tools/run_gates.py` = 7/7 PASS, frame-hash `0xbd2e4a53a1eed5a6` (stress_310k, offscreen-default path).
 
 ## Done (verified slices)
+- Merge 2026-12-08: rebase + stash WIP restored. Fixed `reset.comp.glsl` binding-11
+  `EdgeCommands` aliasing the selection SSBO (isolate-test all-selected), and the
+  initialize deferred-command zeroing that made the main draw an empty MDI once the
+  chunked instance pool owned residency. Gates 7/7, frame-hash
+  `0xbd2e4a53a1eed5a6`; new-format `--edges` 60.2 fps validate PASS (`BENCHMARK §47`).
 - (2) Large-mesh split: `--split-tris <n>` (default 0). No-split hash matches baseline; split `--validate --all-tiles` PASS.
 - (4) Selection: Shift+LMB box select (projected AABB center) + name/node_path substring selection (HUD/CLI `--select-name`/`--select-name-test`) + expandable hierarchy tree UI (node_path-backed). `select-name-test` PASS (hits=358800 on pipe_named).
 - (1) Per-face material (partial): converter splits multi-material meshes by `face_material` and assigns per-piece material color to instances. Single-material path unchanged (hash unchanged).
@@ -14,9 +19,16 @@ Baseline: `python tools/run_gates.py` = 7/7 PASS, frame-hash `0xbd2e4a53a1eed5a6
 - (Sched-4) Residency state machine (partial): per-tile Unloaded/Prefetched/Resident/Evictable states + telemetry; over-budget now actually releases optional GPU targets (HiZ/SSAO RT) via pipeline.releaseOptionalGpuResources(). No real geometry/chunk alloc/free/rebuild (monolithic SSBOs).
 - (Arch-1) Unified RenderTargets/FBO (partial): `RenderTargets` + ensure/destroy + offscreen sceneFBO blit now default-on; MRT/frame-hash path unified. Default/offscreen frame-hash baseline unified to `0xbd2e4a53a1eed5a6`.
 - (Arch-2) Depth prepass (done, optional): `--depth-prepass` uses same MDI/cull, depth then LEQUAL shade; hash/validate PASS.
-- (Arch-3) MRT normal/velocity (wired): offscreen MRT (`--mrt`) binds 3 draw buffers and shader outputs normal+velocity; prevViewProj uniform wired. SSAO consumes MRT normal when available (`uUseNormalTex`, fallback depth-gradient). `--mrt --ssao` validate PASS. No TAA consumer yet.
+- (Arch-3) MRT normal/velocity (wired): offscreen MRT (`--mrt`) binds 3 draw buffers and shader outputs normal+velocity; prevViewProj uniform wired. SSAO consumes MRT normal when available (`uUseNormalTex`, fallback depth-gradient). `--mrt --ssao` validate PASS. TAA consumer wired (`--taa`, history ping-pong + velocity reprojection); default off, gates unchanged.
 
 ## Remaining
+
+### (0) 1M scene below 60 fps (OPEN, measured 2026-12-08)
+pipe_network_1m: 1,077,600 instances, 32,539,248 tris/frame, 54–57 fps steady
+(avg 54.1 over 10s, p95 44.2 ms) on RTX 2060 SUPER at 1280x720. The earlier 60.3 fps
+record was an empty-draw artifact from the deferred-command zeroing. Next: LOD /
+occlusion (visible set is still 903,868 instances) or interaction proxy degrade; do
+not raise the draw budget blindly.
 
 ### (1) End-to-end texture pipeline (NOT DONE)
 Current gap: no UVs, no texture/material sections, no texture decode/upload, no shader sampling.

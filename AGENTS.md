@@ -131,9 +131,9 @@ use the Visual Studio generator.
   （第 7 轮）、活跃集驱逐（第 21 轮）、feature bus 解耦（第 23 轮）、
   target fps 默认 60 死区换算（第 25 轮）、显示模式（第 35 轮）、
   多选/隔离（第 36 轮，矩形框选与子树仍开放）、SSAO（第 37 轮）。
-- 开放差距（top）：矩形框选/子树选择、逐面材质/纹理、大网格拆分、
-  预测性 IO/out-of-core（P1）；排序透明、剖切、背景/光控、显存回收（P2）。
-  详见 `PARITY_ROADMAP §2`。
+- 开放差距（top）：1M 场景（32.5M tris/frame）54–57 fps 未达 60fps；
+  矩形框选/子树选择、逐面材质/纹理、大网格拆分、预测性 IO/out-of-core（P1）；
+  排序透明、剖切、背景/光控、显存回收（P2）。详见 `PARITY_ROADMAP §2`。
 - 操作约定：
   - 构建命令见 §2；改 C++ 后必须真实编译 Release。
   - 一键门禁：`python tools/run_gates.py`（validate 三模型 + isolate-test +
@@ -264,6 +264,21 @@ use the Visual Studio generator.
   `--light-dir` 与强度 `--light-intensity` 改成 uniform（默认 0.45 0.8 0.35
   / 2.6，逐位复现旧画面）；HUD 加背景取色器与光强滑杆。纯颜色改动，
   深度哈希与门禁 7/7 不变（`BENCHMARK §45`）。
+
+- 第 39 轮：rebase 合并 + stash WIP 恢复。origin/main 的 FVM 13–16 段
+  （边范围/边索引/三角色范围/三角色）与本地 3ece769 的单段边格式合并：
+  scene nodes 改为 section 17；GeometryBuild 同时保留 triColors/edges；
+  converter 采用 piece 管线（材质拆分、`--split-tris` 八叉树拆分、
+  scene nodes、`node_path` 属性），edges 由 finalizeMesh 按位置邻接
+  计算后写入 ranges。GPU 侧保留 chunked 实例池 + bindless（可选，
+  缺失时回退 page-table SSBO）与 TAA/MRT。修复两处合并回归：
+  `reset.comp.glsl` 的 binding 11 EdgeCommands 与 selection SSBO 别名
+  （isolate-test all-selected 少选）；initialize 的 deferred-command
+  清零导致主 draw 空 MDI（eager upload 下应保留命令）。基线：
+  run_gates 7/7、frame-hash `0xbd2e4a53a1eed5a6`、310k/359k/120k
+  60.2–60.3 fps；新格式 `--edges` 60.2 fps；1M 54–57 fps 记录为
+  开放项（`BENCHMARK §47`）。持久决策：FVM 段号 13–16 不变、scene
+  nodes=17；reset 不得声明 binding 11；eager upload 不得清零 command。
 
 ## 7. Git workflow
 

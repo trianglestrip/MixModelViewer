@@ -509,25 +509,10 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
     _geomResidentBytes = 0;
     _residencyInitialized = true;
 
-    // Deferred upload: disable geometry commands until data is resident.
-    for (size_t gi = 0; gi < _buffers.geometryCount; ++gi)
-    {
-        DrawElementsIndirectCommand z{};
-        z.baseInstance = static_cast<uint32_t>(gi);
-        for (int slot = 0; slot < UploadedBuffers::kFrameRingSlots; ++slot)
-        {
-            g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.commandSsbo[slot]);
-            g->glBufferSubData(GL_SHADER_STORAGE_BUFFER,
-                               (GLintptr)(gi * sizeof(DrawElementsIndirectCommand)),
-                               sizeof(DrawElementsIndirectCommand), &z);
-        }
-        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.pickCommandSsbo);
-        g->glBufferSubData(GL_SHADER_STORAGE_BUFFER,
-                           (GLintptr)(gi * sizeof(DrawElementsIndirectCommand)),
-                           sizeof(DrawElementsIndirectCommand), &z);
-    }
-    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-
+    // The upload is eager (deferGeometry=false), so every command already
+    // carries its real count/firstIndex; do not zero the commands here or the
+    // main draw would issue empty MDI calls. Residency reloads patch them
+    // back when a geometry is re-uploaded.
     _initialized = true;
     return true;
 }
@@ -926,8 +911,11 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     _lastCameraPos[2] = cameraPos[2];
 
     // On-demand GPU buffer residency (tile instance/color ranges + geometry LRU).
-    ensureResidency(g, tileActivation);
-
+    // The chunked instance pool uploads chunks itself and the geometry upload is
+    // eager, so the legacy per-tile range upload is redundant once chunks exist;
+    // running it on the 1M scene only adds stalls.
+    if (_instResidency.chunkCount == 0)
+        ensureResidency(g, tileActivation);
     const auto t0 = std::chrono::high_resolution_clock::now();
     // Time the whole cull region on the GPU: the CPU submit cost below is
     // microseconds, the dispatch execution is what actually costs frame time.
@@ -1299,8 +1287,9 @@ void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
 
     // The pick pass uses its own count/command buffers so that a click never
     // disturbs the ring slot that the main draw is about to consume.
-    // Ensure GPU data is resident for active tiles.
-    ensureResidency(g, tileActivation);
+    // Ensure GPU data is resident for active tiles (chunked pool owns this).
+    if (_instResidency.chunkCount == 0)
+        ensureResidency(g, tileActivation);
     // Picking never degrades: full geometry for every visible instance.
     resetSlot(g, _buffers.pickCountSsbo, _buffers.pickCommandSsbo);
     cull(g, viewProj, frustum, tileActivation,
