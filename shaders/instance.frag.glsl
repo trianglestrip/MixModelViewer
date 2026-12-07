@@ -6,6 +6,8 @@ flat in uint vInstanceId;
 flat in vec4 vColor;
 flat in uint vTriColorFirst;
 flat in uint vTriColorCount;
+in vec4 vClip;
+in vec4 vPrevClip;
 
 layout(std430, binding = 9) readonly buffer TriColors {
     uint triColors[];
@@ -34,11 +36,12 @@ uniform int uMono;
 // Physically based shading parameters (GGX specular + ACES tone mapping).
 uniform float uRoughness;
 uniform float uMetalness;
-uniform int uMono;      // 0 = shaded, 1 = force mono albedo
 uniform vec3 uMonoAlbedo;
 uniform bool uHasTriColors;
 
-out vec4 fragColor;
+layout(location=0) out vec4 fragColor;
+layout(location=1) out vec4 outNormal;
+layout(location=2) out vec2 outVelocity;
 
 // Feature-edge ink. Kept display-referred because the triangle pass output
 // is already sRGB-encoded; a linear value here would read almost black.
@@ -95,6 +98,14 @@ vec3 linearToSrgb(vec3 c)
 
 void main()
 {
+    vec3 Nout = normalize(vNormal);
+    if (!gl_FrontFacing) Nout = -Nout;
+    vec2 ndc = vClip.xy / max(abs(vClip.w), 1e-6);
+    vec2 prevNdc = vPrevClip.xy / max(abs(vPrevClip.w), 1e-6);
+    vec2 velocity = (ndc - prevNdc) * 0.5; // clip->uv delta
+    outNormal = vec4(Nout * 0.5 + 0.5, 1.0);
+    outVelocity = velocity;
+
     if (uEdgeMode != 0) {
         // Edges never write depth, so the depth buffer keeps the triangle
         // pass state exactly as before (frame hashes are unaffected when the

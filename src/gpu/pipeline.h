@@ -228,6 +228,8 @@ public:
     // updateHiZ() must be called after the scene draw (the viewer does it
     // right after render()), before the buffer swap.
     void setHiZEnabled(bool enabled) { _hizEnabled = enabled; }
+    void setHizRetest(bool enabled, uint32_t maxCount = 0) { _hizRetest = enabled; _hizRetestMax = maxCount; }
+    uint32_t lastHizRetestCount() const { return _lastHizRetestCount; }
     // Approximate per-instance alpha blending (unsorted, depth writes on).
     // Off by default: unsorted glass over a dark background reads as
     // missing geometry, and true sorted transparency is a roadmap item.
@@ -276,9 +278,42 @@ public:
     }
     // Test hook: min/mean/max of the AO factor texture produced by the most
     // recent render (0 = fully occluded, 1 = open sky). Used by --ssao-test.
+    // Unified render targets (forward + post-process / UE-style buffer set).
+    // Main pass can still target default framebuffer; this struct owns shared
+    // offscreen targets (color/depth/normal/velocity/ao/pingpong) for hybrid.
+    struct RenderTargets {
+        unsigned int sceneFbo = 0;
+        unsigned int colorTex = 0;    // RGBA16F
+        unsigned int depthTex = 0;    // D32F (shared: prepass/HiZ/SSAO)
+        unsigned int depthFbo = 0;
+        unsigned int normalTex = 0;   // RGBA16F (optional MRT)
+        unsigned int velocityTex = 0;  // RG16F (optional)
+        unsigned int aoTex = 0;       // R8
+        unsigned int aoBlurTex = 0;   // R8
+        unsigned int postTex = 0;     // RGBA16F ping-pong
+        unsigned int historyTex[2] = {0, 0}; // RGBA16F TAA history
+        unsigned int historyFbo[2] = {0, 0};
+        int historyIndex = 0;
+        bool historyValid = false;
+        int width = 0;
+        int height = 0;
+        bool valid() const { return width > 0 && height > 0; }
+    } _rt;
     bool readSsaoStats(osg::GLExtensions* g, float* outMin, float* outMean,
                        float* outMax);
     bool hizEnabled() const { return _hizEnabled; }
+    void setOffscreenTargets(bool enabled) { _offscreenTargets = enabled; }
+    bool offscreenTargets() const { return _offscreenTargets; }
+    void setDepthPrepass(bool enabled) { _depthPrepass = enabled; }
+    bool depthPrepass() const { return _depthPrepass; }
+    void setMrtEnabled(bool enabled) { _mrtEnabled = enabled; }
+    bool mrtEnabled() const { return _mrtEnabled; }
+    void setTaaEnabled(bool enabled) { _taaEnabled = enabled; }
+    bool taaEnabled() const { return _taaEnabled; }
+    void resetTaaHistory() { _rt.historyValid = false; }
+    void setTaaJitter(float jx, float jy, float pjx, float pjy) { _taaJitter[0]=jx; _taaJitter[1]=jy; _taaPrevJitter[0]=pjx; _taaPrevJitter[1]=pjy; }
+    void releaseOptionalGpuResources(osg::GLExtensions* g);
+    const RenderTargets& renderTargets() const { return _rt; }
     // eye is the camera position of the frame that was just drawn: the
     // pyramid is only valid for that viewpoint. When the camera moved since,
     // the tile test must not run - a stale pyramid culls tiles that are now
@@ -299,15 +334,22 @@ private:
         unsigned int hizInit = 0, hizReduce = 0, hizTest = 0;
         // SSAO: depth -> R8 AO compute, fullscreen multiply composite.
         unsigned int ssao = 0, ssaoQuad = 0;
-        int uSsaoDepth = -1, uSsaoInvViewProj = -1, uSsaoSize = -1;
+        unsigned int taa = 0;
+        int uSsaoDepth = -1, uSsaoNormal = -1, uSsaoInvViewProj = -1, uSsaoSize = -1;
         int uSsaoCameraPos = -1, uSsaoRadius = -1, uSsaoIntensity = -1;
-        int uSsaoPixelScale = -1, uSsaoAo = -1;
+        int uSsaoPixelScale = -1, uSsaoUseNormalTex = -1, uSsaoAo = -1;
+        int uTaaCurrent = -1, uTaaHistory = -1, uTaaVelocity = -1, uTaaHasHistory = -1, uTaaTexel = -1;
+        int uTaaJitterUv = -1, uTaaPrevJitterUv = -1;
         int uViewProjCull = -1, uFrustum = -1, uDisableFrustum = -1;
         int uFrustumTile = -1, uDisableFrustumTile = -1;
-        int uHasTiles = -1, uAllVisible = -1, uGroupsPerTile = -1;
+        int uHasTiles = -1, uAllVisible = -1, uRetestOccluded = -1, uGroupsPerTile = -1;
         int uTileCount = -1, uTileSize = -1, uInstanceCount = -1;
         int uActiveTiles = -1;
-        int uViewProjDraw = -1, uViewProjPick = -1, uCameraPos = -1;
+        int uViewProjDraw = -1, uPrevViewProjDraw = -1, uViewProjPick = -1, uCameraPos = -1;
+        int uChunkSizeCull = -1, uChunkCountCull = -1;
+        int uChunkSizeDraw = -1, uChunkCountDraw = -1;
+        int uInstancesRefCull = -1, uPageTableRefCull = -1, uUseBindlessCull = -1;
+        int uInstancesRefDraw = -1, uPageTableRefDraw = -1, uUseBindlessDraw = -1;
         int uHasColors = -1, uHasColorsPick = -1;
         int uRoughness = -1, uMetalness = -1;
         int uLodPx = -1, uPixelScale = -1, uCameraPosCull = -1;
@@ -369,6 +411,24 @@ private:
     float _lightDir[3] = {0.45f, 0.8f, 0.35f};
     float _lightIntensity = 2.6f;
     bool _hizEnabled = false;
+    bool _hizRetest = false;
+    uint32_t _hizRetestMax = 0; // 0 = unlimited
+    uint32_t _lastHizRetestCount = 0;
+    bool _cullRetestPass = false;
+    unsigned int _retestListSsbo = 0;
+    size_t _retestListCapacity = 0;
+    unsigned int _hizRetestBuildProgram = 0;
+    int _uRetestBuildTileCount = -1;
+    int _uRetestBuildMax = -1;
+    bool _offscreenTargets = false;
+    bool _depthPrepass = false;
+    bool _mrtEnabled = false;
+    bool _taaEnabled = false;
+    float _taaJitter[2] = {0,0};
+    float _taaPrevJitter[2] = {0,0};
+    int _uPrevViewProj = -1;
+    float _prevViewProj[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    bool _hasPrevViewProj = false;
     bool _alphaBlend = false;
     bool _edgesEnabled = false;
     DisplayMode _displayMode = DisplayMode::Shaded;
@@ -382,6 +442,7 @@ private:
     // captureDepth both sync these so neither recreates the other's target.
     int _depthW = 0;
     int _depthH = 0;
+
     // SSAO resources: R8 AO factor texture and the empty VAO used by the
     // fullscreen composite triangle.
     bool _ssaoEnabled = false;
@@ -391,8 +452,11 @@ private:
     int _ssaoH = 0;
     unsigned int _emptyVao = 0;
     bool captureDepth(osg::GLExtensions* g, int width, int height);
+    void resolveTaa(osg::GLExtensions* g, int width, int height);
     void renderSsao(osg::GLExtensions* g, int width, int height,
                     const float viewProj[16], const float cameraPos[3]);
+    bool ensureRenderTargets(osg::GLExtensions* g, int width, int height);
+    void destroyRenderTargets(osg::GLExtensions* g);
     unsigned int _hizTex[8] = {};
     bool createHiZ(osg::GLExtensions* g, int width, int height);
     void destroyHiZ(osg::GLExtensions* g);
@@ -408,6 +472,7 @@ private:
     int _uDisableFrustumTile = -1;
     int _uHasTiles = -1;
     int _uAllVisible = -1;
+    int _uRetestOccluded = -1;
     int _uGroupsPerTile = -1;
     int _uTileCount = -1;
     int _uTileSize = -1;
@@ -420,6 +485,10 @@ private:
     bool _sceneBoxValid = false;
     int _uActiveTiles = -1;
     int _uViewProjDraw = -1;
+    int _uChunkSizeCull = -1, _uChunkCountCull = -1;
+    int _uChunkSizeDraw = -1, _uChunkCountDraw = -1;
+    int _uInstancesRefCull = -1, _uPageTableRefCull = -1, _uUseBindlessCull = -1;
+    int _uInstancesRefDraw = -1, _uPageTableRefDraw = -1, _uUseBindlessDraw = -1;
     int _uViewProjPick = -1;
     int _uCameraPos = -1;
     // Draw-path vertex-color gate (uHasColors). Resolved on every program
@@ -469,6 +538,7 @@ private:
     int _tileMaskSlot = 0;
     bool _tileMaskValid = false;
     std::vector<uint32_t> _tileMaskStaging;
+    std::vector<uint8_t> _lastTileVisibleMask; // decoded 0/1 per tile (for retest)
 
     // GPU timing of the cull region. A small ring of GL_TIME_ELAPSED query
     // objects; a result is only read once the GPU has passed it, so the
@@ -491,6 +561,97 @@ private:
     int _tsSlot = 0;
     bool _timerActive = false;
 
+    // Bindless buffer (NV_shader_buffer_load). Default-enabled when supported.
+    bool _bindlessBufferSupported = false;
+    uint64_t _instanceBufferAddr = 0;
+    uint64_t _pageTableBufferAddr = 0;
+
+public:
+    struct InstanceResidencyManager {
+        uint32_t chunkSize = 65536;
+        uint32_t chunkCount = 0;
+        uint32_t slotCount = 0; // resident pool slots (==chunkCount when uncapped)
+        std::vector<int32_t> slotOfChunk;   // -1 = not resident
+        std::vector<int32_t> chunkOfSlot;   // -1 = free
+        std::vector<uint64_t> lastUse;
+        uint64_t tick = 0;
+        uint64_t loads = 0;
+        uint64_t evictions = 0;
+        uint64_t reloads = 0;
+        uint32_t maxLoadsPerFrame = 0; // 0 = unlimited
+        uint32_t loadsThisFrame = 0;
+        uint32_t pendingChunks = 0; // needed but deferred this frame
+        uint64_t uploads = 0;
+        uint64_t uploadBytes = 0;
+        uint64_t fenceCompleted = 0;
+        double lastUploadMs = 0.0;
+        double frameUploadMs = 0.0;
+        uint64_t pendingBytes = 0;
+        uint32_t queuedChunks = 0;
+        size_t residentChunks() const { size_t n=0; for(auto v:slotOfChunk) if(v>=0) ++n; return n; }
+        size_t residentBytes() const { return residentChunks() * (size_t)chunkSize * sizeof(InstanceRecord); }
+        size_t poolBytes() const { return (size_t)slotCount * (size_t)chunkSize * sizeof(InstanceRecord); }
+    };
+    const InstanceResidencyManager& instanceResidency() const { return _instResidency; }
+    uint32_t ensureInstanceChunksResident(osg::GLExtensions* g, uint32_t begin, uint32_t end);
+    uint32_t ensureChunksForActivation(osg::GLExtensions* g, const fvm::Model& model, const std::vector<uint8_t>& activation);
+    void setInstancePoolSlots(uint32_t slots); // 0 = all
+    void configureInstanceResidency(uint32_t chunkSize, uint32_t maxSlots);
+    void setInstanceMaxLoadsPerFrame(uint32_t n) { _instResidency.maxLoadsPerFrame = n; }
+private:
+    InstanceResidencyManager _instResidency;
+    const fvm::Instance* _instSrc = nullptr;
+    uint32_t _instSrcCount = 0;
+    const fvm::TileRecord* _tileSrc = nullptr;
+    uint32_t _tileSrcCount = 0;
+    unsigned int _uploadPbo[2] = {0, 0};
+    void* _uploadFence[2] = {nullptr, nullptr};
+    void* _uploadPboPtr[2] = {nullptr, nullptr};
+    size_t _uploadPboBytes[2] = {0, 0};
+    int _uploadPboSlot = 0;
+    std::vector<uint32_t> _instUploadQueue; // explicit chunk queue
+
+public:
+    struct GeometryResidencyManager {
+        bool resident = true;
+        size_t bytes = 0;
+        uint64_t loads = 0;
+        uint64_t evictions = 0;
+        // Chunked slab residency (real VRAM-bounded when enabled).
+        bool chunked = false;
+        uint32_t chunkGeom = 64; // geometries per chunk
+        uint32_t chunkCount = 0;
+        uint32_t slotCount = 0;
+        std::vector<int32_t> slotOfChunk;
+        std::vector<int32_t> chunkOfSlot;
+        std::vector<uint64_t> lastUse;
+        uint64_t tick = 0;
+        size_t residentChunkCount = 0;
+        size_t slabVertexBytes = 0;
+        size_t slabIndexBytes = 0;
+    };
+    struct GeomChunkInfo { uint32_t firstGeom=0; uint32_t geomCount=0; uint32_t vertexStart=0; uint32_t vertexCount=0; uint32_t indexStart=0; uint32_t indexCount=0; uint32_t edgeStart=0; uint32_t edgeCount=0; };
+    std::vector<GeomChunkInfo> _geomChunks;
+    std::vector<GeometryRecord> _geomRecordsOrig;
+    const GeometryResidencyManager& geometryResidency() const { return _geomResidency; }
+    bool ensureGeometryResident(osg::GLExtensions* g);
+    void evictGeometryBuffers(osg::GLExtensions* g);
+    void setGeometryBudgetMb(int mb) { _geomBudgetMb = mb; }
+    void configureGeometrySlab(uint32_t chunkGeomCount, uint32_t maxSlots);
+    bool initGeometrySlab(osg::GLExtensions* g, uint32_t chunkGeomCount, uint32_t maxSlots);
+    bool ensureGeometryChunkResident(osg::GLExtensions* g, uint32_t chunkIdx);
+    uint32_t ensureGeometryForActive(osg::GLExtensions* g, const std::vector<uint8_t>& tileActivation);
+private:
+    GeometryResidencyManager _geomResidency;
+    int _geomBudgetMb = 0;
+    bool _geomBudgetEvicted = false;
+public:
+    bool geomBudgetEvicted() const { return _geomBudgetEvicted; }
+    void setGeomBudgetEvicted(bool v) { _geomBudgetEvicted = v; }
+private:
+
+    // --- Upstream geometry/tile residency (kept alongside the chunked
+    // instance pool so both paths remain available). ---
     // --- GPU buffer residency (P1 out-of-core) -----------------------------
     // Geometry data uploaded on demand; evicted by LRU when budget exceeded.
     // Tile instance/color ranges uploaded on demand when tile activated, marked
@@ -590,6 +751,11 @@ public:
     // off-screen tiles, so nothing pops; turning back re-streams them.
     void setMaxActive(size_t maxActive) { _maxActive = maxActive; }
     void setEvictGraceSeconds(double s) { _evictGraceSeconds = s; }
+    // Hard cap mode: when over cap, evict off-frustum tiles immediately (no
+    // 3s grace) so the cap is meaningful under camera motion. On-screen tiles
+    // are still protected to avoid popping.
+    void setHardMaxActive(bool enabled) { _hardMaxActive = enabled; }
+    bool hardMaxActive() const { return _hardMaxActive; }
     size_t evictedTilesLastUpdate() const { return _evictedLastUpdate; }
     size_t evictedTilesTotal() const { return _evictedTotal; }
 
@@ -617,6 +783,20 @@ public:
     // Not-yet-active tiles currently carrying mask==0: the deferred backlog
     // the second pass still has to activate. 0 when no hint is set.
     size_t occludedDeferredTiles() const { return _occludedDeferred; }
+    // 2-phase HZB scheduling: tiles rejected by stale HZB are kept as
+    // candidates and rescued (promoted to pass 1) when a fresh pyramid marks
+    // them visible. Candidate count is telemetry.
+    size_t occlusionCandidateTiles() const { return _occlusionCandidates; }
+    // Cost-weighted budget: consume budget by estimated render cost
+    // (triangle-weighted) instead of raw instance count.
+    void setCostWeightedBudget(bool enabled) { _costWeightedBudget = enabled; }
+    bool costWeightedBudget() const { return _costWeightedBudget; }
+    enum class Residency : uint8_t { Unloaded = 0, Prefetched = 1, Resident = 2, Evictable = 3 };
+    Residency tileResidency(uint32_t tile) const {
+        return tile < _tileResidency.size() ? static_cast<Residency>(_tileResidency[tile]) : Residency::Unloaded;
+    }
+    size_t residentTileCount() const { return _residentTiles; }
+    size_t prefetchedTileCount() const { return _prefetchedTiles; }
 
     const std::vector<uint8_t>& update(const float eye[3]);
     size_t activeInstanceCount() const { return _activeInstances; }
@@ -632,6 +812,8 @@ private:
     double _evictGraceSeconds = 3.0;
     size_t _evictedLastUpdate = 0;
     size_t _evictedTotal = 0;
+    bool _hardMaxActive = false;
+    bool _costWeightedBudget = false;
     uint64_t _frameIndex = 0;
     // Wall-clock time (seconds) each tile was last inside the frustum. Time,
     // not frame count: a 10M scene runs at ~14 fps, so a frame-based grace
@@ -665,6 +847,14 @@ private:
     std::vector<uint8_t> _tileOcclusionMask;
     bool _hasOcclusionMask = false;
     size_t _occludedDeferred = 0;
+    size_t _occlusionCandidates = 0;
+    // Per-tile estimated render cost (triangle-weighted units). Used when
+    // cost-weighted budget is enabled; falls back to instance count.
+    std::vector<uint32_t> _tileCost;
+    // Residency state machine per tile (Unloaded/Prefetched/Resident/Evictable).
+    std::vector<uint8_t> _tileResidency;
+    size_t _residentTiles = 0;
+    size_t _prefetchedTiles = 0;
     float _viewProj[16] = {};
     float _frustum[24] = {}; // 6 planes, Gribb-Hartmann, normalized
     int _viewportW = 0;

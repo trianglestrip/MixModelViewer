@@ -332,6 +332,25 @@ bool writeModel(const std::string& path, const ModelBuild& build, std::string* e
         plans.push_back({kSectionTriColors, sizeof(uint32_t), build.triColors.size(),
                          build.triColors.size() * sizeof(uint32_t)});
     }
+
+    std::vector<uint8_t> sceneNodeBlob;
+    if (!build.sceneNodes.empty() && build.instanceNodeIds.size() == build.instances.size()) {
+        SceneNodeSectionHeader sh{};
+        sh.nodeCount = static_cast<uint32_t>(build.sceneNodes.size());
+        sh.namesBytes = static_cast<uint32_t>(build.sceneNodeNames.size());
+        sh.instanceCount = static_cast<uint32_t>(build.instanceNodeIds.size());
+        const size_t bytes = sizeof(SceneNodeSectionHeader)
+            + (size_t)sh.nodeCount * sizeof(SceneNodeRecord)
+            + sh.namesBytes
+            + (size_t)sh.instanceCount * sizeof(int32_t);
+        sceneNodeBlob.resize(bytes);
+        uint8_t* p = sceneNodeBlob.data();
+        std::memcpy(p, &sh, sizeof(sh)); p += sizeof(sh);
+        std::memcpy(p, build.sceneNodes.data(), (size_t)sh.nodeCount * sizeof(SceneNodeRecord)); p += (size_t)sh.nodeCount * sizeof(SceneNodeRecord);
+        if (sh.namesBytes) { std::memcpy(p, build.sceneNodeNames.data(), sh.namesBytes); p += sh.namesBytes; }
+        std::memcpy(p, build.instanceNodeIds.data(), (size_t)sh.instanceCount * sizeof(int32_t));
+        plans.push_back({kSectionSceneNodes, 1, sceneNodeBlob.size(), sceneNodeBlob.size()});
+    }
     const size_t kSectionCount = plans.size();
 
     Header header;
@@ -410,6 +429,8 @@ bool writeModel(const std::string& path, const ModelBuild& build, std::string* e
         writeBlob(build.triColorRanges.data(), build.triColorRanges.size() * sizeof(EdgeRange));
         writeBlob(build.triColors.data(), build.triColors.size() * sizeof(uint32_t));
     }
+    if (!sceneNodeBlob.empty())
+        writeBlob(sceneNodeBlob.data(), sceneNodeBlob.size());
 
     file.flush();
     if (!file)
@@ -480,6 +501,7 @@ bool Model::open(const std::string& path, std::string* error)
     const SectionEntry* edgeIndicesSec = nullptr;
     const SectionEntry* triColorRangesSec = nullptr;
     const SectionEntry* triColorsSec = nullptr;
+    const SectionEntry* sceneNodesSec = nullptr;
 
     for (uint32_t i = 0; i < _header.sectionCount; ++i)
     {
@@ -508,6 +530,7 @@ bool Model::open(const std::string& path, std::string* error)
         case kSectionEdgeIndices: edgeIndicesSec = &entry; break;
         case kSectionTriColorRanges: triColorRangesSec = &entry; break;
         case kSectionTriColors: triColorsSec = &entry; break;
+        case kSectionSceneNodes: sceneNodesSec = &entry; break;
         default: break;
         }
     }
@@ -609,6 +632,27 @@ bool Model::open(const std::string& path, std::string* error)
     _normals = reinterpret_cast<const int8_t*>(base + normals->offset);
     _indices = reinterpret_cast<const uint32_t*>(base + indices->offset);
 
+    if (sceneNodesSec && sceneNodesSec->size >= sizeof(SceneNodeSectionHeader)) {
+        const auto* sh = reinterpret_cast<const SceneNodeSectionHeader*>(base + sceneNodesSec->offset);
+        const size_t need = sizeof(SceneNodeSectionHeader)
+            + (size_t)sh->nodeCount * sizeof(SceneNodeRecord)
+            + (size_t)sh->namesBytes
+            + (size_t)sh->instanceCount * sizeof(int32_t);
+        if (sh->nodeCount > 0 && sceneNodesSec->size >= need) {
+            const uint8_t* p = base + sceneNodesSec->offset + sizeof(SceneNodeSectionHeader);
+            _sceneNodes = reinterpret_cast<const SceneNodeRecord*>(p);
+            _sceneNodeCount = sh->nodeCount;
+            p += (size_t)sh->nodeCount * sizeof(SceneNodeRecord);
+            _sceneNodeNames = reinterpret_cast<const char*>(p);
+            _sceneNodeNamesBytes = sh->namesBytes;
+            p += sh->namesBytes;
+            _instanceNodeIds = reinterpret_cast<const int32_t*>(p);
+            if (sh->instanceCount != _header.instanceCount) {
+                _sceneNodes = nullptr; _sceneNodeCount = 0; _sceneNodeNames = nullptr; _sceneNodeNamesBytes = 0; _instanceNodeIds = nullptr;
+            }
+        }
+    }
+
     return true;
 }
 
@@ -659,7 +703,9 @@ GeometryView Model::geometry(size_t index) const
     {
         const EdgeRange& er = _edgeRanges[index];
         view.edges = _edgeIndices + er.first;
-        view.edgeCount = er.count;
+        // EdgeRange::count counts uint32 indices (2 per edge); consumers use
+        // GeometryView::edgeCount as an edge count and multiply by two.
+        view.edgeCount = er.count / 2;
     }
     for (int c = 0; c < 3; ++c)
     {

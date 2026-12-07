@@ -1,4 +1,5 @@
 #version 460 core
+#extension GL_ARB_bindless_texture : require
 
 // SSAO composite: multiplies the finished scene by the AO factor.
 //
@@ -7,7 +8,7 @@
 // is needed, which keeps the deferred-style effect out of the main pass.
 
 in vec2 vUv;
-uniform sampler2D uAo;
+layout(bindless_sampler) uniform sampler2D uAo;
 out vec4 fragColor;
 
 void main()

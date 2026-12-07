@@ -116,6 +116,14 @@ struct UploadedBuffers
     // so this is the reference for the count validation pass.
     std::vector<uint32_t> geometryCapacity;
 
+    // --- Virtualized instance residency (scheme 1: page table + resident pool) ---
+    // instanceSsbo is the RESIDENT POOL (slots * chunkSize instances).
+    // pageTableSsbo maps chunk -> slot index (-1 if not resident).
+    unsigned int pageTableSsbo = 0;
+    uint32_t chunkSize = 0;
+    uint32_t chunkCount = 0;
+    uint32_t residentSlots = 0; // pool slots
+
     // --- Interaction LOD proxy (PARITY_ROADMAP 8.2 P0) --------------------
     // 24-vertex unit cube in its own VAO/VBO/EBO; the file-backed buffers
     // above are never touched. Corners are encoded exactly like model
@@ -173,6 +181,8 @@ struct UploadedBuffers
 // caller may unmap right after this call returns.
 // deferGeometry=true: allocate geometry/instance buffers but defer data upload;
 // Pipeline::ensureResidency() uploads on demand (LRU eviction supported).
+bool uploadGeometryBuffers(osg::GLExtensions* g, const fvm::Model& model, UploadedBuffers* out);
+void destroyGeometryBuffers(osg::GLExtensions* g, UploadedBuffers* out);
 bool upload(osg::GLExtensions* g, const fvm::Model& model,
             UploadedBuffers* out, std::string* error,
             bool deferGeometry = false);

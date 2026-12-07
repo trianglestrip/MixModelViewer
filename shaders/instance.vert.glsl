@@ -1,4 +1,6 @@
 #version 460 core
+#extension GL_NV_gpu_shader5 : require
+#extension GL_NV_shader_buffer_load : require
 
 // GPU-driven vertex stage.
 //
@@ -65,14 +67,27 @@ layout(std430, binding = 9) readonly buffer TriColors {
 layout(std430, binding = 10) readonly buffer ProxyList {
     uint proxy[];
 };
+// Virtualized instance residency (scheme 1): page table maps instance chunk -> resident slot.
+// When uChunkCount==0 residency is disabled and indexing is direct.
+layout(std430, binding = 12) readonly buffer PageTable {
+    int chunkSlot[];
+};
+// Bindless buffer pointers (NV_shader_buffer_load).
+uniform uint* uInstancePtr;
+uniform int*  uPageTablePtr;
+uniform uint  uUseBindlessBuffers;
 
 uniform mat4 uViewProj;
+uniform vec2 uJitterNdc; // TAA subpixel jitter (NDC)
+uniform mat4 uPrevViewProj;
 uniform bool uHasColors;
 uniform bool uHasTriColors;
 // 0 = proxy pass: resolve instances through the shared below-threshold
 // list (the proxy command carries baseInstance = 0, so gl_BaseInstance and
 // the compact-list path are meaningless there). -1 = full-geometry pass.
 uniform int uProxyDraw = -1;
+uniform uint uChunkSize;
+uniform uint uChunkCount;
 
 out vec3 vNormal;
 out vec3 vWorldPos;
@@ -80,6 +95,8 @@ flat out uint vInstanceId;
 flat out vec4 vColor;
 flat out uint vTriColorFirst;
 flat out uint vTriColorCount;
+out vec4 vClip;
+out vec4 vPrevClip;
 
 mat3 quatToMat3(vec4 q)
 {
@@ -115,6 +132,27 @@ vec3 srgbToLinear(vec3 c)
     return mix(higher, lower, vec3(cutoff));
 }
 
+InstanceRecord loadInst(uint idx) {
+    if (uUseBindlessBuffers != 0u) {
+        uint b = idx * 12u; // 48 bytes / 4
+        InstanceRecord r;
+        r.q = vec4(uintBitsToFloat(uInstancePtr[b+0u]), uintBitsToFloat(uInstancePtr[b+1u]),
+                   uintBitsToFloat(uInstancePtr[b+2u]), uintBitsToFloat(uInstancePtr[b+3u]));
+        r.t = vec3(uintBitsToFloat(uInstancePtr[b+4u]), uintBitsToFloat(uInstancePtr[b+5u]),
+                   uintBitsToFloat(uInstancePtr[b+6u]));
+        r.scale = uintBitsToFloat(uInstancePtr[b+7u]);
+        r.geometryId = uInstancePtr[b+8u];
+        r.visible    = uInstancePtr[b+9u];
+        r.propertyId = uInstancePtr[b+10u];
+        r.tileId     = uInstancePtr[b+11u];
+        return r;
+    }
+    return instances[idx];
+}
+int loadPageSlot(uint c) {
+    if (uUseBindlessBuffers != 0u) return uPageTablePtr[c];
+    return chunkSlot[c];
+}
 void main()
 {
     // baseInstance carries the geometry id (see Pipeline::upload).
@@ -122,7 +160,19 @@ void main()
     uint instanceIndex = uProxyDraw >= 0
         ? proxy[1u + uint(gl_InstanceID)]
         : visibleIndex[geomOffset[geometryId] + uint(gl_InstanceID)];
-    InstanceRecord inst = instances[instanceIndex];
+    uint fetchIndex = instanceIndex;
+    if (uChunkCount > 0u) {
+        uint chunk = instanceIndex / uChunkSize;
+        uint local = instanceIndex - chunk * uChunkSize;
+        int slot = (chunk < uChunkCount) ? loadPageSlot(chunk) : -1;
+        if (slot < 0) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // culled/missing chunk fallback
+            vNormal = vec3(0.0,0.0,1.0); vWorldPos = vec3(0.0); vInstanceId = instanceIndex; vColor = vec4(0.0); vClip = vec4(0.0); vPrevClip = vec4(0.0);
+            return;
+        }
+        fetchIndex = uint(slot) * uChunkSize + local;
+    }
+    InstanceRecord inst = loadInst(fetchIndex);
 
     // Both paths resolve the geometry through the instance record: for the
     // full-geometry pass inst.geometryId == geometryId == gl_BaseInstance
@@ -163,9 +213,13 @@ void main()
 
     mat3 R = quatToMat3(inst.q);
     vec3 world = R * (position * inst.scale) + inst.t;
-    gl_Position = uViewProj * vec4(world, 1.0);
+    vec4 clip = uViewProj * vec4(world, 1.0);
+    clip.xy += uJitterNdc * clip.w;
+    gl_Position = clip;
 
     vNormal = normalize(R * normal);
     vWorldPos = world;
     vInstanceId = instanceIndex;
+    vClip = clip;
+    vPrevClip = uPrevViewProj * vec4(world, 1.0);
 }

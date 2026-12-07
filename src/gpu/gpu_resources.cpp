@@ -18,7 +18,7 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
                                     tileSsbo, tileVisibleSsbo, tileActivationSsbo,
                                     proxySsbo, lodCountSsbo,
                                     cubePositionVbo, cubeNormalVbo, cubeEbo,
-                                    proxyListSsbo};
+                                    proxyListSsbo, pageTableSsbo};
     for (unsigned int b : buffers)
     {
         if (b) g->glDeleteBuffers(1, &b);
@@ -43,6 +43,10 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
     tileSsbo = tileVisibleSsbo = tileActivationSsbo = proxySsbo = lodCountSsbo = 0;
     cubeVao = cubePositionVbo = cubeNormalVbo = cubeEbo = 0;
     proxyListSsbo = 0;
+    pageTableSsbo = 0;
+    chunkSize = 0;
+    chunkCount = 0;
+    residentSlots = 0;
     tileCount = 0;
 }
 
@@ -60,6 +64,47 @@ unsigned int makeBuffer(osg::GLExtensions* g, GLenum target,
 }
 
 } // namespace
+
+bool uploadGeometryBuffers(osg::GLExtensions* g, const fvm::Model& model, UploadedBuffers* out)
+{
+    if (!out->positionVbo) out->positionVbo = makeBuffer(g, GL_ARRAY_BUFFER, model.positionBytes(), model.positionsBase(), GL_STATIC_DRAW);
+    if (!out->normalVbo) out->normalVbo = makeBuffer(g, GL_ARRAY_BUFFER, model.normalBytes(), model.normalsBase(), GL_STATIC_DRAW);
+    if (!out->ebo) out->ebo = makeBuffer(g, GL_ELEMENT_ARRAY_BUFFER, model.indexBytes(), model.indicesBase(), GL_STATIC_DRAW);
+    if (!out->vao) g->glGenVertexArrays(1, &out->vao);
+    g->glBindVertexArray(out->vao);
+    g->glBindBuffer(GL_ARRAY_BUFFER, out->positionVbo);
+    g->glEnableVertexAttribArray(0);
+    g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
+    g->glBindBuffer(GL_ARRAY_BUFFER, out->normalVbo);
+    g->glEnableVertexAttribArray(1);
+    g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
+    g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out->ebo);
+    g->glBindVertexArray(0);
+    if (out->hasEdges && model.edgeBytes() > 0 && model.edgesBase()) {
+        if (!out->edgeEbo) out->edgeEbo = makeBuffer(g, GL_ELEMENT_ARRAY_BUFFER, model.edgeBytes(), model.edgesBase(), GL_STATIC_DRAW);
+        if (!out->edgeVao) g->glGenVertexArrays(1, &out->edgeVao);
+        g->glBindVertexArray(out->edgeVao);
+        g->glBindBuffer(GL_ARRAY_BUFFER, out->positionVbo);
+        g->glEnableVertexAttribArray(0);
+        g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
+        g->glBindBuffer(GL_ARRAY_BUFFER, out->normalVbo);
+        g->glEnableVertexAttribArray(1);
+        g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
+        g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out->edgeEbo);
+        g->glBindVertexArray(0);
+    }
+    return out->positionVbo != 0 && out->normalVbo != 0 && out->ebo != 0 && out->vao != 0;
+}
+
+void destroyGeometryBuffers(osg::GLExtensions* g, UploadedBuffers* out)
+{
+    if (!g || !out) return;
+    if (out->vao) { g->glDeleteVertexArrays(1, &out->vao); out->vao = 0; }
+    if (out->edgeVao) { g->glDeleteVertexArrays(1, &out->edgeVao); out->edgeVao = 0; }
+    const unsigned int bufs[] = {out->positionVbo, out->normalVbo, out->ebo, out->edgeEbo};
+    for (unsigned int b : bufs) { if (b) g->glDeleteBuffers(1, &b); }
+    out->positionVbo = out->normalVbo = out->ebo = out->edgeEbo = 0;
+}
 
 bool upload(osg::GLExtensions* g, const fvm::Model& model,
             UploadedBuffers* out, std::string* error,
@@ -292,10 +337,27 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
 
     // The instance array has exactly the std430 layout of InstanceRecord, so
     // the mapped bytes go straight to the GPU with no conversion step.
-    out->instanceSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                   model.instanceBytes(),
-                                   deferGeometry ? nullptr : static_cast<const void*>(instances),
-                                   GL_DYNAMIC_DRAW);
+    // Virtualized residency (scheme 1): instance pool is chunked; page table maps
+    // chunk -> resident slot. Default = identity (all resident), same layout as before.
+    const uint32_t chunkSize = 65536u;
+    const uint32_t chunkCount = static_cast<uint32_t>((std::max<size_t>(1, model.instanceCount()) + chunkSize - 1) / chunkSize);
+    out->chunkSize = chunkSize;
+    out->chunkCount = chunkCount;
+    out->residentSlots = chunkCount;
+    const size_t poolBytes = static_cast<size_t>(chunkCount) * chunkSize * sizeof(InstanceRecord);
+    out->instanceSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER, poolBytes, nullptr, GL_DYNAMIC_DRAW);
+    if (out->instanceSsbo && model.instanceBytes() > 0 && instances) {
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, out->instanceSsbo);
+        g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, model.instanceBytes(), instances);
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    }
+    {
+        std::vector<int32_t> pageTable(chunkCount);
+        for (uint32_t i = 0; i < chunkCount; ++i) pageTable[i] = static_cast<int32_t>(i); // identity
+        out->pageTableSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                        pageTable.size() * sizeof(int32_t),
+                                        pageTable.data(), GL_DYNAMIC_DRAW);
+    }
     out->compactSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
                                    static_cast<size_t>(running) * sizeof(uint32_t),
                                    nullptr, GL_DYNAMIC_DRAW);

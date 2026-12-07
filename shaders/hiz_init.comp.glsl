@@ -1,4 +1,5 @@
 #version 460
+#extension GL_ARB_bindless_texture : require
 
 // Hi-Z level 0: copy the previous frame's depth buffer into an R32F image.
 //
@@ -9,7 +10,7 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-uniform sampler2D uDepth;
+layout(bindless_sampler) uniform sampler2D uDepth;
 layout(binding = 0, r32f) writeonly uniform image2D uOut;
 uniform ivec2 uSize;
 

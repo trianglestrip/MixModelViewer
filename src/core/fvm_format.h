@@ -48,6 +48,9 @@ enum SectionKind : uint32_t
     kSectionTriColorRanges = 15,
     // Section payload: uint32 RGBA8 colors, one per triangle.
     kSectionTriColors = 16,
+    // Optional explicit scene graph: SceneNode records + name blob +
+    // per-instance node ids.
+    kSectionSceneNodes = 17,
 };
 
 // Header.flags bits. The converter writes them; the viewer reads them to
@@ -114,6 +117,24 @@ struct TileRecord
     uint32_t pad1 = 0;
 };
 static_assert(sizeof(TileRecord) == 48, "tile record must stay 48 bytes");
+
+// Optional scene graph (section kSectionSceneNodes). Source-explicit node ids.
+struct SceneNodeRecord
+{
+    int32_t parent = -1;
+    uint32_t nameOffset = 0;
+    uint32_t nameLen = 0;
+    uint32_t reserved = 0;
+};
+static_assert(sizeof(SceneNodeRecord) == 16, "scene node record must stay 16 bytes");
+
+struct SceneNodeSectionHeader
+{
+    uint32_t nodeCount = 0;
+    uint32_t namesBytes = 0;
+    uint32_t instanceCount = 0;
+    uint32_t reserved = 0;
+};
 
 // Per-tile occlusion proxy. A tile's single AABB over-covers: for a sparse
 // wall or pipe rack most of the box is empty space, so a screen-space
@@ -219,12 +240,13 @@ public:
     // mismatched color section is treated as absent rather than failing the
     // whole load.
     bool hasColors() const { return _colors && _colorCount == _header.instanceCount; }
-    // Optional feature-edge index section (kind 13): 2 u32 per edge, local to
-    // each geometry's vertex slice, concatenated in geometry order. Null when
-    // the section is absent (older v3 files).
-    const uint32_t* edgesBase() const { return _edges; }
-    bool hasEdges() const { return _edges != nullptr && _edgeBytes > 0; }
-    size_t edgeBytes() const { return _edgeBytes; }
+    // Optional scene graph (kind 17)
+    const SceneNodeRecord* sceneNodes() const { return _sceneNodes; }
+    uint32_t sceneNodeCount() const { return _sceneNodeCount; }
+    const char* sceneNodeNames() const { return _sceneNodeNames; }
+    uint32_t sceneNodeNamesBytes() const { return _sceneNodeNamesBytes; }
+    const int32_t* instanceNodeIds() const { return _instanceNodeIds; }
+    bool hasSceneNodes() const { return _sceneNodes && _sceneNodeCount > 0; }
     size_t fileSize() const { return _file.size(); }
 
     // Optional edge overlay (shaded-with-edges). Ranges parallel the geometry
@@ -232,6 +254,10 @@ public:
     const EdgeRange* edgeRanges() const { return _edgeRanges; }
     const uint32_t* edgeIndices() const { return _edgeIndices; }
     size_t edgeIndexCount() const { return _edgeIndexCount; }
+    // Whole-blob aliases used by the GPU upload paths: the edge index pool is
+    // one contiguous uint32 array regardless of the per-geometry ranges.
+    const uint32_t* edgesBase() const { return _edgeIndices; }
+    size_t edgeBytes() const { return _edgeIndexCount * sizeof(uint32_t); }
     bool hasEdges() const
     {
         return _edgeRanges && _edgeIndices && _edgeRangeCount == _header.geometryCount;
@@ -266,8 +292,11 @@ private:
     size_t _proxyCount = 0;
     const uint32_t* _colors = nullptr;
     size_t _colorCount = 0;
-    const uint32_t* _edges = nullptr;
-    size_t _edgeBytes = 0;
+    const SceneNodeRecord* _sceneNodes = nullptr;
+    uint32_t _sceneNodeCount = 0;
+    const char* _sceneNodeNames = nullptr;
+    uint32_t _sceneNodeNamesBytes = 0;
+    const int32_t* _instanceNodeIds = nullptr;
     // Geometry table entries are an implementation detail of the format; the
     // reader casts this back to the on-disk record type.
     const uint8_t* _geometryTable = nullptr;
@@ -300,8 +329,12 @@ struct GeometryBuild
     std::vector<int8_t> normals;   // 2 per vertex, oct-encoded
     std::vector<uint32_t> indices;
     std::vector<uint32_t> triColors; // RGBA8 per triangle (optional)
+    // Feature-edge index pairs (2 local vertex indices per edge). Build-time
+    // only: writeModel flattens this into ModelBuild::edgeRanges/edgeIndices.
+    std::vector<uint32_t> edges;
     float min[3] = {0, 0, 0};
     float extent[3] = {1, 1, 1};
+    int32_t materialIndex = -1; // source material index (converter only, not serialized)
 };
  
 struct PropertyBuild
@@ -330,6 +363,10 @@ struct ModelBuild
     // Optional per-face material colors (one RGBA8 per triangle).
     std::vector<EdgeRange> triColorRanges; // {first,count} per geometry
     std::vector<uint32_t> triColors;       // per-triangle RGBA8
+    // Optional explicit scene graph (source-exported). instanceNodeIds size == instances.size() or empty.
+    std::vector<SceneNodeRecord> sceneNodes;
+    std::string sceneNodeNames;
+    std::vector<int32_t> instanceNodeIds;
 };
 
 // Streams the model to disk section by section (never builds a full copy of

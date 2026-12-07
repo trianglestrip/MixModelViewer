@@ -42,12 +42,6 @@ layout(std430, binding = 9) writeonly buffer LodCounts {
 layout(std430, binding = 10) writeonly buffer ProxyList {
     uint proxy[];
 };
-// Optional edge overlay commands (same layout/count as triangle commands).
-// instanceCount is mirrored from the triangle command by the cull pass.
-layout(std430, binding = 11) buffer EdgeCommands {
-    DrawCommand edgeCommands[];
-};
-
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 void main()
@@ -69,10 +63,6 @@ void main()
     // the same launch that resets the counts clears them too.
     if (i < tileVisible.length()) {
         tileVisible[i] = 0u;
-    }
-
-    if (i < edgeCommands.length()) {
-        edgeCommands[i].instanceCount = 0u;
     }
 
     if (i < lodCounts.length()) {

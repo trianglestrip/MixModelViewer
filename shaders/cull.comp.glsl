@@ -1,4 +1,6 @@
 #version 460 core
+#extension GL_NV_gpu_shader5 : require
+#extension GL_NV_shader_buffer_load : require
 
 // Phase 2 of the two-stage cull.
 //
@@ -78,11 +80,23 @@ layout(std430, binding = 10) buffer ProxyList {
 layout(std430, binding = 11) readonly buffer Selection {
     uint selection[];
 };
+// Virtualized instance residency page table (chunk -> resident slot, -1 missing).
+layout(std430, binding = 12) readonly buffer PageTable {
+    int chunkSlot[];
+};
+// Retest pass compact list (binding 13): rejected tile ids, capped.
+layout(std430, binding = 13) readonly buffer RetestList { uint retestCount; uint retestTileIds[]; };
+// Bindless buffer pointers (NV_shader_buffer_load). When enabled, instance/page-table
+// are accessed by GPU address instead of SSBO binding.
+uniform uint* uInstancePtr;
+uniform int*  uPageTablePtr;
+uniform uint  uUseBindlessBuffers;
 
 uniform vec4 uFrustum[6];
 uniform uint uDisableFrustum;
 uniform uint uHasTiles;        // 1 = tile table present, 0 = legacy path
 uniform uint uAllVisible;      // 1 = the whole scene is inside the frustum,
+uniform uint uRetestOccluded; // 1 = second pass: process only Hi-Z-occluded tiles
                                //     tile gating is skipped in phase 2
 uniform uint uGroupsPerTile;   // ceil(tileSize / 128), workgroups per tile
 uniform uint uTileCount;       // number of tiles in the table
@@ -107,6 +121,8 @@ uniform uint uEdgeCmdBase;
 // culled in, 0 = selection is highlight-only. The selection mask lives in
 // binding 11 and is uploaded on change, never per frame.
 uniform uint uIsolate;
+uniform uint uChunkSize;
+uniform uint uChunkCount;
 
 // Tile activation flags. This used to be `uniform uint uTileActivation[1024]`,
 // but NVIDIA's GLSL->HLSL translator caps constant registers at 1024: the
@@ -201,6 +217,27 @@ void appendVisible(const InstanceRecord inst, uint i)
         atomicMax(commands[uEdgeCmdBase + g].instanceCount, slot + 1u);
 }
 
+InstanceRecord loadInst(uint idx) {
+    if (uUseBindlessBuffers != 0u) {
+        uint b = idx * 12u; // 48 bytes / 4
+        InstanceRecord r;
+        r.q = vec4(uintBitsToFloat(uInstancePtr[b+0u]), uintBitsToFloat(uInstancePtr[b+1u]),
+                   uintBitsToFloat(uInstancePtr[b+2u]), uintBitsToFloat(uInstancePtr[b+3u]));
+        r.t = vec3(uintBitsToFloat(uInstancePtr[b+4u]), uintBitsToFloat(uInstancePtr[b+5u]),
+                   uintBitsToFloat(uInstancePtr[b+6u]));
+        r.scale = uintBitsToFloat(uInstancePtr[b+7u]);
+        r.geometryId = uInstancePtr[b+8u];
+        r.visible    = uInstancePtr[b+9u];
+        r.propertyId = uInstancePtr[b+10u];
+        r.tileId     = uInstancePtr[b+11u];
+        return r;
+    }
+    return instances[idx];
+}
+int loadPageSlot(uint c) {
+    if (uUseBindlessBuffers != 0u) return uPageTablePtr[c];
+    return chunkSlot[c];
+}
 void main()
 {
     // Branch on the uniform, never on tiles.length(): the tile buffers are
@@ -219,16 +256,25 @@ void main()
         // computing the address from ids. The converter guarantees fixed-size
         // contiguous tiles, so tile t covers [t * uTileSize, (t+1) * uTileSize).
         const uint group = gl_WorkGroupID.x;
-        const uint tile = group / uGroupsPerTile;
+        uint tile = group / uGroupsPerTile;
         const uint chunk = group - tile * uGroupsPerTile;
-        if (tile >= uTileCount) return;
-        // Skipped entirely when the CPU proved the whole scene box is inside
-        // the frustum: reading tileVisible[tile] puts a dependent SSBO load
-        // at the head of every workgroup, which dominates the cost of the
-        // full-view case where every tile passes anyway.
-        if (uAllVisible == 0u && tileVisible[tile] == 0u) return;
-        if (tile >= uActiveTileCount) return;
-        if (tileActivation[tile] == 0u) return;
+        if (uRetestOccluded != 0u) {
+            // Compact rejected-tile list mode (strict cap).
+            if (tile >= retestCount) return;
+            tile = retestTileIds[tile];
+            if (tile >= uTileCount) return;
+        } else {
+            if (tile >= uTileCount) return;
+            // Skipped entirely when the CPU proved the whole scene box is inside
+            // the frustum: reading tileVisible[tile] puts a dependent SSBO load
+            // at the head of every workgroup, which dominates the cost of the
+            // full-view case where every tile passes anyway.
+            if (uAllVisible == 0u) {
+                if (tileVisible[tile] == 0u) return;
+            }
+            if (tile >= uActiveTileCount) return;
+            if (tileActivation[tile] == 0u) return;
+        }
 
         const uint first = tile * uTileSize + chunk * 128u;
         const uint inChunk = gl_LocalInvocationID.x;
@@ -240,17 +286,36 @@ void main()
         if (chunk * 128u + inChunk >= uTileSize) return;
         const uint idx = first + inChunk;
         if (idx < uInstanceCount) {
-            const InstanceRecord inst = instances[idx];
-            if (inst.visible != 0u &&
-                (uIsolate == 0u || selection[idx] != 0u))
-                appendVisible(inst, idx);
+            uint fetchIdx = idx;
+            bool resident = true;
+            if (uChunkCount > 0u) {
+                uint c = idx / uChunkSize;
+                uint lo = idx - c * uChunkSize;
+                int sl = loadPageSlot(c);
+                if (sl < 0) resident = false;
+                else fetchIdx = uint(sl) * uChunkSize + lo;
+            }
+            if (resident) {
+                const InstanceRecord inst = loadInst(fetchIdx);
+                if (inst.visible != 0u &&
+                    (uIsolate == 0u || selection[idx] != 0u))
+                    appendVisible(inst, idx);
+            }
         }
     } else {
         // Legacy path: one thread per instance over the whole array. The
         // activation gates run per thread from the instance's own tileId.
         const uint i = gl_GlobalInvocationID.x;
-        if (i < uint(instances.length())) {
-            const InstanceRecord inst = instances[i];
+        if (i < uInstanceCount) {
+            uint fetchIdx = i;
+            if (uChunkCount > 0u) {
+                uint c = i / uChunkSize;
+                uint lo = i - c * uChunkSize;
+                int sl = loadPageSlot(c);
+                if (sl < 0) return;
+                fetchIdx = uint(sl) * uChunkSize + lo;
+            }
+            const InstanceRecord inst = loadInst(fetchIdx);
             if (inst.visible == 0u) return;
             if (inst.tileId >= uActiveTileCount) return;
             if (tileActivation[inst.tileId] == 0u) return;

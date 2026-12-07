@@ -1,6 +1,6 @@
 # FVM 渲染器 - 现行实现（单一事实源）
 
-最后更新：2026-12-05（第 28 轮后）。本文只描述**当前代码如何工作**；
+最后更新：2026-12-06（第 38 轮后）。本文只描述**当前代码如何工作**；
 历史测量与逐轮证据见 `BENCHMARK.md`，差距与优先级见 `PARITY_ROADMAP.md`，
 外部资料见 `NAVISWORKS_*.md`。若本文与代码冲突，以 `src/` 与 `shaders/` 为准。
 
@@ -151,6 +151,7 @@ vec3 world    = quatToMat3(inst.q) * (position * inst.scale) + inst.t;
 | TileActivation (8) | `uint[max(T, maxTileId+1)]`，逐帧上传 |
 | LodCounts (9) | `uint[G]`，LOD 分类计数，逐帧清零 |
 | ProxyList (10) | `uint[N+1]`，元素 0 为计数，其余为实例索引 |
+| Selection (11) | `uint[N]` per-instance 选中掩码；变化时整块上传，cull/draw 共用 |
 
 激活 SSBO 按 `max(1, tileCount, maxTileId+1)` 分配：legacy 文件没有
 tile 表，但 cull 旧路径仍按 `inst.tileId` 索引激活数组；只按 `tileCount`
@@ -175,14 +176,19 @@ tile 内无可见几何。
 |---|---|---|
 | `reset.comp.glsl` | reset | 清零 counts、commands.instanceCount、tileVisible、lodCounts、proxy[0]；local 64。 |
 | `tile_cull.comp.glsl` | tileCull | phase 1：每 tile 线程，p-vertex 视锥测试写 tileVisible；local 64。 |
-| `cull.comp.glsl` | cull | phase 2：逐实例可见性/视锥/激活/LOD 路由与 compact 追加；local 128。 |
+| `cull.comp.glsl` | cull | phase 2：逐实例可见性/视锥/激活/LOD/隔离路由与 compact 追加；local 128。 |
 | `hiz_init.comp.glsl` | hizInit | 深度拷贝纹理 → R32F 金字塔 level 0；8×8。 |
 | `hiz_reduce.comp.glsl` | hizReduce | 逐级 2×2 **max** 归约；8×8。 |
 | `hiz_test.comp.glsl` | hizTest | phase 1.5：tile/代理盒投影 + 3×3 texel 最大深度测试；local 64。 |
 | `instance.vert.glsl` | draw / pick | 反量化、实例变换、逐实例颜色；普通/代理两条实例解析路径。 |
-| `instance.frag.glsl` | draw / direct | PBR：GGX + Schlick Fresnel + Smith + 半球环境光 + rim + ACES + gamma；选中 tint。 |
+| `instance.frag.glsl` | draw / direct | PBR：GGX + Schlick Fresnel + Smith + 半球环境光 + rim + ACES + gamma；按选中掩码 tint；Mono/Edge 模式分支。 |
 | `pick.frag.glsl` | pick | 输出 `instanceId + 1` 到 R32UI；0 = 背景。 |
+| `ssao.comp.glsl` | ssao | 深度重建世界坐标/法线，8 样本半球遮蔽写 R8 AO；8×8。 |
+| `ssao_quad.vert.glsl` | ssaoQuad | 全屏三角形。 |
+| `ssao_quad.frag.glsl` | ssaoQuad | 以 `DST_COLOR/ ZERO` 把 AO 乘到帧缓冲。 |
 | `direct.vert.glsl` | fbx_direct | 基线路径：float32 世界空间顶点 + 每实例命令。 |
+
+显示模式（`DisplayMode`）与特征边是输出端状态：线框用 `glPolygonMode` 包住主 pass；Mono 在 fragment 用中性 albedo；特征边在主 MDI 后追加 `GL_LINES`（独立 edge VAO，深度写入关闭、polygon offset），默认关。MSAA 走窗口像素格式 resolve；MSAA 活跃时强制关闭 Hi-Z 与 frame-hash（`BENCHMARK §41`）。
 
 ### 5.1 reset
 
@@ -231,8 +237,9 @@ tile 内无可见几何。
 
 `instance.frag.glsl`：单主光 GGX 直接光 + `(1-F)(1-metal)` 漫反射 +
 半球环境光 + Fresnel rim；ACES Narkowicz 映射；精确 linear→sRGB。
-`gl_FrontFacing` 翻转法线做双面光照兜底；`uSelectedId` 命中时向橙色
-`(1, 0.65, 0.15)` 混合 65%。透明度为近似 alpha 混合（`SRC_ALPHA,
+`gl_FrontFacing` 翻转法线做双面光照兜底；选中掩码（binding 11，按
+`instanceIndex` 读取）命中时向橙色 `(1, 0.65, 0.15)` 混合 65%；Mono 模式
+用中性灰 albedo 替换材质色。透明度为近似 alpha 混合（`SRC_ALPHA,
 ONE_MINUS_SRC_ALPHA`），深度写入保持，无排序。
 
 ### 5.4 Hi-Z
@@ -511,6 +518,9 @@ X-macro `FVM_VIEWER_FEATURES` 同时生成 enum、默认值、CLI 元数据与�
 | Present | 开 | `--no-present` | 跳过 swap，仅吞吐测量。 |
 | BackfaceCulling | 关 | `--backface` | 显式开启背面剔除；默认双面渲染（真实资产含单面片）。 |
 | AlphaBlend | 关 | `--alpha-blend` | 默认不透明渲染；开启后用近似 alpha 混合（无排序，v1 限制）。 |
+| Edges | 关 | `--edges` | 特征边叠加（独立 LINES pass，深度写入关闭）。 |
+| Msaa | 关 | `--msaa` / `--msaa-samples <n>` | 窗口 MSAA，默认 8x；激活时自动关闭 Hi-Z 与 frame-hash。 |
+| Ssao | 关 | `--ssao` / `--ssao-radius <f>` | 深度-only SSAO，默认半径 0.6 m；MSAA/线框下关闭。 |
 
 `--budget n` 会同时关闭 AIMD、JumpBurst、TargetFpsBudget；
 `--adaptive-budget` 解除此前的 `--fixed-budget`/`--budget` 钉死。
@@ -561,8 +571,10 @@ flowchart LR
   名称、键、值全是映射文件视图。
 - 隐藏/恢复：`Pipeline::setVisible` 只写该实例 48 B 记录的
   `visible` 字段（GPU SSBO，偏移 `instanceId*48 + offsetof(visible)`）。
-- 选中：`uSelectedId` 单值；fragment 对命中实例做橙色 tint。
-  多选/隔离属开放差距（`PARITY_ROADMAP §2` P1）。
+- 选中/隔离：per-instance uint 掩码 SSBO（binding 11），变化时整块上传；
+  fragment 按掩码 tint，cull 在 `uIsolate=1` 时丢弃非选中实例。交互为点击
+  替换、Ctrl+点击切换、`I` 隔离、`C` 清空、`H` 隐藏选中（`BENCHMARK §43`）。
+  矩形框选与子树选择仍为开放差距。
 
 ## 13. 内存预算
 
@@ -573,6 +585,7 @@ flowchart LR
 | Instance SSBO | `N * 48 B` = 14.9 MB |
 | Compact 索引 | `N * 4 B` = 1.2 MB |
 | ProxyList | `(N + 1) * 4 B` = 1.2 MB |
+| Selection | `N * 4 B` = 1.2 MB，per-instance 选中掩码 |
 | Colors | 可选；有颜色段时 `N * 4 B` = 1.2 MB，否则 1 条哑元（310k 实测无颜色段） |
 | 命令 + counts | 9 对缓冲（8 槽环 + pick）× `(G+1)*20 B` 与 `G*4 B`；G=1 时约 0.4 KB |
 | Tile / TileVisible / Activation | `T*(48+4+4) B`，T=303 约 17 KB |

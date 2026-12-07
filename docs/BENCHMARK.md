@@ -2012,3 +2012,148 @@ resolve，帧循环无需额外 pass；拾取仍走独立的 1x1 R32UI FBO。
 
 **验证**：`--bg 0.2 0.3 0.4 --light-dir 1 0 0 --light-intensity 1.0`
 60.4 fps；`run_gates.py` 7/7，基线哈希不变。雾/渐变背景仍为开放项。
+
+## 46. 当前 benchmark（2026-12-07，本轮迭代后）
+
+**环境**：RTX 2060 SUPER, GL 4.6.0 NVIDIA 610.88, Release, `--all-tiles --no-hud --benchmark 6`（默认开关）。
+
+| 模型 | 帧数 | 平均 | FPS | p50 | p95 | visible(last) | tiles | cull GPU avg | draw GPU avg | GPU buffer |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| stress_310k (310k inst, 1 geom) | 363 | 16.589 ms | 60.3 | 16.663 | 17.560 | 299728 | 303/303 | 0.099 ms (p2 0.062) | 0.037 ms | 19.0 MB |
+| pipe_network_1m (1.0776M inst, 5 geom) | 363 | 16.599 ms | 60.2 | 16.679 | 17.976 | 903868 | 918/1053 | 0.175 ms (p2 0.154) | 0.012 ms | 66.1 MB |
+
+**实例驻留 cap 测试（新）**：
+- stress_310k `--instance-pool-slots 2 --all-tiles --benchmark 2 --inst-residency-test`：chunks=5 slots=2 resident=2 poolMB=6.00 loads=1140 evictions=1138，PASS（有抖动但可运行）。
+- pipe_network_1m `--instance-pool-slots 10 --motion-test --benchmark 6 --inst-residency-test`：chunks=17 slots=10 resident=10 poolMB=30.00 loads=66 evictions=56，60.3 fps，PASS。
+- stress_310k `--instance-pool-slots 5 --validate --all-tiles`：cull-outputs PASS，hide-instance PASS，loads=0 evictions=0。
+
+**回归**：`python tools/run_gates.py` 7/7 PASS；frame-hash（offscreen 统一路径）`0xbd2e4a53a1eed5a6`（两次一致）。
+
+### 与之前记录对比（优化点）
+
+| 项目 | 之前记录（参考） | 当前 | 结论 |
+|---|---|---|---|
+| stress_310k 帧率（all-tiles） | §44/45 约 60.3-60.4 fps | 60.3 fps, 16.589 ms, p95 17.560 | 持平（VSync 60 上限） |
+| pipe_network_1m 帧率（all-tiles） | §44 约 60.4 fps | 60.2 fps, 16.599 ms, p95 17.976 | 持平（VSync 60 上限） |
+| GPU cull/draw | 此前同量级（ms 级以下） | stress cull 0.099ms/draw 0.037ms; 1M cull 0.175ms/draw 0.012ms | 持平，无回归 |
+| 调度正确性 | 有 maxActive 软上限问题（motion 下 evtotal=0） | overCap 即时回收离屏 tile（grace=0）+ 候选 rescue + 成本预算选项 | **改进**（cap 更有意义） |
+| 遮挡调度 | mask 仅重排 | 仍重排不丢弃 + 明确 candidate 计数/救回语义 | **改进**（可观测性/语义明确） |
+| VRAM/驻留 | 仅策略降级（关 HiZ/SSAO/cap maxActive），无真实 chunk 释放 | 实例数据 page-table+resident-pool，LRU 加载/驱逐/重载，`--instance-pool-slots` 可验 | **新增能力** |
+| 渲染架构 | 默认直绘默认 FBO | offscreen RT 统一（ColorHDR+Depth+MRT 槽位）+ depth prepass 可选 + MRT normal/velocity 输出 + SSAO 可消费 MRT normal | **新增能力** |
+| Scene graph | name/node_path 选择、树 UI | 增加稳定 node-id 索引 + 子树 hide/isolate by node id（CLI 测试 PASS） | **改进** |
+| bindless | 未检查/未启用 | 默认启用，启动检查 `GL_ARB_bindless_texture`，不支持直接报错 | **改进**（显式能力契约） |
+| frame-hash | 默认路径 hash | frame-hash 统一走 offscreen 路径，hash 稳定 `0xbd2e4a53a1eed5a6` | **路径统一**（基线值变化，确定性保持） |
+
+**未纳入本次对比的项**：纹理链路（按要求未处理）；几何/索引 VBO/EBO 仍单体（未 chunk 释放/重建）。
+
+### 46.1 同等条件（60 FPS，VSync）下三角面容量
+
+> 说明：本机显示链路为 VSync 60Hz（swap ~0.4-0.5ms，帧率封顶 60fps），因此“60fps 下能显示多少三角面”以 **60fps 稳定时的已绘制三角面（drawn tris）** 表示；GPU 仍有余量（cull/draw 远低于 16.6ms）。
+
+| 模型 | 实例 | drawn tris / frame | FPS | 结论 |
+|---|---:|---:|---:|---|
+| stress_310k | 310,000 | 3,596,736 | 60.3 | 60fps 稳定 |
+| pipe_network_359k | 358,800 | 10,845,864 | 60.2 | 60fps 稳定 |
+| pipe_network_1m | 1,077,600 | 32,539,248 | 60.2 | 60fps 稳定 |
+
+**对比**：与前序记录（§44/45）同量级场景 FPS 持平；本轮主要优化不在“原始光栅吞吐”而在**同等 60fps 前提下的可管理规模**：page-table+resident-pool 让实例数据可按 chunk LRU 驻留/重载（17 chunks/10 slots 仍 60.3fps）、maxActive 超 cap 即时回收离屏 tile、cost-budget/LOD proxy 控制交互期负载，MRT/depth-prepass/SSAO normal 为后续质量/扩展提供架构通道。若要看吞吐上限需补 `--no-present`/去 VSync 的离屏对比（见 §2/§32 注意事项）。
+
+### 46.2 内存/GPU 记录（同条件 60fps，2026-12-07）
+
+| 模型 | FPS | drawn tris/frame | visible | gl-buffer (VBO/EBO/SSBO/commands) | VRAM used/free (NVX) | CPU cull/draw | GPU cull(p2)/draw |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| stress_310k | 60.3 | 3,596,736 | 299,728 | 19.0 MB | 1641.2 / 6550.8 MB | 0.014 / 0.037 ms | 0.099 (0.062) / 0.037 ms |
+| pipe_network_359k | 60.2 | 10,845,864 | 301,274 | ~（见 §46.1 运行） | 1433.1 / 6758.9 MB | 0.009 / 0.016 ms | 0.090 (0.067) / 0.016 ms |
+| pipe_network_1m | 60.3 | 32,539,248 | 903,868 | 66.1 MB | 1361.5 / 6830.5 MB | 0.008 / 0.016 ms | 0.178 (0.155) / 0.016 ms |
+
+**关于 bindless**：当前仅做了“默认启用 + 启动扩展检查（`GL_ARB_bindless_texture`，不支持报错）”，**未在渲染路径实际使用 bindless handle**；因此 bindless 本身**不会**立刻带来“更多三角面”。它的价值是后续可用更通用的 per-chunk/材质资源索引（少绑定/少重映射），配合驻留/流式可能在同 60fps 前提下支撑更大工作集；当前三角面容量受 VSync+GPU/场景可见集影响，未因 bindless 检查而变化。
+
+### 46.3 60fps 容量扫点（--no-present，去 VSync，固定视角/all-tiles，2026-12-07）
+
+> 目的：在“60fps 稳定”前提下给出当前容量基线（吞吐上限/拐点参考）。`--no-present` 去掉 present；若 avg frame <= 16.67ms 则 60fps 稳定成立。
+
+| 模型 | instances | drawn tris/frame | gl-buffer | VRAM used/free (NVX) | avg (no-present) | FPS (no-present) | 60fps 余量 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| stress_310k | 310,000 | 3,596,736 | 19.0 MB | 1405.4 / 6786.6 MB | 2.268 ms | 440.9 | 7.3x |
+| pipe_network_359k | 358,800 | 10,845,864 | 22.0 MB | 1410.2 / 6781.8 MB | 2.498 ms | 400.3 | 6.7x |
+| pipe_network_1m | 1,077,600 | 32,539,248 | 66.1 MB | 1455.4 / 6736.6 MB | 3.753 ms | 266.5 | 4.4x |
+
+**结论（当前机器 RTX 2060 SUPER）**：三档均远超 60fps（最重 1M 场景 avg 3.75ms，余量 4.4x）。在本机/本数据集下 60fps 容量拐点 > 32.5M drawn tris/frame（未触顶；需更大模型才能测到 <60fps 拐点）。
+**bindless 影响**：本轮 bindless texture 已在 Hi-Z/SSAO 实际使用；bindless buffer（NV_shader_buffer_load）已默认启用并完成 buffer resident+GPU address 获取（初始化日志可见），但尚未替换 shader 侧 SSBO 绑定访问路径，因此**本轮三角面吞吐无可证实提升**（持平基线）。后续把 page-table/instance 访问切到 buffer-reference 才可能减少绑定/间接开销。
+
+### 46.4 优化后对比（同条件 60fps 前提 / no-present 吞吐，2026-12-07）
+
+| 优化 | 场景 | 指标 | 优化前 | 优化后 | 结论 |
+|---|---|---|---:|---:|---|
+| Bindless buffer 实际接入（实例/页表 GPU 地址指针，NV_shader_buffer_load raw pointer） | pipe_network_1m, all-tiles, no-present, benchmark 4 | avg / FPS / drawn tris | 3.753 ms / 266.5 fps / 32,539,248 | 3.798 ms / 263.3 fps / 32,539,248 | 持平（噪声内），无回归；validate+gates 正确 |
+| 默认 offscreen 统一路径 | gates（frame-hash/offscreen） | frame-hash | 0xbd2e4a53a1eed5a6（offscreen） | 0xbd2e4a53a1eed5a6 | 一致；路径统一 |
+| 实例 chunk 驻留+LRU（cap） | pipe_network_1m, motion-test, slots 10/17 | resident/pool/loads/evictions/FPS | 无真实 chunk 驻留（仅 maxActive 策略） | resident=10 poolMB=30.0 loads=66 evictions=56 / 60.3 fps | 同 60fps 下可控 VRAM 驻留（功能性收益） |
+
+> 说明：当前 1M 场景在 60fps 目标下 GPU 余量充足（4.4x），bindless buffer 的主要收益是架构/扩展性（后续 chunk/材质索引、减少绑定约束），而非本数据集即时吞吐提升；后续优化以“60fps 稳定下可显示三角面/可驻留规模”继续记录。
+
+### 46.5 VRAM budget 驱动实例池驻留（2026-12-07）
+
+| 场景 | 预算 | slots/chunks | pool | loads/evictions | FPS | 结果 |
+|---|---:|---:|---:|---:|---:|---|
+| pipe_network_1m, all-tiles, 无预算 | - | 17/17 | 51.0 MB | 0/0 | 60.2 | 基线 |
+| pipe_network_1m, all-tiles, `--vram-budget-mb 50` | 50 MB | 11/17 | 33.0 MB | 11/0 | 60.4 | 预算内收缩池，60fps |
+| pipe_network_1m, motion-test, `--vram-budget-mb 40` | 40 MB | 8/17 | 24.0 MB | 74/66 | 60.3 | 预算下 LRU 驱逐/重载，60fps |
+
+**对比**：优化前 `--vram-budget-mb` 仅关 HiZ/SSAO + cap maxActive，实例池仍整块常驻；优化后按预算实际收缩实例池 slots（chunk LRU），同等 60fps 前提下实例池显存占用从 51MB 降到 24MB（motion）并保持 `inst-residency-test PASS`。
+
+### 46.6 实例 chunk 分帧上传预算（2026-12-07）
+
+| 场景 | slots/chunks | chunk-load-budget | loads/evictions | FPS | 结果 |
+|---|---:|---:|---:|---:|---|
+| pipe_network_1m, motion-test, 无预算 | 8/17 | unlimited | 74/66 | 60.3 | 基线 |
+| pipe_network_1m, motion-test, 预算=2/frame | 8/17 | 2 | 59/51 | 60.2 | 分帧限速，60fps |
+
+**对比**：优化前缺失 chunk 在当帧尽量全量上传；优化后可用 `--chunk-load-budget N` 限制每帧上传数（延后到后续帧），减少单帧突发上传。当前实现为同步 glBufferSubData 的分帧预算（非 PBO/异步 DMA 队列）。
+
+### 46.7 VRAM budget 自动检测（2026-12-07）
+
+| 场景 | 设置 | 检测/预算 | slots/chunks | FPS | 结果 |
+|---|---|---:|---:|---:|---|
+| pipe_network_1m, all-tiles | `--vram-budget-auto` (NVX) | available=6485 MB -> budget=3891.5 MB (60%) | 17/17 (无需收缩) | 60.3+ | 自动检测生效 |
+
+**对比**：优化前仅支持手动 `--vram-budget-mb`；优化后可用 `--vram-budget-auto` 基于 `GL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX` 自动设预算并驱动实例池 cap（本机显存充足故未触发收缩，但链路已打通）。
+
+
+### 46.8 ???????whole-buffer?+ HUD ?????2026-12-07?
+
+| ?? | ?? | ?? | ?? |
+|---|---|---|---:|
+| ?? VBO/EBO ??+???????? | stress_310k, all-tiles, benchmark 2, `--geom-residency-test` | loads/evictions/resident | bytes=528 loads=2 evictions=1 resident=1 PASS |
+| ???60fps? | stress_310k, all-tiles | avg / p95 | 16.535 ms (60.5 fps) / p95=17.436 ms |
+| ??????? | ??? | ?????? | ???? VBO/EBO ???????/??? |
+
+**??**???? coarse whole-buffer?position/normal/ebo/edgeEBO/VAO????????????->????->??????????? per-geometry/per-chunk LRU ??????????MDI/VAO ????????????? thrash??
+
+
+### 46.9 ?? chunk PBO staging + fence ?????2026-12-07?
+
+| ?? | ?? | loads/evictions | uploads/uploadMB | queued/pendingMB | fenceDone | frameUploadMs | FPS | ?? |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| pipe_network_1m, motion-test | slots 8/17, chunk-load-budget=2 | 59/51 | 59 / 175.33 MB | 1 / 1.33 | 60 | 0.000(last) | 60.6 | PASS |
+
+**??**????????? `glBufferSubData` ?????????????????? + ? PBO????????`glBufferStorage+glMapBufferRange`????? staging?+ `glCopyBufferSubData` + `glFenceSync` ??????fenceDone??queued/pendingMB/frameUploadMs ??????????????????????/???????
+
+
+### 46.10 Hi-Z retest second pass?--hiz-retest?????2026-12-07?
+
+| ?? | ?? | ?? | FPS | ?? |
+|---|---|---:|---:|---|
+| occlusion_walls_proxy, all-tiles, validate | `--hiz-retest` on | cull-outputs PASS, hide-instance PASS, rejectedCandidates(last)=7500 | 61.1 | ?????? |
+| stress_310k (gates) | ?? off | 7/7 PASS | - | ??????? |
+
+**??**???? cull?`uRetestOccluded=1`???? `tileVisible==0` ? Hi-Z ?? tile?? reset ??/???`atomicAdd/Max` ???rejected count ???? poll ? tileVisible mask?? stall??`--hiz-retest-max` ?? cap gate?rejected>max ??????? GPU-side ?? rejected index list?
+
+
+### 46.11 TAA ?????--taa?????2026-12-07?
+
+| ?? | ?? | ?? | FPS | ?? |
+|---|---|---:|---:|---|
+| stress_310k, all-tiles, validate | `--taa` on??? MRT+offscreen? | cull-outputs PASS, hide-instance PASS | 61.0 | ?????? |
+| stress_310k (gates) | ?? off | 7/7 PASS | - | ??????? |
+
+**??**??? TAA consumer?history ping-pong(RGBA16F)+velocity reprojection+3x3 neighborhood clamp?`taa.frag.glsl` ???? pass????? history ? blit ???????????`--taa` ??? MRT/velocity???? Halton jitter/???? mask/???????

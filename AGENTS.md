@@ -12,6 +12,11 @@ with:
 - progressive / streaming rendering,
 - Navisworks-like display quality with low RAM/VRAM footprint.
 
+**Premise (hard constraint): 60 fps stable frame rate is the prerequisite for all
+features/optimizations. Any change must not regress 60 fps stability; benchmark
+comparisons should be made under equal 60-fps-stable conditions (e.g. drawn
+triangles/capacity at 60 fps, not just raw uncapped FPS).**
+
 ## 2. Environment (verified 2026-12-02)
 
 | Item | Value |

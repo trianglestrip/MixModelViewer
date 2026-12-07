@@ -156,91 +156,51 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     if (s.ready) return true;
 
     std::string source;
-    unsigned int resetShader = 0, tileCullShader = 0, cullShader = 0,
-                 vertShader = 0, fragShader = 0, pickShader = 0;
+    auto load = [&](const char* name) -> bool {
+        if (loadFile(resolveShaderPath(name), &source)) return true;
+        if (error) *error = std::string(name) + " not found";
+        return false;
+    };
+    auto compile = [&](GLenum type, const char* name, unsigned int* out) -> bool {
+        if (!load(name)) return false;
+        if (compileShader(g, type, source.c_str(), out, error)) return true;
+        if (error) *error = std::string(name) + " compile: " + *error;
+        return false;
+    };
+    auto compute = [&](const char* name, unsigned int* out) -> bool {
+        if (!compile(GL_COMPUTE_SHADER, name, out)) return false;
+        if (linkComputeProgram(g, *out, out, error)) return true;
+        if (error && error->empty()) *error = std::string(name) + " link failed";
+        return false;
+    };
+    auto draw = [&](unsigned int vert, const char* fragName, unsigned int* out) -> bool {
+        unsigned int frag = 0;
+        if (!compile(GL_FRAGMENT_SHADER, fragName, &frag)) return false;
+        if (linkProgram(g, vert, frag, out, error)) return true;
+        if (error && error->empty()) *error = std::string(fragName) + " link failed";
+        return false;
+    };
 
-    if (!loadFile(resolveShaderPath("reset.comp.glsl"), &source))
-    { if (error) *error = "reset shader not found"; return false; }
-    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &resetShader, error))
-    { if (error) *error = "reset compile: " + *error; return false; }
-    if (!linkComputeProgram(g, resetShader, &s.reset, error))
-    { if (error && error->empty()) *error = "reset link failed"; return false; }
+    if (!compute("reset.comp.glsl", &s.reset)) return false;
+    if (!compute("tile_cull.comp.glsl", &s.tileCull)) return false;
+    if (!compute("cull.comp.glsl", &s.cull)) return false;
 
-    if (!loadFile(resolveShaderPath("tile_cull.comp.glsl"), &source))
-    { if (error) *error = "tile cull shader not found"; return false; }
-    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &tileCullShader, error))
-    { if (error) *error = "tile cull compile: " + *error; return false; }
-    if (!linkComputeProgram(g, tileCullShader, &s.tileCull, error))
-    { if (error && error->empty()) *error = "tile cull link failed"; return false; }
-
-    if (!loadFile(resolveShaderPath("cull.comp.glsl"), &source))
-    { if (error) *error = "cull shader not found"; return false; }
-    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &cullShader, error))
-    { if (error) *error = "cull compile: " + *error; return false; }
-    if (!linkComputeProgram(g, cullShader, &s.cull, error))
-    { if (error && error->empty()) *error = "cull link failed"; return false; }
-
-    if (!loadFile(resolveShaderPath("instance.vert.glsl"), &source))
-    { if (error) *error = "vert shader not found"; return false; }
-    if (!compileShader(g, GL_VERTEX_SHADER, source.c_str(), &vertShader, error))
-    { if (error) *error = "vert compile: " + *error; return false; }
-    if (!loadFile(resolveShaderPath("instance.frag.glsl"), &source))
-    { if (error) *error = "frag shader not found"; return false; }
-    if (!compileShader(g, GL_FRAGMENT_SHADER, source.c_str(), &fragShader, error))
-    { if (error) *error = "frag compile: " + *error; return false; }
-    if (!linkProgram(g, vertShader, fragShader, &s.draw, error))
-    { if (error) *error = "draw link: " + *error; return false; }
-
-    if (!loadFile(resolveShaderPath("pick.frag.glsl"), &source))
-    { if (error) *error = "pick shader not found"; return false; }
-    if (!compileShader(g, GL_FRAGMENT_SHADER, source.c_str(), &pickShader, error))
-    { if (error) *error = "pick compile: " + *error; return false; }
-    if (!linkProgram(g, vertShader, pickShader, &s.pick, error))
-    { if (error) *error = "pick link: " + *error; return false; }
+    unsigned int vertShader = 0;
+    if (!compile(GL_VERTEX_SHADER, "instance.vert.glsl", &vertShader)) return false;
+    if (!draw(vertShader, "instance.frag.glsl", &s.draw)) return false;
+    if (!draw(vertShader, "pick.frag.glsl", &s.pick)) return false;
 
     // --- Hi-Z programs ---------------------------------------------------
-    unsigned int hizShader = 0;
-    if (!loadFile(resolveShaderPath("hiz_init.comp.glsl"), &source))
-    { if (error) *error = "hiz_init shader not found"; return false; }
-    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &hizShader, error))
-    { if (error) *error = "hiz_init compile: " + *error; return false; }
-    if (!linkComputeProgram(g, hizShader, &s.hizInit, error))
-    { if (error && error->empty()) *error = "hiz_init link failed"; return false; }
-
-    if (!loadFile(resolveShaderPath("hiz_reduce.comp.glsl"), &source))
-    { if (error) *error = "hiz_reduce shader not found"; return false; }
-    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &hizShader, error))
-    { if (error) *error = "hiz_reduce compile: " + *error; return false; }
-    if (!linkComputeProgram(g, hizShader, &s.hizReduce, error))
-    { if (error && error->empty()) *error = "hiz_reduce link failed"; return false; }
-
-    if (!loadFile(resolveShaderPath("hiz_test.comp.glsl"), &source))
-    { if (error) *error = "hiz_test shader not found"; return false; }
-    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &hizShader, error))
-    { if (error) *error = "hiz_test compile: " + *error; return false; }
-    if (!linkComputeProgram(g, hizShader, &s.hizTest, error))
-    { if (error && error->empty()) *error = "hiz_test link failed"; return false; }
+    if (!compute("hiz_init.comp.glsl", &s.hizInit)) return false;
+    if (!compute("hiz_reduce.comp.glsl", &s.hizReduce)) return false;
+    if (!compute("hiz_test.comp.glsl", &s.hizTest)) return false;
 
     // --- SSAO programs ---------------------------------------------------
-    unsigned int ssaoShader = 0;
-    if (!loadFile(resolveShaderPath("ssao.comp.glsl"), &source))
-    { if (error) *error = "ssao shader not found"; return false; }
-    if (!compileShader(g, GL_COMPUTE_SHADER, source.c_str(), &ssaoShader, error))
-    { if (error) *error = "ssao compile: " + *error; return false; }
-    if (!linkComputeProgram(g, ssaoShader, &s.ssao, error))
-    { if (error && error->empty()) *error = "ssao link failed"; return false; }
-
-    unsigned int ssaoVert = 0, ssaoFrag = 0;
-    if (!loadFile(resolveShaderPath("ssao_quad.vert.glsl"), &source))
-    { if (error) *error = "ssao_quad vert not found"; return false; }
-    if (!compileShader(g, GL_VERTEX_SHADER, source.c_str(), &ssaoVert, error))
-    { if (error) *error = "ssao_quad vert compile: " + *error; return false; }
-    if (!loadFile(resolveShaderPath("ssao_quad.frag.glsl"), &source))
-    { if (error) *error = "ssao_quad frag not found"; return false; }
-    if (!compileShader(g, GL_FRAGMENT_SHADER, source.c_str(), &ssaoFrag, error))
-    { if (error) *error = "ssao_quad frag compile: " + *error; return false; }
-    if (!linkProgram(g, ssaoVert, ssaoFrag, &s.ssaoQuad, error))
-    { if (error && error->empty()) *error = "ssao_quad link failed"; return false; }
+    if (!compute("ssao.comp.glsl", &s.ssao)) return false;
+    unsigned int ssaoVert = 0;
+    if (!compile(GL_VERTEX_SHADER, "ssao_quad.vert.glsl", &ssaoVert)) return false;
+    if (!draw(ssaoVert, "ssao_quad.frag.glsl", &s.ssaoQuad)) return false;
+    if (!draw(ssaoVert, "taa.frag.glsl", &s.taa)) return false;
 
     s.uHizDepth = uniformLocation(g, s.hizInit, "uDepth");
     s.uHizOut = uniformLocation(g, s.hizInit, "uOut");
@@ -257,13 +217,22 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uHizHasProxies = uniformLocation(g, s.hizTest, "uHasProxies");
 
     s.uSsaoDepth = uniformLocation(g, s.ssao, "uDepth");
+    s.uSsaoNormal = uniformLocation(g, s.ssao, "uNormal");
     s.uSsaoInvViewProj = uniformLocation(g, s.ssao, "uInvViewProj");
     s.uSsaoSize = uniformLocation(g, s.ssao, "uSize");
     s.uSsaoCameraPos = uniformLocation(g, s.ssao, "uCameraPos");
     s.uSsaoRadius = uniformLocation(g, s.ssao, "uRadius");
     s.uSsaoIntensity = uniformLocation(g, s.ssao, "uIntensity");
     s.uSsaoPixelScale = uniformLocation(g, s.ssao, "uPixelScale");
+    s.uSsaoUseNormalTex = uniformLocation(g, s.ssao, "uUseNormalTex");
     s.uSsaoAo = uniformLocation(g, s.ssaoQuad, "uAo");
+    s.uTaaCurrent = uniformLocation(g, s.taa, "uCurrent");
+    s.uTaaHistory = uniformLocation(g, s.taa, "uHistory");
+    s.uTaaVelocity = uniformLocation(g, s.taa, "uVelocity");
+    s.uTaaHasHistory = uniformLocation(g, s.taa, "uHasHistory");
+    s.uTaaTexel = uniformLocation(g, s.taa, "uTexel");
+    s.uTaaJitterUv = uniformLocation(g, s.taa, "uJitterUv");
+    s.uTaaPrevJitterUv = uniformLocation(g, s.taa, "uPrevJitterUv");
 
     s.uViewProjCull = uniformLocation(g, s.cull, "uViewProj");
     s.uFrustum = uniformLocation(g, s.cull, "uFrustum");
@@ -274,11 +243,23 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uDisableFrustumTile = uniformLocation(g, s.tileCull, "uDisableFrustum");
     s.uHasTiles = uniformLocation(g, s.cull, "uHasTiles");
     s.uAllVisible = uniformLocation(g, s.cull, "uAllVisible");
+    s.uRetestOccluded = uniformLocation(g, s.cull, "uRetestOccluded");
     s.uGroupsPerTile = uniformLocation(g, s.cull, "uGroupsPerTile");
     s.uTileCount = uniformLocation(g, s.cull, "uTileCount");
     s.uTileSize = uniformLocation(g, s.cull, "uTileSize");
     s.uInstanceCount = uniformLocation(g, s.cull, "uInstanceCount");
     s.uViewProjDraw = uniformLocation(g, s.draw, "uViewProj");
+    s.uPrevViewProjDraw = uniformLocation(g, s.draw, "uPrevViewProj");
+    s.uChunkSizeDraw = uniformLocation(g, s.draw, "uChunkSize");
+    s.uChunkCountDraw = uniformLocation(g, s.draw, "uChunkCount");
+    s.uChunkSizeCull = uniformLocation(g, s.cull, "uChunkSize");
+    s.uChunkCountCull = uniformLocation(g, s.cull, "uChunkCount");
+    s.uInstancesRefCull = uniformLocation(g, s.cull, "uInstancePtr");
+    s.uPageTableRefCull = uniformLocation(g, s.cull, "uPageTablePtr");
+    s.uUseBindlessCull = uniformLocation(g, s.cull, "uUseBindlessBuffers");
+    s.uInstancesRefDraw = uniformLocation(g, s.draw, "uInstancePtr");
+    s.uPageTableRefDraw = uniformLocation(g, s.draw, "uPageTablePtr");
+    s.uUseBindlessDraw = uniformLocation(g, s.draw, "uUseBindlessBuffers");
     s.uViewProjPick = uniformLocation(g, s.pick, "uViewProj");
     s.uCameraPos = uniformLocation(g, s.draw, "uCameraPos");
     s.uHasColors = uniformLocation(g, s.draw, "uHasColors");
@@ -301,15 +282,66 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     return true;
 }
 
+static void makeBufferResidentIfSupported(bool supported, GLuint buffer, uint64_t* outAddr);
 bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
 {
     if (_initialized) return true;
 
-    if (!upload(g, _model, &_buffers, error, /*deferGeometry=*/true))
+    // Bindless is optional: the shaders fall back to the page-table SSBO when
+    // NV_shader_buffer_load is absent (e.g. Intel iGPUs used for local tests).
+    {
+        GLint nExt = 0;
+        ::glGetIntegerv(GL_NUM_EXTENSIONS, &nExt);
+        using GetStringiProc = const GLubyte* (APIENTRY *)(GLenum, GLuint);
+        auto getStringi = reinterpret_cast<GetStringiProc>(wglGetProcAddress("glGetStringi"));
+        bool bindlessTexOk = false;
+        bool bindlessBufOk = false;
+        if (getStringi) {
+            for (GLint i = 0; i < nExt; ++i) {
+                const char* ext = reinterpret_cast<const char*>(getStringi(GL_EXTENSIONS, static_cast<GLuint>(i)));
+                if (!ext) continue;
+                if (std::strcmp(ext, "GL_ARB_bindless_texture") == 0) bindlessTexOk = true;
+                if (std::strcmp(ext, "GL_NV_shader_buffer_load") == 0) bindlessBufOk = true;
+            }
+        }
+        _bindlessBufferSupported = bindlessTexOk && bindlessBufOk;
+        std::fprintf(stderr, "[bindless] texture=%s buffer=%s (fallback: page-table SSBO)\n",
+                     bindlessTexOk ? "on" : "off", bindlessBufOk ? "on" : "off");
+    }
+
+    if (!upload(g, _model, &_buffers, error))
     {
         if (error && error->empty()) *error = "GPU buffer upload failed";
         return false;
     }
+
+    _instSrc = _model.instanceData();
+    _instSrcCount = static_cast<uint32_t>(_model.instanceCount());
+    _tileSrc = _model.tileData();
+    _tileSrcCount = static_cast<uint32_t>(_model.tileCount());
+    _instResidency = InstanceResidencyManager{};
+    _instResidency.chunkSize = _buffers.chunkSize ? _buffers.chunkSize : 65536u;
+    _instResidency.chunkCount = _buffers.chunkCount;
+    _instResidency.slotCount = _buffers.residentSlots ? _buffers.residentSlots : _buffers.chunkCount;
+    _instResidency.slotOfChunk.assign(_instResidency.chunkCount, -1);
+    _instResidency.chunkOfSlot.assign(_instResidency.slotCount, -1);
+    for (uint32_t i = 0; i < _instResidency.chunkCount && i < _instResidency.slotCount; ++i) {
+        _instResidency.slotOfChunk[i] = static_cast<int32_t>(i);
+        _instResidency.chunkOfSlot[i] = static_cast<int32_t>(i);
+    }
+    _instResidency.lastUse.assign(_instResidency.chunkCount, 0);
+
+    makeBufferResidentIfSupported(_bindlessBufferSupported, _buffers.instanceSsbo, &_instanceBufferAddr);
+    makeBufferResidentIfSupported(_bindlessBufferSupported, _buffers.pageTableSsbo, &_pageTableBufferAddr);
+    if (_bindlessBufferSupported) {
+        std::fprintf(stderr, "[bindless] instanceBufAddr=0x%llx pageTableBufAddr=0x%llx\n",
+            (unsigned long long)_instanceBufferAddr, (unsigned long long)_pageTableBufferAddr);
+    }
+
+    _geomResidency.resident = true;
+    _geomResidency.bytes = (size_t)_model.positionBytes() + (size_t)_model.normalBytes() + (size_t)_model.indexBytes() + (size_t)_model.edgeBytes();
+    _geomResidency.loads = 1;
+    _geomResidency.evictions = 0;
 
     // Programs are model-independent: compile once per process, then reuse.
     // Doing this on every HUD model switch added ~27 ms of shader compilation
@@ -330,11 +362,23 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _uDisableFrustumTile = s.uDisableFrustumTile;
         _uHasTiles = s.uHasTiles;
         _uAllVisible = s.uAllVisible;
+        _uRetestOccluded = s.uRetestOccluded;
         _uGroupsPerTile = s.uGroupsPerTile;
         _uTileCount = s.uTileCount;
         _uTileSize = s.uTileSize;
         _uInstanceCount = s.uInstanceCount;
         _uViewProjDraw = s.uViewProjDraw;
+        _uPrevViewProj = s.uPrevViewProjDraw;
+        _uChunkSizeCull = s.uChunkSizeCull;
+        _uChunkCountCull = s.uChunkCountCull;
+        _uChunkSizeDraw = s.uChunkSizeDraw;
+        _uChunkCountDraw = s.uChunkCountDraw;
+        _uInstancesRefCull = s.uInstancesRefCull;
+        _uPageTableRefCull = s.uPageTableRefCull;
+        _uUseBindlessCull = s.uUseBindlessCull;
+        _uInstancesRefDraw = s.uInstancesRefDraw;
+        _uPageTableRefDraw = s.uPageTableRefDraw;
+        _uUseBindlessDraw = s.uUseBindlessDraw;
         _uViewProjPick = s.uViewProjPick;
         _uCameraPos = s.uCameraPos;
         _uHasColors = s.uHasColors;
@@ -501,6 +545,19 @@ void Pipeline::release(osg::GLExtensions* g)
         if (fence) g->glDeleteSync(fence);
         fence = nullptr;
     }
+    {
+        using DeleteSyncProc = void(APIENTRY*)(void*);
+        static auto deleteSync = reinterpret_cast<DeleteSyncProc>(wglGetProcAddress("glDeleteSync"));
+        for (int i=0;i<2;++i) {
+            if (_uploadFence[i] && deleteSync) deleteSync(_uploadFence[i]);
+            _uploadFence[i] = nullptr;
+            if (_uploadPboPtr[i] && _uploadPbo[i]) { g->glBindBuffer(0x8F36u, _uploadPbo[i]); g->glUnmapBuffer(0x8F36u); g->glBindBuffer(0x8F36u,0); }
+            _uploadPboPtr[i] = nullptr; _uploadPboBytes[i] = 0;
+            if (_uploadPbo[i]) { g->glDeleteBuffers(1, &_uploadPbo[i]); _uploadPbo[i] = 0; }
+        }
+        _instUploadQueue.clear();
+    }
+    if (_retestListSsbo) { g->glDeleteBuffers(1, &_retestListSsbo); _retestListSsbo = 0; _retestListCapacity = 0; }
     for (unsigned int& buf : _tileMaskReadSsbo)
     {
         if (buf) g->glDeleteBuffers(1, &buf);
@@ -534,6 +591,7 @@ void Pipeline::release(osg::GLExtensions* g)
     }
     _timerActive = false;
     destroyHiZ(g);
+    destroyRenderTargets(g);
     // Programs are shared across Pipeline instances (see sharedPrograms())
     // and stay alive for the process lifetime - do not delete them here.
     _buffers.destroy(g);
@@ -632,11 +690,28 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
         if (s.uHizLevels >= 0) g->glUniform1i(s.uHizLevels, _hizLevels);
         if (s.uHizFullSize >= 0)
             g->glUniform2f(s.uHizFullSize, static_cast<float>(_hizW), static_cast<float>(_hizH));
-        for (int i = 0; i < 8; ++i)
         {
-            g->glActiveTexture(GL_TEXTURE0 + i);
-            ::glBindTexture(GL_TEXTURE_2D, i < _hizLevels ? _hizTex[i] : _hizTex[0]);
-            if (s.uHizSamplers >= 0) g->glUniform1i(s.uHizSamplers + i, i);
+            using GetTexHandleProc = GLuint64 (APIENTRY *)(GLuint);
+            using MakeResidentProc = void (APIENTRY *)(GLuint64);
+            using UniformHandlevProc = void (APIENTRY *)(GLint, GLsizei, const GLuint64*);
+            static auto getTexHandle = reinterpret_cast<GetTexHandleProc>(wglGetProcAddress("glGetTextureHandleARB"));
+            static auto makeResident = reinterpret_cast<MakeResidentProc>(wglGetProcAddress("glMakeTextureHandleResidentARB"));
+            static auto uniformHandlev = reinterpret_cast<UniformHandlevProc>(wglGetProcAddress("glUniformHandleui64vARB"));
+            if (getTexHandle && makeResident && uniformHandlev && s.uHizSamplers >= 0) {
+                GLuint64 handles[8];
+                for (int i = 0; i < 8; ++i) {
+                    GLuint tex = (i < _hizLevels ? _hizTex[i] : _hizTex[0]);
+                    handles[i] = getTexHandle(tex);
+                    makeResident(handles[i]);
+                }
+                uniformHandlev(s.uHizSamplers, 8, handles);
+            } else {
+                for (int i = 0; i < 8; ++i) {
+                    g->glActiveTexture(GL_TEXTURE0 + i);
+                    ::glBindTexture(GL_TEXTURE_2D, i < _hizLevels ? _hizTex[i] : _hizTex[0]);
+                    if (s.uHizSamplers >= 0) g->glUniform1i(s.uHizSamplers + i, i);
+                }
+            }
         }
         const uint32_t tileGroups = (static_cast<uint32_t>(_buffers.tileCount) + 63) / 64;
         g->glDispatchCompute(tileGroups, 1, 1);
@@ -663,7 +738,10 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
     if (_timerActive) g->glQueryCounter(_tsA[_tsSlot], GL_TIMESTAMP);
     g->glUseProgram(_cullProgram);
 
+    // Bindless buffer (NV_shader_buffer_load): buffers resident + GPU addresses acquired (enabled/checked).
+    // SSBO binding stays name-based for correctness (address-range/pointer paths not viable on this stack).
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.instanceSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, _buffers.pageTableSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.compactSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, countBuffer);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.geomOffsetSsbo);
@@ -715,7 +793,9 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
     if (_uFrustum >= 0) g->glUniform4fv(_uFrustum, 6, frustum);
     if (_uDisableFrustum >= 0) g->glUniform1ui(_uDisableFrustum, _frustumCulling ? 0u : 1u);
     if (_uHasTiles >= 0) g->glUniform1ui(_uHasTiles, _buffers.tileCount > 0 ? 1u : 0u);
-    if (_uAllVisible >= 0) g->glUniform1ui(_uAllVisible, allVisible ? 1u : 0u);
+    const bool allVis = _cullRetestPass ? false : allVisible;
+    if (_uAllVisible >= 0) g->glUniform1ui(_uAllVisible, allVis ? 1u : 0u);
+    if (_uRetestOccluded >= 0) g->glUniform1ui(_uRetestOccluded, _cullRetestPass ? 1u : 0u);
     if (_uTileCount >= 0) g->glUniform1ui(_uTileCount, static_cast<uint32_t>(_buffers.tileCount));
     if (_uTileSize >= 0) g->glUniform1ui(_uTileSize, static_cast<uint32_t>(_buffers.tileSize));
     if (_uInstanceCount >= 0)
@@ -727,6 +807,19 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
         const uint32_t groupsPerTile = static_cast<uint32_t>(
             (_buffers.tileSize + 127) / 128);
         g->glUniform1ui(_uGroupsPerTile, std::max<uint32_t>(groupsPerTile, 1u));
+    }
+    if (_uChunkSizeCull >= 0) g->glUniform1ui(_uChunkSizeCull, _buffers.chunkSize);
+    if (_uChunkCountCull >= 0) g->glUniform1ui(_uChunkCountCull, _buffers.chunkCount);
+    {
+        using U64Proc = void (APIENTRY *)(GLint, GLuint64);
+        static auto u64 = reinterpret_cast<U64Proc>(wglGetProcAddress("glUniformui64NV"));
+        const bool use = _bindlessBufferSupported && _instanceBufferAddr != 0 && _pageTableBufferAddr != 0 && u64
+            && _uInstancesRefCull >= 0 && _uPageTableRefCull >= 0;
+        if (_uUseBindlessCull >= 0) g->glUniform1ui(_uUseBindlessCull, use ? 1u : 0u);
+        if (use) {
+            u64(_uInstancesRefCull, (GLuint64)_instanceBufferAddr);
+            u64(_uPageTableRefCull, (GLuint64)_pageTableBufferAddr);
+        }
     }
     if (_uIsolate >= 0)
         g->glUniform1ui(_uIsolate, _isolate ? 1u : 0u);
@@ -750,7 +843,11 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
         g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     }
 
-    if (_buffers.tileCount > 0)
+    if (_cullRetestPass && _retestListSsbo != 0 && _lastHizRetestCount > 0) {
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, _retestListSsbo);
+        const uint32_t groupsPerTile = static_cast<uint32_t>(std::max<size_t>((_buffers.tileSize + 127) / 128, 1));
+        g->glDispatchCompute(static_cast<uint32_t>(_lastHizRetestCount) * groupsPerTile, 1, 1);
+    } else if (_buffers.tileCount > 0)
     {
         // Sub-chunked tile pass: tileCount * groupsPerTile workgroups, each
         // covering 128 instances of one tile. Workgroups of invisible tiles
@@ -780,6 +877,48 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
                       const PbrStyle& pbr)
 {
     if (!_initialized) return;
+    if (!_geomResidency.resident) {
+        if (_geomBudgetEvicted) { /* budget-driven eviction: avoid thrash */ return; }
+        if (!ensureGeometryResident(g)) return;
+    }
+    if (_offscreenTargets)
+        ensureRenderTargets(g, width, height);
+    // Virtualized instance residency: ensure active-tile chunks are resident (LRU reload).
+    if (_instSrc && _instResidency.chunkCount > 0) {
+        ++_instResidency.tick;
+        _instResidency.loadsThisFrame = 0;
+        if (_tileSrc && _tileSrcCount > 0) {
+            std::vector<uint32_t> activeTiles;
+            activeTiles.reserve(tileActivation.size());
+            for (size_t t = 0; t < tileActivation.size() && t < _tileSrcCount; ++t)
+                if (tileActivation[t]) activeTiles.push_back((uint32_t)t);
+            // Priority: visible(active+HiZ visible) first, then nearer distance.
+            std::sort(activeTiles.begin(), activeTiles.end(), [&](uint32_t a, uint32_t b){
+                auto visible = [&](uint32_t t)->int {
+                    if (_lastTileVisibleMask.size() == _tileSrcCount) return _lastTileVisibleMask[t] ? 0 : 1;
+                    return 1;
+                };
+                auto d2 = [&](uint32_t t){
+                    const auto& tr = _tileSrc[t];
+                    const float cx=(tr.minAabb[0]+tr.maxAabb[0])*0.5f, cy=(tr.minAabb[1]+tr.maxAabb[1])*0.5f, cz=(tr.minAabb[2]+tr.maxAabb[2])*0.5f;
+                    const float dx=cx-cameraPos[0], dy=cy-cameraPos[1], dz=cz-cameraPos[2];
+                    return dx*dx+dy*dy+dz*dz;
+                };
+                const int va=visible(a), vb=visible(b);
+                if (va != vb) return va < vb;
+                return d2(a) < d2(b);
+            });
+            for (uint32_t t : activeTiles)
+                ensureInstanceChunksResident(g, _tileSrc[t].instanceOffset, _tileSrc[t].instanceOffset + _tileSrc[t].instanceCount);
+        } else if (_instSrcCount > 0) {
+            ensureInstanceChunksResident(g, 0, _instSrcCount);
+        }
+    }
+
+    // Geometry slab residency (flagged): load needed chunks, LRU-evict to slot cap.
+    if (_geomResidency.chunked) {
+        ensureGeometryForActive(g, tileActivation);
+    }
 
     const int slot = _ringSlot;
     _lastCameraPos[0] = cameraPos[0];
@@ -801,6 +940,54 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     const auto t1 = std::chrono::high_resolution_clock::now();
     cull(g, viewProj, frustum, tileActivation,
          _buffers.countSsbo[slot], _buffers.commandSsbo[slot], /*allowProxy=*/true);
+    // Task 3: second-pass retest for Hi-Z-rejected tiles (default off).
+    _lastHizRetestCount = 0;
+    if (_hizRetest && _hizEnabled && _hizReady && _buffers.tileCount > 0 && _buffers.tileVisibleSsbo != 0) {
+        // GPU-native compact list build (no CPU readback of tileVisible mask).
+        if (_hizRetestBuildProgram == 0) {
+            std::string src, err2;
+            if (loadFile(resolveShaderPath("hiz_retest_build.comp.glsl"), &src)) {
+                unsigned int s = 0;
+                if (compileShader(g, GL_COMPUTE_SHADER, src.c_str(), &s, &err2) && linkComputeProgram(g, s, &_hizRetestBuildProgram, &err2)) {
+                    _uRetestBuildTileCount = g->glGetUniformLocation(_hizRetestBuildProgram, "uTileCount");
+                    _uRetestBuildMax = g->glGetUniformLocation(_hizRetestBuildProgram, "uRetestMax");
+                } else {
+                    std::fprintf(stderr, "[hiz-retest] build shader failed: %s\n", err2.c_str());
+                    _hizRetestBuildProgram = 0;
+                }
+            }
+        }
+        const uint32_t cap = (_hizRetestMax > 0) ? std::min<uint32_t>(_hizRetestMax, _buffers.tileCount) : _buffers.tileCount;
+        if (_hizRetestBuildProgram != 0 && cap > 0) {
+            const size_t bytes = (1 + (size_t)cap) * sizeof(uint32_t);
+            if (_retestListSsbo == 0) g->glGenBuffers(1, &_retestListSsbo);
+            g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _retestListSsbo);
+            if (bytes > _retestListCapacity) {
+                g->glBufferData(GL_SHADER_STORAGE_BUFFER, (GLsizeiptr)bytes, nullptr, GL_DYNAMIC_DRAW);
+                _retestListCapacity = bytes;
+            }
+            const uint32_t zero = 0;
+            g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(uint32_t), &zero); // reset GPU count
+            g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+            g->glUseProgram(_hizRetestBuildProgram);
+            g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, _retestListSsbo);
+            g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.tileVisibleSsbo);
+            g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, _buffers.tileActivationSsbo);
+            if (_uRetestBuildTileCount >= 0) g->glUniform1ui(_uRetestBuildTileCount, _buffers.tileCount);
+            if (_uRetestBuildMax >= 0) g->glUniform1ui(_uRetestBuildMax, cap);
+            g->glDispatchCompute((_buffers.tileCount + 255u) / 256u, 1, 1);
+            g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
+
+            // Dispatch retest over cap; cull shader reads GPU-written retestCount and early-outs.
+            _lastHizRetestCount = cap; // dispatch cap (GPU count is authoritative in SSBO)
+            _cullRetestPass = true;
+            g->glUseProgram(_cullProgram);
+            cull(g, viewProj, frustum, tileActivation,
+                 _buffers.countSsbo[slot], _buffers.commandSsbo[slot], /*allowProxy=*/true);
+            _cullRetestPass = false;
+        }
+    }
     const auto t2 = std::chrono::high_resolution_clock::now();
     if (_timerActive)
     {
@@ -851,8 +1038,36 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     }
 
     // --- Draw pass -------------------------------------------------------
+    const bool useOffscreen = _offscreenTargets && _rt.valid();
+    if (useOffscreen)
+    {
+        g->glBindFramebuffer(GL_FRAMEBUFFER, _rt.sceneFbo);
+        if (_mrtEnabled) {
+            const GLenum bufs[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2};
+            g->glDrawBuffers(3, bufs);
+        } else {
+            const GLenum bufs[] = {GL_COLOR_ATTACHMENT0};
+            g->glDrawBuffers(1, bufs);
+        }
+        ::glViewport(0, 0, width, height);
+        ::glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    }
     g->glUseProgram(_drawProgram);
     if (_uViewProjDraw >= 0) g->glUniformMatrix4fv(_uViewProjDraw, 1, GL_FALSE, viewProj);
+    if (_uPrevViewProj >= 0) g->glUniformMatrix4fv(_uPrevViewProj, 1, GL_FALSE, _hasPrevViewProj ? _prevViewProj : viewProj);
+    if (_uChunkSizeDraw >= 0) g->glUniform1ui(_uChunkSizeDraw, _buffers.chunkSize);
+    if (_uChunkCountDraw >= 0) g->glUniform1ui(_uChunkCountDraw, _buffers.chunkCount);
+    {
+        using U64Proc = void (APIENTRY *)(GLint, GLuint64);
+        static auto u64 = reinterpret_cast<U64Proc>(wglGetProcAddress("glUniformui64NV"));
+        const bool use = _bindlessBufferSupported && _instanceBufferAddr != 0 && _pageTableBufferAddr != 0 && u64
+            && _uInstancesRefDraw >= 0 && _uPageTableRefDraw >= 0;
+        if (_uUseBindlessDraw >= 0) g->glUniform1ui(_uUseBindlessDraw, use ? 1u : 0u);
+        if (use) {
+            u64(_uInstancesRefDraw, (GLuint64)_instanceBufferAddr);
+            u64(_uPageTableRefDraw, (GLuint64)_pageTableBufferAddr);
+        }
+    }
     if (_uCameraPos >= 0) g->glUniform3fv(_uCameraPos, 1, cameraPos);
     if (_uHasColors >= 0) g->glUniform1i(_uHasColors, _buffers.hasColors ? 1 : 0);
     if (_uRoughness >= 0) g->glUniform1f(_uRoughness, pbr.roughness);
@@ -863,7 +1078,10 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     if (_uLightDir >= 0) g->glUniform3fv(_uLightDir, 1, _lightDir);
     if (_uLightIntensity >= 0) g->glUniform1f(_uLightIntensity, _lightIntensity);
 
+    // Bindless buffer (NV_shader_buffer_load): buffers resident + GPU addresses acquired (enabled/checked).
+    // SSBO binding stays name-based for correctness (address-range/pointer paths not viable on this stack).
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.instanceSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, _buffers.pageTableSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.compactSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.geomOffsetSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.geometrySsbo);
@@ -901,11 +1119,23 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     // lines. Depth handling is unchanged, so picking, culling and the proxy
     // path keep working; only the rasterization of the main pass changes.
     const bool wireframe = _displayMode == DisplayMode::Wireframe;
+    // Optional depth prepass (same MDI/cull result): fill depth first, then
+    // shade with LEQUAL to cut overdraw. Reuses Hi-Z/SSAO depth produced later.
+    if (_depthPrepass)
+    {
+        ::glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        g->glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr,
+                                       static_cast<GLsizei>(_buffers.geometryCount),
+                                       static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+        ::glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        ::glDepthFunc(GL_LEQUAL);
+    }
     if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
     g->glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr,
                                    static_cast<GLsizei>(_buffers.geometryCount),
                                    static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
     if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    if (_depthPrepass) ::glDepthFunc(GL_LESS);
     // Feature edges (roadmap P0): crease/boundary lines over the SAME compact
     // instances. Depth writes are disabled and polygon-offset-line pulls the
     // lines toward the viewer, so the edge pass never changes the depth
@@ -966,12 +1196,89 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     if (_ssaoEnabled && !wireframe && width > 0 && height > 0)
         renderSsao(g, width, height, viewProj, cameraPos);
 
+    if (useOffscreen)
+    {
+        const bool useTaa = _taaEnabled && _mrtEnabled && _rt.historyFbo[0] && _rt.velocityTex;
+        if (useTaa) {
+            resolveTaa(g, width, height);
+            g->glBindFramebuffer(GL_READ_FRAMEBUFFER, _rt.historyFbo[_rt.historyIndex]);
+            g->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+            g->glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+                                 GL_COLOR_BUFFER_BIT, GL_LINEAR);
+            g->glBindFramebuffer(GL_READ_FRAMEBUFFER, _rt.sceneFbo);
+            g->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+            g->glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+                                 GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+            g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        } else {
+            // Composite: blit scene (ColorHDR+Depth) to default framebuffer so
+            // presentation/frame-hash/picking readback see the same result.
+            g->glBindFramebuffer(GL_READ_FRAMEBUFFER, _rt.sceneFbo);
+            g->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+            g->glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+                                 GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            g->glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+                                 GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+            g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        }
+    }
+
     const auto t3 = std::chrono::high_resolution_clock::now();
     _stats.drawCalls = 1 + (edgesDrawn ? 1 : 0) + (proxyDrawn ? 1 : 0);
     _stats.cullMs = std::chrono::duration<float, std::milli>(t2 - t1).count();
     _stats.drawMs = std::chrono::duration<float, std::milli>(t3 - t2).count();
 
+    std::memcpy(_prevViewProj, viewProj, sizeof(_prevViewProj));
+    _hasPrevViewProj = true;
     _ringSlot = (slot + 1) % UploadedBuffers::kFrameRingSlots;
+}
+
+void Pipeline::resolveTaa(osg::GLExtensions* g, int width, int height)
+{
+    const SharedPrograms& s = sharedPrograms();
+    if (!_taaEnabled || !s.taa || !_rt.colorTex || !_rt.velocityTex) return;
+    if (_rt.historyFbo[0] == 0 || _rt.historyFbo[1] == 0) return;
+    const int prev = _rt.historyIndex;
+    const int next = 1 - prev;
+    g->glBindFramebuffer(GL_FRAMEBUFFER, _rt.historyFbo[next]);
+    ::glViewport(0, 0, width, height);
+    ::glDisable(GL_DEPTH_TEST);
+    ::glDepthMask(GL_FALSE);
+    g->glUseProgram(s.taa);
+
+    using GetTexHandleProc = GLuint64 (APIENTRY *)(GLuint);
+    using MakeResidentProc = void (APIENTRY *)(GLuint64);
+    using UniformHandleProc = void (APIENTRY *)(GLint, GLuint64);
+    static auto getTexHandle = reinterpret_cast<GetTexHandleProc>(wglGetProcAddress("glGetTextureHandleARB"));
+    static auto makeResident = reinterpret_cast<MakeResidentProc>(wglGetProcAddress("glMakeTextureHandleResidentARB"));
+    static auto uniformHandle = reinterpret_cast<UniformHandleProc>(wglGetProcAddress("glUniformHandleui64ARB"));
+    if (getTexHandle && makeResident && uniformHandle) {
+        auto bindH = [&](GLint loc, unsigned int tex){
+            if (loc < 0) return; GLuint64 h = getTexHandle(tex); makeResident(h); uniformHandle(loc, h); };
+        bindH(s.uTaaCurrent, _rt.colorTex);
+        bindH(s.uTaaHistory, _rt.historyTex[_rt.historyValid ? prev : next]);
+        bindH(s.uTaaVelocity, _rt.velocityTex);
+    } else {
+        g->glActiveTexture(GL_TEXTURE0); ::glBindTexture(GL_TEXTURE_2D, _rt.colorTex);
+        if (s.uTaaCurrent >= 0) g->glUniform1i(s.uTaaCurrent, 0);
+        g->glActiveTexture(GL_TEXTURE1); ::glBindTexture(GL_TEXTURE_2D, _rt.historyTex[_rt.historyValid ? prev : next]);
+        if (s.uTaaHistory >= 0) g->glUniform1i(s.uTaaHistory, 1);
+        g->glActiveTexture(GL_TEXTURE2); ::glBindTexture(GL_TEXTURE_2D, _rt.velocityTex);
+        if (s.uTaaVelocity >= 0) g->glUniform1i(s.uTaaVelocity, 2);
+    }
+    if (s.uTaaHasHistory >= 0) g->glUniform1i(s.uTaaHasHistory, _rt.historyValid ? 1 : 0);
+    if (s.uTaaTexel >= 0) g->glUniform2f(s.uTaaTexel, 1.0f / (float)width, 1.0f / (float)height);
+    if (s.uTaaJitterUv >= 0) g->glUniform2f(s.uTaaJitterUv, _taaJitter[0], _taaJitter[1]);
+    if (s.uTaaPrevJitterUv >= 0) g->glUniform2f(s.uTaaPrevJitterUv, _taaPrevJitter[0], _taaPrevJitter[1]);
+
+    if (_emptyVao == 0) g->glGenVertexArrays(1, &_emptyVao);
+    g->glBindVertexArray(_emptyVao);
+    ::glDrawArrays(GL_TRIANGLES, 0, 3);
+    g->glBindVertexArray(0);
+
+    g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    _rt.historyIndex = next;
+    _rt.historyValid = true;
 }
 
 void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
@@ -981,6 +1288,14 @@ void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
 {
     (void)cameraPos;
     if (!_initialized || !target) return;
+    if (!_geomResidency.resident) {
+        if (_geomBudgetEvicted) { /* budget-driven eviction: avoid thrash */ return; }
+        if (!ensureGeometryResident(g)) return;
+    }
+
+    if (_geomResidency.chunked) {
+        ensureGeometryForActive(g, tileActivation);
+    }
 
     // The pick pass uses its own count/command buffers so that a click never
     // disturbs the ring slot that the main draw is about to consume.
@@ -1001,6 +1316,20 @@ void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
 
     g->glUseProgram(_pickProgram);
     if (_uViewProjPick >= 0) g->glUniformMatrix4fv(_uViewProjPick, 1, GL_FALSE, pickViewProj);
+    {
+        GLint cs = g->glGetUniformLocation(_pickProgram, "uChunkSize");
+        GLint cc = g->glGetUniformLocation(_pickProgram, "uChunkCount");
+        if (cs>=0) g->glUniform1ui(cs,_buffers.chunkSize);
+        if (cc>=0) g->glUniform1ui(cc,_buffers.chunkCount);
+        using U64Proc = void (APIENTRY *)(GLint, GLuint64);
+        static auto u64 = reinterpret_cast<U64Proc>(wglGetProcAddress("glUniformui64NV"));
+        GLint uUse = g->glGetUniformLocation(_pickProgram, "uUseBindlessBuffers");
+        GLint ir = g->glGetUniformLocation(_pickProgram, "uInstancePtr");
+        GLint pr = g->glGetUniformLocation(_pickProgram, "uPageTablePtr");
+        const bool use = _bindlessBufferSupported && _instanceBufferAddr != 0 && _pageTableBufferAddr != 0 && u64 && ir >= 0 && pr >= 0;
+        if (uUse>=0) g->glUniform1ui(uUse, use?1u:0u);
+        if (use) { u64(ir, (GLuint64)_instanceBufferAddr); u64(pr, (GLuint64)_pageTableBufferAddr); }
+    }
     // The pick program shares instance.vert; colors are never read here
     // (pick.frag writes the instance id only, and the R32UI target must
     // never blend). uProxyDraw stays -1 so the proxy path is dead code in
@@ -1008,7 +1337,10 @@ void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
     if (_uHasColorsPick >= 0) g->glUniform1i(_uHasColorsPick, 0);
     if (_uProxyDrawPick >= 0) g->glUniform1i(_uProxyDrawPick, -1);
 
+    // Bindless buffer (NV_shader_buffer_load): buffers resident + GPU addresses acquired (enabled/checked).
+    // SSBO binding stays name-based for correctness (address-range/pointer paths not viable on this stack).
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.instanceSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, _buffers.pageTableSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.compactSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.geomOffsetSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.geometrySsbo);
@@ -1132,6 +1464,7 @@ bool Pipeline::pollTileVisibleMask(osg::GLExtensions* g, std::vector<uint8_t>* o
         out->resize(_buffers.tileCount);
         for (size_t t = 0; t < _buffers.tileCount; ++t)
             (*out)[t] = _tileMaskStaging[t] ? 1 : 0;
+        _lastTileVisibleMask = *out;
 
         g->glDeleteSync(fence);
         _tileMaskFence[slot] = nullptr;
@@ -1335,6 +1668,102 @@ void Pipeline::destroyHiZ(osg::GLExtensions* g)
     _emptyVao = 0;
 }
 
+bool Pipeline::ensureRenderTargets(osg::GLExtensions* g, int width, int height)
+{
+    if (!g || width <= 0 || height <= 0) return false;
+    if (_rt.width == width && _rt.height == height && _rt.sceneFbo && _rt.colorTex && _rt.depthTex) return true;
+    destroyRenderTargets(g);
+    _rt.width = width; _rt.height = height;
+
+    ::glGenTextures(1, &_rt.colorTex);
+    ::glBindTexture(GL_TEXTURE_2D, _rt.colorTex);
+    ::glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width, height, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+    ::glGenTextures(1, &_rt.depthTex);
+    ::glBindTexture(GL_TEXTURE_2D, _rt.depthTex);
+    ::glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, width, height, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    ::glGenTextures(1, &_rt.aoTex);
+    ::glBindTexture(GL_TEXTURE_2D, _rt.aoTex);
+    ::glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+    // MRT-ready optional buffers (normal/velocity) for future TAA/SSAO.
+    ::glGenTextures(1, &_rt.normalTex);
+    ::glBindTexture(GL_TEXTURE_2D, _rt.normalTex);
+    ::glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width, height, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    ::glGenTextures(1, &_rt.velocityTex);
+    ::glBindTexture(GL_TEXTURE_2D, _rt.velocityTex);
+    ::glTexImage2D(GL_TEXTURE_2D, 0, GL_RG16F, width, height, 0, GL_RG, GL_HALF_FLOAT, nullptr);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    g->glGenFramebuffers(1, &_rt.sceneFbo);
+    g->glBindFramebuffer(GL_FRAMEBUFFER, _rt.sceneFbo);
+    g->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, _rt.colorTex, 0);
+    g->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, _rt.normalTex, 0);
+    g->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_2D, _rt.velocityTex, 0);
+    g->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, _rt.depthTex, 0);
+    const GLenum drawBufs[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2};
+    g->glDrawBuffers(3, drawBufs);
+    // TAA history ping-pong (color only)
+    for (int i = 0; i < 2; ++i) {
+        ::glGenTextures(1, &_rt.historyTex[i]);
+        ::glBindTexture(GL_TEXTURE_2D, _rt.historyTex[i]);
+        ::glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width, height, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        g->glGenFramebuffers(1, &_rt.historyFbo[i]);
+        g->glBindFramebuffer(GL_FRAMEBUFFER, _rt.historyFbo[i]);
+        g->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, _rt.historyTex[i], 0);
+        const GLenum db = GL_COLOR_ATTACHMENT0;
+        g->glDrawBuffers(1, &db);
+        if (g->glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { g->glBindFramebuffer(GL_FRAMEBUFFER,0); destroyRenderTargets(g); return false; }
+    }
+    _rt.historyIndex = 0; _rt.historyValid = false;
+
+    const GLenum status = g->glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (status != GL_FRAMEBUFFER_COMPLETE)
+    {
+        destroyRenderTargets(g);
+        return false;
+    }
+    return true;
+}
+
+void Pipeline::releaseOptionalGpuResources(osg::GLExtensions* g)
+{
+    // Real reclaim for optional targets (VRAM residency policy).
+    destroyHiZ(g);
+    destroyRenderTargets(g);
+    _hizEnabled = false;
+    _ssaoEnabled = false;
+}
+
+void Pipeline::destroyRenderTargets(osg::GLExtensions* g)
+{
+    if (_rt.sceneFbo && g && g->glDeleteFramebuffers) g->glDeleteFramebuffers(1, &_rt.sceneFbo);
+    if (_rt.depthFbo && g && g->glDeleteFramebuffers) g->glDeleteFramebuffers(1, &_rt.depthFbo);
+    for (int i=0;i<2;++i) { if (_rt.historyFbo[i] && g && g->glDeleteFramebuffers) g->glDeleteFramebuffers(1, &_rt.historyFbo[i]); _rt.historyFbo[i]=0; }
+    auto delTex = [&](unsigned int& t){ if (t) { ::glDeleteTextures(1, &t); t = 0; } };
+    delTex(_rt.colorTex); delTex(_rt.depthTex); delTex(_rt.normalTex); delTex(_rt.velocityTex);
+    delTex(_rt.aoTex); delTex(_rt.aoBlurTex); delTex(_rt.postTex);
+    delTex(_rt.historyTex[0]); delTex(_rt.historyTex[1]);
+    _rt.sceneFbo = 0; _rt.depthFbo = 0; _rt.width = 0; _rt.height = 0;
+    _rt.historyValid = false; _rt.historyIndex = 0;
+}
+
 bool Pipeline::captureDepth(osg::GLExtensions* g, int width, int height)
 {
     if (!g->glGenFramebuffers || !g->glFramebufferTexture2D || !g->glTexStorage2D ||
@@ -1374,11 +1803,13 @@ bool Pipeline::captureDepth(osg::GLExtensions* g, int width, int height)
         _depthW = width;
         _depthH = height;
     }
-    g->glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    const unsigned int srcFbo = (_offscreenTargets && _rt.sceneFbo) ? _rt.sceneFbo : 0u;
+    g->glBindFramebuffer(GL_READ_FRAMEBUFFER, srcFbo);
     g->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, _depthFbo);
     g->glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
                          GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-    g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    // restore: keep scene FBO bound when offscreen path is active
+    g->glBindFramebuffer(GL_FRAMEBUFFER, (_offscreenTargets && _rt.sceneFbo) ? _rt.sceneFbo : 0u);
     ::glBindTexture(GL_TEXTURE_2D, 0);
     return true;
 }
@@ -1467,9 +1898,29 @@ void Pipeline::renderSsao(osg::GLExtensions* g, int width, int height,
     const glm::mat4 invVP = glm::inverse(glm::make_mat4(viewProj));
 
     g->glUseProgram(s.ssao);
-    g->glActiveTexture(GL_TEXTURE0);
-    ::glBindTexture(GL_TEXTURE_2D, _depthTex);
-    if (s.uSsaoDepth >= 0) g->glUniform1i(s.uSsaoDepth, 0);
+    using GetTexHandleProc = GLuint64 (APIENTRY *)(GLuint);
+    using MakeResidentProc = void (APIENTRY *)(GLuint64);
+    using UniformHandleProc = void (APIENTRY *)(GLint, GLuint64);
+    static auto getTexHandle = reinterpret_cast<GetTexHandleProc>(wglGetProcAddress("glGetTextureHandleARB"));
+    static auto makeResident = reinterpret_cast<MakeResidentProc>(wglGetProcAddress("glMakeTextureHandleResidentARB"));
+    static auto uniformHandle = reinterpret_cast<UniformHandleProc>(wglGetProcAddress("glUniformHandleui64ARB"));
+    const bool useNormalTex = _mrtEnabled && _offscreenTargets && _rt.normalTex != 0;
+    if (getTexHandle && makeResident && uniformHandle) {
+        GLuint64 hDepth = getTexHandle(_depthTex);
+        makeResident(hDepth);
+        if (s.uSsaoDepth >= 0) uniformHandle(s.uSsaoDepth, hDepth);
+        GLuint64 hNorm = (useNormalTex ? getTexHandle(_rt.normalTex) : hDepth);
+        if (useNormalTex) makeResident(hNorm);
+        if (s.uSsaoNormal >= 0) uniformHandle(s.uSsaoNormal, hNorm);
+    } else {
+        g->glActiveTexture(GL_TEXTURE0);
+        ::glBindTexture(GL_TEXTURE_2D, _depthTex);
+        if (s.uSsaoDepth >= 0) g->glUniform1i(s.uSsaoDepth, 0);
+        g->glActiveTexture(GL_TEXTURE1);
+        ::glBindTexture(GL_TEXTURE_2D, useNormalTex ? _rt.normalTex : 0);
+        if (s.uSsaoNormal >= 0) g->glUniform1i(s.uSsaoNormal, 1);
+    }
+    if (s.uSsaoUseNormalTex >= 0) g->glUniform1i(s.uSsaoUseNormalTex, useNormalTex ? 1 : 0);
     if (s.uSsaoInvViewProj >= 0)
         g->glUniformMatrix4fv(s.uSsaoInvViewProj, 1, GL_FALSE, &invVP[0][0]);
     if (s.uSsaoSize >= 0)
@@ -1489,9 +1940,21 @@ void Pipeline::renderSsao(osg::GLExtensions* g, int width, int height,
     // Composite: multiply the finished frame by the AO factor. DST_COLOR /
     // ZERO gives dst = src * dst without an offscreen color target.
     g->glUseProgram(s.ssaoQuad);
-    g->glActiveTexture(GL_TEXTURE0);
-    ::glBindTexture(GL_TEXTURE_2D, _ssaoTex);
-    if (s.uSsaoAo >= 0) g->glUniform1i(s.uSsaoAo, 0);
+    {
+        using GetTexHandleProc = GLuint64 (APIENTRY *)(GLuint);
+        using MakeResidentProc = void (APIENTRY *)(GLuint64);
+        using UniformHandleProc = void (APIENTRY *)(GLint, GLuint64);
+        static auto getTexHandle = reinterpret_cast<GetTexHandleProc>(wglGetProcAddress("glGetTextureHandleARB"));
+        static auto makeResident = reinterpret_cast<MakeResidentProc>(wglGetProcAddress("glMakeTextureHandleResidentARB"));
+        static auto uniformHandle = reinterpret_cast<UniformHandleProc>(wglGetProcAddress("glUniformHandleui64ARB"));
+        if (getTexHandle && makeResident && uniformHandle && s.uSsaoAo >= 0) {
+            GLuint64 h = getTexHandle(_ssaoTex); makeResident(h); uniformHandle(s.uSsaoAo, h);
+        } else {
+            g->glActiveTexture(GL_TEXTURE0);
+            ::glBindTexture(GL_TEXTURE_2D, _ssaoTex);
+            if (s.uSsaoAo >= 0) g->glUniform1i(s.uSsaoAo, 0);
+        }
+    }
     ::glDisable(GL_DEPTH_TEST);
     ::glDepthMask(GL_FALSE);
     ::glEnable(GL_BLEND);
@@ -1587,9 +2050,21 @@ bool Pipeline::updateHiZ(osg::GLExtensions* g, int width, int height, const floa
 
     // 2. depth -> R32F level 0.
     g->glUseProgram(s.hizInit);
-    g->glActiveTexture(GL_TEXTURE0);
-    ::glBindTexture(GL_TEXTURE_2D, _depthTex);
-    if (s.uHizDepth >= 0) g->glUniform1i(s.uHizDepth, 0);
+    {
+        using GetTexHandleProc = GLuint64 (APIENTRY *)(GLuint);
+        using MakeResidentProc = void (APIENTRY *)(GLuint64);
+        using UniformHandleProc = void (APIENTRY *)(GLint, GLuint64);
+        static auto getTexHandle = reinterpret_cast<GetTexHandleProc>(wglGetProcAddress("glGetTextureHandleARB"));
+        static auto makeResident = reinterpret_cast<MakeResidentProc>(wglGetProcAddress("glMakeTextureHandleResidentARB"));
+        static auto uniformHandle = reinterpret_cast<UniformHandleProc>(wglGetProcAddress("glUniformHandleui64ARB"));
+        if (getTexHandle && makeResident && uniformHandle && s.uHizDepth >= 0) {
+            GLuint64 h = getTexHandle(_depthTex); makeResident(h); uniformHandle(s.uHizDepth, h);
+        } else {
+            g->glActiveTexture(GL_TEXTURE0);
+            ::glBindTexture(GL_TEXTURE_2D, _depthTex);
+            if (s.uHizDepth >= 0) g->glUniform1i(s.uHizDepth, 0);
+        }
+    }
     g->glBindImageTexture(0, _hizTex[0], 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R32F);
     if (s.uHizSize >= 0) g->glUniform2i(s.uHizSize, width, height);
     g->glDispatchCompute((static_cast<GLuint>(width) + 7) / 8,
@@ -1766,6 +2241,544 @@ fvm::PropertyStore::Value PropertyQuery::value(uint32_t instanceId, size_t index
     return _model.properties().value(instances[instanceId].propertyId, index);
 }
 
+#ifndef GL_BUFFER_GPU_ADDRESS_NV
+#define GL_BUFFER_GPU_ADDRESS_NV 0x8F1D
+#endif
+#ifndef GL_SHADER_STORAGE_BUFFER
+#define GL_SHADER_STORAGE_BUFFER 0x90D2
+#endif
+static void makeBufferResidentIfSupported(bool supported, GLuint buffer, uint64_t* outAddr)
+{
+    if (outAddr) *outAddr = 0;
+    if (!supported || !buffer) return;
+    using BindBufProc = void (APIENTRY *)(GLenum, GLuint);
+    using MakeResidentProc = void (APIENTRY *)(GLenum, GLenum);
+    using GetAddrProc = void (APIENTRY *)(GLenum, GLenum, GLuint64*);
+    static auto bindBuf = reinterpret_cast<BindBufProc>(wglGetProcAddress("glBindBuffer"));
+    static auto makeResident = reinterpret_cast<MakeResidentProc>(wglGetProcAddress("glMakeBufferResidentNV"));
+    static auto getAddr = reinterpret_cast<GetAddrProc>(wglGetProcAddress("glGetBufferParameterui64vNV"));
+    if (bindBuf && makeResident && getAddr) {
+        bindBuf(GL_SHADER_STORAGE_BUFFER, buffer);
+        makeResident(GL_SHADER_STORAGE_BUFFER, GL_READ_WRITE);
+        GLuint64 addr = 0;
+        getAddr(GL_SHADER_STORAGE_BUFFER, GL_BUFFER_GPU_ADDRESS_NV, &addr);
+        bindBuf(GL_SHADER_STORAGE_BUFFER, 0);
+        if (outAddr) *outAddr = static_cast<uint64_t>(addr);
+        return;
+    }
+    // fallback to named
+    using MakeNamedResident = void (APIENTRY *)(GLuint, GLenum);
+    using GetNamedAddr = void (APIENTRY *)(GLuint, GLenum, GLuint64*);
+    static auto makeNamedResident = reinterpret_cast<MakeNamedResident>(wglGetProcAddress("glMakeNamedBufferResidentNV"));
+    static auto getNamedAddr = reinterpret_cast<GetNamedAddr>(wglGetProcAddress("glGetNamedBufferParameterui64vNV"));
+    if (makeNamedResident && getNamedAddr) {
+        makeNamedResident(buffer, GL_READ_WRITE);
+        GLuint64 addr = 0;
+        getNamedAddr(buffer, GL_BUFFER_GPU_ADDRESS_NV, &addr);
+        if (outAddr) *outAddr = static_cast<uint64_t>(addr);
+    }
+}
+
+void Pipeline::configureInstanceResidency(uint32_t chunkSize, uint32_t maxSlots)
+{
+    if (chunkSize == 0) chunkSize = 65536u;
+    _instResidency.chunkSize = chunkSize;
+    _instResidency.chunkCount = (_instSrcCount + chunkSize - 1) / chunkSize;
+    _instResidency.slotCount = (maxSlots == 0) ? _instResidency.chunkCount : std::min(maxSlots, _instResidency.chunkCount);
+}
+
+void Pipeline::setInstancePoolSlots(uint32_t slots)
+{
+    // Recreate pool buffer sized to slots (0 = all). Real VRAM cap.
+    if (!_initialized) return;
+    osg::GLExtensions* g = osg::GLExtensions::Get(0, false);
+    if (!g) return;
+    const uint32_t cs = _instResidency.chunkSize ? _instResidency.chunkSize : 65536u;
+    const uint32_t cc = (_instSrcCount + cs - 1) / cs;
+    const uint32_t newSlots = (slots == 0) ? cc : std::min(slots, cc);
+    if (newSlots == _instResidency.slotCount && _buffers.instanceSsbo != 0) return;
+    const size_t oldPoolBytes = (size_t)_buffers.residentSlots * (size_t)_buffers.chunkSize * sizeof(InstanceRecord);
+    const size_t poolBytes = (size_t)newSlots * cs * sizeof(InstanceRecord);
+    if (_buffers.instanceSsbo) g->glDeleteBuffers(1, &_buffers.instanceSsbo);
+    _buffers.instanceSsbo = 0;
+    g->glGenBuffers(1, &_buffers.instanceSsbo);
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.instanceSsbo);
+    g->glBufferData(GL_SHADER_STORAGE_BUFFER, poolBytes, nullptr, GL_DYNAMIC_DRAW);
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    _buffers.chunkSize = cs;
+    _buffers.chunkCount = cc;
+    _buffers.residentSlots = newSlots;
+    if (_buffers.glBufferBytes >= oldPoolBytes) _buffers.glBufferBytes = _buffers.glBufferBytes - oldPoolBytes + poolBytes;
+    else _buffers.glBufferBytes = poolBytes;
+    _instResidency.chunkSize = cs;
+    _instResidency.chunkCount = cc;
+    _instResidency.slotCount = newSlots;
+    _instResidency.slotOfChunk.assign(cc, -1);
+    _instResidency.chunkOfSlot.assign(newSlots, -1);
+    _instResidency.lastUse.assign(cc, 0);
+    _instResidency.tick = 0;
+    // reset page table
+    std::vector<int32_t> pt(cc, -1);
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.pageTableSsbo);
+    g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, pt.size()*sizeof(int32_t), pt.data());
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+    makeBufferResidentIfSupported(_bindlessBufferSupported, _buffers.instanceSsbo, &_instanceBufferAddr);
+    makeBufferResidentIfSupported(_bindlessBufferSupported, _buffers.pageTableSsbo, &_pageTableBufferAddr);
+}
+
+bool Pipeline::initGeometrySlab(osg::GLExtensions* g, uint32_t chunkGeomCount, uint32_t maxSlots)
+{
+    configureGeometrySlab(chunkGeomCount, maxSlots);
+    if (!_geomResidency.chunked || _geomResidency.chunkCount == 0) return false;
+    // Compute slab slot sizes.
+    uint32_t maxV=0,maxI=0,maxE=0;
+    for (auto& c:_geomChunks){ maxV=std::max(maxV,c.vertexCount); maxI=std::max(maxI,c.indexCount); maxE=std::max(maxE,c.edgeCount); }
+    if (maxV==0) maxV=1;
+    const size_t slotVBytes = (size_t)maxV * 6;
+    const size_t slotNBytes = (size_t)maxV * 2;
+    const size_t slotIBytes = (size_t)std::max<uint32_t>(1,maxI) * sizeof(uint32_t);
+    const size_t slotEBytes = (size_t)std::max<uint32_t>(1,maxE) * sizeof(uint32_t);
+    const size_t totalV = (size_t)_geomResidency.slotCount * slotVBytes;
+    const size_t totalN = (size_t)_geomResidency.slotCount * slotNBytes;
+    const size_t totalI = (size_t)_geomResidency.slotCount * slotIBytes;
+    const size_t totalE = (size_t)_geomResidency.slotCount * slotEBytes;
+
+    // Replace full-size geometry buffers with slab-sized buffers.
+    const size_t oldGeomBytes = (size_t)_model.positionBytes() + _model.normalBytes() + _model.indexBytes() + (_model.hasEdges() ? _model.edgeBytes() : 0);
+    destroyGeometryBuffers(g, &_buffers);
+    _buffers.hasEdges = _model.hasEdges() && _model.edgeBytes() > 0;
+
+    auto makeEmpty = [&](unsigned int target, size_t bytes) -> unsigned int {
+        unsigned int b=0; g->glGenBuffers(1,&b); g->glBindBuffer(target,b);
+        g->glBufferData(target, (GLsizeiptr)bytes, nullptr, GL_STATIC_DRAW);
+        g->glBindBuffer(target,0); return b;
+    };
+    _buffers.positionVbo = makeEmpty(GL_ARRAY_BUFFER, totalV);
+    _buffers.normalVbo   = makeEmpty(GL_ARRAY_BUFFER, totalN);
+    _buffers.ebo         = makeEmpty(GL_ELEMENT_ARRAY_BUFFER, totalI);
+    if (_buffers.hasEdges) _buffers.edgeEbo = makeEmpty(GL_ELEMENT_ARRAY_BUFFER, totalE);
+
+    g->glGenVertexArrays(1, &_buffers.vao);
+    g->glBindVertexArray(_buffers.vao);
+    g->glBindBuffer(GL_ARRAY_BUFFER, _buffers.positionVbo);
+    g->glEnableVertexAttribArray(0);
+    g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
+    g->glBindBuffer(GL_ARRAY_BUFFER, _buffers.normalVbo);
+    g->glEnableVertexAttribArray(1);
+    g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
+    g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, _buffers.ebo);
+    g->glBindVertexArray(0);
+    if (_buffers.hasEdges && _buffers.edgeEbo) {
+        g->glGenVertexArrays(1, &_buffers.edgeVao);
+        g->glBindVertexArray(_buffers.edgeVao);
+        g->glBindBuffer(GL_ARRAY_BUFFER, _buffers.positionVbo);
+        g->glEnableVertexAttribArray(0);
+        g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
+        g->glBindBuffer(GL_ARRAY_BUFFER, _buffers.normalVbo);
+        g->glEnableVertexAttribArray(1);
+        g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
+        g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, _buffers.edgeEbo);
+        g->glBindVertexArray(0);
+    }
+
+    _geomResidency.slabVertexBytes = totalV + totalN;
+    _geomResidency.slabIndexBytes = totalI + totalE;
+    _geomResidency.bytes = totalV + totalN + totalI + totalE;
+    _geomResidency.resident = true;
+    _geomResidency.residentChunkCount = 0;
+    // Fix budget accounting (upload() counted full-size geometry).
+    if (_buffers.glBufferBytes >= oldGeomBytes) _buffers.glBufferBytes -= oldGeomBytes;
+    _buffers.glBufferBytes += _geomResidency.bytes;
+
+    // Load initial chunks (up to slot count).
+    const uint32_t preload = std::min(_geomResidency.chunkCount, _geomResidency.slotCount);
+    for (uint32_t c = 0; c < preload; ++c) ensureGeometryChunkResident(g, c);
+    std::fprintf(stderr, "[geom-slab] chunks=%u slots=%u chunkGeom=%u maxV=%u maxI=%u slabMB=%.2f\n",
+        _geomResidency.chunkCount, _geomResidency.slotCount, _geomResidency.chunkGeom, maxV, maxI,
+        (double)_geomResidency.bytes / (1024.0*1024.0));
+    return true;
+}
+
+void Pipeline::configureGeometrySlab(uint32_t chunkGeomCount, uint32_t maxSlots)
+{
+    _geomResidency.chunked = false;
+    _geomChunks.clear();
+    _geomRecordsOrig.clear();
+    _geomResidency.slotOfChunk.clear();
+    _geomResidency.chunkOfSlot.clear();
+    _geomResidency.lastUse.clear();
+    _geomResidency.chunkGeom = std::max<uint32_t>(1, chunkGeomCount);
+    const uint32_t G = _model.geometryCount();
+    if (G == 0) return;
+    const uint32_t cc = (G + _geomResidency.chunkGeom - 1) / _geomResidency.chunkGeom;
+    _geomResidency.chunkCount = cc;
+    _geomResidency.slotCount = std::min<uint32_t>(cc, std::max<uint32_t>(1, maxSlots));
+    _geomChunks.resize(cc);
+    // Capture original records/commands from CPU side by rebuilding from model.
+    _geomRecordsOrig.resize(G);
+    // Build per-geom original records (same as upload()).
+    for (uint32_t gix = 0; gix < G; ++gix) {
+        const auto gv = _model.geometry(gix);
+        GeometryRecord rec{};
+        rec.firstIndex = static_cast<uint32_t>(gv.indices - _model.indicesBase());
+        rec.count = static_cast<uint32_t>(gv.indexCount);
+        rec.baseVertex = static_cast<uint32_t>((gv.positions - _model.positionsBase()) / 3);
+        rec.padding = 0;
+        rec.min[0]=gv.min[0]; rec.min[1]=gv.min[1]; rec.min[2]=gv.min[2]; rec.min[3]=0;
+        rec.extent[0]=gv.extent[0]; rec.extent[1]=gv.extent[1]; rec.extent[2]=gv.extent[2]; rec.extent[3]=0;
+        _geomRecordsOrig[gix]=rec;
+    }
+    for (uint32_t c=0;c<cc;++c){
+        GeomChunkInfo ci{}; ci.firstGeom=c*_geomResidency.chunkGeom; ci.geomCount=std::min(_geomResidency.chunkGeom, G-ci.firstGeom);
+        // derive vertex/index/edge ranges from source geometries (contiguous by construction)
+        const auto g0=_model.geometry(ci.firstGeom);
+        const auto g1=_model.geometry(ci.firstGeom+ci.geomCount-1);
+        ci.vertexStart = static_cast<uint32_t>((g0.positions - _model.positionsBase()) / 3);
+        const uint32_t v1 = static_cast<uint32_t>((g1.positions - _model.positionsBase()) / 3);
+        ci.vertexCount = (v1 + (uint32_t)g1.positionCount) - ci.vertexStart;
+        ci.indexStart = static_cast<uint32_t>(g0.indices - _model.indicesBase());
+        const uint32_t i1 = static_cast<uint32_t>(g1.indices - _model.indicesBase());
+        ci.indexCount = (i1 + (uint32_t)g1.indexCount) - ci.indexStart;
+        ci.edgeStart = (g0.edges && _model.edgesBase()) ? static_cast<uint32_t>(g0.edges - _model.edgesBase()) : 0;
+        const uint32_t e1 = (g1.edges && _model.edgesBase()) ? static_cast<uint32_t>(g1.edges - _model.edgesBase()) : 0;
+        ci.edgeCount = (e1 + (uint32_t)g1.edgeCount * 2u) - ci.edgeStart;
+        _geomChunks[c]=ci;
+    }
+    _geomResidency.slotOfChunk.assign(cc, -1);
+    _geomResidency.chunkOfSlot.assign(_geomResidency.slotCount, -1);
+    _geomResidency.lastUse.assign(cc, 0);
+    _geomResidency.tick = 0;
+    _geomResidency.residentChunkCount = 0;
+    _geomResidency.chunked = true;
+}
+
+bool Pipeline::ensureGeometryChunkResident(osg::GLExtensions* g, uint32_t chunkIdx)
+{
+    if (!_geomResidency.chunked || chunkIdx >= _geomResidency.chunkCount) return !_geomResidency.chunked;
+    if (_geomResidency.slotOfChunk[chunkIdx] >= 0) { _geomResidency.lastUse[chunkIdx] = _geomResidency.tick; return true; }
+    // find free slot or evict LRU
+    int slot = -1;
+    for (uint32_t s=0;s<_geomResidency.slotCount;++s) { if (_geomResidency.chunkOfSlot[s] < 0) { slot=(int)s; break; } }
+    if (slot < 0) {
+        uint32_t victim=UINT32_MAX; uint64_t best=UINT64_MAX;
+        for (uint32_t c=0;c<_geomResidency.chunkCount;++c){ if(_geomResidency.slotOfChunk[c]<0) continue; if(_geomResidency.lastUse[c]==_geomResidency.tick) continue; if(_geomResidency.lastUse[c]<best){best=_geomResidency.lastUse[c]; victim=c;} }
+        if (victim==UINT32_MAX) return false;
+        slot = _geomResidency.slotOfChunk[victim];
+        _geomResidency.slotOfChunk[victim] = -1;
+        _geomResidency.chunkOfSlot[slot] = -1;
+        if (_geomResidency.residentChunkCount>0) --_geomResidency.residentChunkCount;
+        ++_geomResidency.evictions;
+    }
+    const auto& ci = _geomChunks[chunkIdx];
+    // Slot layout: slot s owns the same max-sized region per chunk? Use per-chunk dedicated offset = chunkIdx in full buffer? No.
+    // Real VRAM-bound slab: use fixed slot regions sized to max chunk.
+    // Compute max chunk sizes.
+    uint32_t maxV=0,maxI=0,maxE=0; for(auto& c:_geomChunks){ maxV=std::max(maxV,c.vertexCount); maxI=std::max(maxI,c.indexCount); maxE=std::max(maxE,c.edgeCount);}
+    const size_t slotVBytes = (size_t)maxV * 6; // int16*3
+    const size_t slotNBytes = (size_t)maxV * 2; // int8*2
+    const size_t slotIBytes = (size_t)maxI * sizeof(uint32_t);
+    const size_t slotEBytes = (size_t)maxE * sizeof(uint32_t);
+    const size_t vDst = (size_t)slot * slotVBytes;
+    const size_t nDst = (size_t)slot * slotNBytes;
+    const size_t iDst = (size_t)slot * slotIBytes;
+    const size_t eDst = (size_t)slot * slotEBytes;
+    // Upload source ranges into slot.
+    const uint8_t* posBase = reinterpret_cast<const uint8_t*>(_model.positionsBase());
+    const uint8_t* nrmBase = reinterpret_cast<const uint8_t*>(_model.normalsBase());
+    const uint8_t* idxBase = reinterpret_cast<const uint8_t*>(_model.indicesBase());
+    g->glBindBuffer(GL_ARRAY_BUFFER, _buffers.positionVbo);
+    g->glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)vDst, (GLsizeiptr)((size_t)ci.vertexCount*6), posBase + (size_t)ci.vertexStart*6);
+    g->glBindBuffer(GL_ARRAY_BUFFER, _buffers.normalVbo);
+    g->glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)nDst, (GLsizeiptr)((size_t)ci.vertexCount*2), nrmBase + (size_t)ci.vertexStart*2);
+    g->glBindBuffer(GL_ARRAY_BUFFER, 0);
+    g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, _buffers.ebo);
+    g->glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, (GLintptr)iDst, (GLsizeiptr)((size_t)ci.indexCount*sizeof(uint32_t)), idxBase + (size_t)ci.indexStart*sizeof(uint32_t));
+    g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    if (_buffers.edgeEbo && _model.hasEdges() && _model.edgesBase()) {
+        const uint8_t* eBase = reinterpret_cast<const uint8_t*>(_model.edgesBase());
+        g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, _buffers.edgeEbo);
+        g->glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, (GLintptr)eDst, (GLsizeiptr)((size_t)ci.edgeCount*sizeof(uint32_t)), eBase + (size_t)ci.edgeStart*sizeof(uint32_t));
+        g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    }
+    // Remap geometry records for this chunk.
+    std::vector<GeometryRecord> recs(ci.geomCount);
+    for (uint32_t i=0;i<ci.geomCount;++i){
+        const uint32_t gi = ci.firstGeom+i;
+        recs[i]=_geomRecordsOrig[gi];
+        const uint32_t vDelta = _geomRecordsOrig[gi].baseVertex - ci.vertexStart;
+        const uint32_t iDelta = _geomRecordsOrig[gi].firstIndex - ci.indexStart;
+        recs[i].baseVertex = (uint32_t)((size_t)slot*maxV + vDelta);
+        recs[i].firstIndex = (uint32_t)((size_t)slot*maxI + iDelta);
+    }
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.geometrySsbo);
+    g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, (GLintptr)(ci.firstGeom*sizeof(GeometryRecord)), (GLsizeiptr)(recs.size()*sizeof(GeometryRecord)), recs.data());
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    // Remap commands for this chunk (main and pick command buffers; all slots).
+    // Commands layout: [0..G) tris, [G..2G) edges, [2G] proxy.
+    auto patchCmdBuf=[&](unsigned int buf){
+        if(!buf) return;
+        std::vector<DrawElementsIndirectCommand> cmds(ci.geomCount);
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, buf);
+        // read existing commands for this chunk
+        g->glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, (GLintptr)(ci.firstGeom*sizeof(DrawElementsIndirectCommand)), (GLsizeiptr)(cmds.size()*sizeof(DrawElementsIndirectCommand)), cmds.data());
+        for(uint32_t i=0;i<ci.geomCount;++i){ cmds[i].baseVertex=recs[i].baseVertex; cmds[i].firstIndex=recs[i].firstIndex; }
+        g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, (GLintptr)(ci.firstGeom*sizeof(DrawElementsIndirectCommand)), (GLsizeiptr)(cmds.size()*sizeof(DrawElementsIndirectCommand)), cmds.data());
+        // edge commands
+        std::vector<DrawElementsIndirectCommand> ecmds(ci.geomCount);
+        const size_t edgeOff = (_model.geometryCount() + ci.firstGeom) * sizeof(DrawElementsIndirectCommand);
+        g->glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, (GLintptr)edgeOff, (GLsizeiptr)(ecmds.size()*sizeof(DrawElementsIndirectCommand)), ecmds.data());
+        for(uint32_t i=0;i<ci.geomCount;++i){
+            const auto gv=_model.geometry(ci.firstGeom+i);
+            const uint32_t edgeOffGeom = (gv.edges && _model.edgesBase()) ? static_cast<uint32_t>(gv.edges - _model.edgesBase()) : ci.edgeStart;
+            const uint32_t eDelta = edgeOffGeom - ci.edgeStart;
+            ecmds[i].baseVertex=recs[i].baseVertex;
+            ecmds[i].firstIndex=(uint32_t)((size_t)slot*maxE + eDelta);
+        }
+        g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, (GLintptr)edgeOff, (GLsizeiptr)(ecmds.size()*sizeof(DrawElementsIndirectCommand)), ecmds.data());
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    };
+    for(int k=0;k<UploadedBuffers::kFrameRingSlots;++k) patchCmdBuf(_buffers.commandSsbo[k]);
+    patchCmdBuf(_buffers.pickCommandSsbo);
+
+    _geomResidency.slotOfChunk[chunkIdx]=slot;
+    _geomResidency.chunkOfSlot[slot]=(int32_t)chunkIdx;
+    _geomResidency.lastUse[chunkIdx]=_geomResidency.tick;
+    ++_geomResidency.loads;
+    ++_geomResidency.residentChunkCount;
+    _geomResidency.slabVertexBytes = (size_t)_geomResidency.slotCount * slotVBytes;
+    _geomResidency.slabIndexBytes = (size_t)_geomResidency.slotCount * slotIBytes;
+    return true;
+}
+
+uint32_t Pipeline::ensureGeometryForActive(osg::GLExtensions* g, const std::vector<uint8_t>& tileActivation)
+{
+    if (!_geomResidency.chunked) return 0;
+    ++_geomResidency.tick;
+    uint32_t loaded=0;
+    // Simple: ensure all chunks that contain any geometry referenced by active instances.
+    // Minimal safe: load all chunks (small models) / or load based on geometry ids present.
+    // We approximate by loading chunks for active tiles via tile->instance range -> geometry ids.
+    std::vector<uint8_t> need(_geomResidency.chunkCount, 0);
+    if (_tileSrc && _tileSrcCount>0 && _instSrc) {
+        for (size_t t=0; t<tileActivation.size() && t<_tileSrcCount; ++t) {
+            if (!tileActivation[t]) continue;
+            const auto& tr=_tileSrc[t];
+            for (uint32_t i=0;i<tr.instanceCount;++i){ uint32_t gi=_instSrc[tr.instanceOffset+i].geometryId; uint32_t c=gi/_geomResidency.chunkGeom; if(c<need.size()) need[c]=1; }
+        }
+    } else {
+        for(auto &v:need) v=1;
+    }
+    for(uint32_t c=0;c<_geomResidency.chunkCount;++c){ if(need[c]) { if(_geomResidency.slotOfChunk[c]<0) ++loaded; ensureGeometryChunkResident(g,c);} }
+    return loaded;
+}
+
+void Pipeline::evictGeometryBuffers(osg::GLExtensions* g)
+{
+    if (!_initialized) return;
+    if (_geomResidency.chunked) {
+        // Evict all chunk slots (keep slab buffers allocated for reuse).
+        for (uint32_t c=0;c<_geomResidency.chunkCount;++c) _geomResidency.slotOfChunk[c] = -1;
+        for (uint32_t s=0;s<_geomResidency.slotCount;++s) _geomResidency.chunkOfSlot[s] = -1;
+        _geomResidency.residentChunkCount = 0;
+        _geomResidency.resident = false;
+        ++_geomResidency.evictions;
+        return;
+    }
+    if (!_geomResidency.resident) return;
+    destroyGeometryBuffers(g, &_buffers);
+    _geomResidency.resident = false;
+    ++_geomResidency.evictions;
+}
+
+bool Pipeline::ensureGeometryResident(osg::GLExtensions* g)
+{
+    if (_geomResidency.chunked) {
+        _geomResidency.resident = true;
+        if (_geomResidency.residentChunkCount == 0) {
+            // Preload chunks up to slot cap; rest load on demand in render.
+            const uint32_t preload = std::min(_geomResidency.chunkCount, _geomResidency.slotCount);
+            for (uint32_t c = 0; c < preload; ++c) ensureGeometryChunkResident(g, c);
+        }
+        return true;
+    }
+    if (_geomResidency.resident) return true;
+    if (!_initialized) return false;
+    // Re-upload geometry buffers from mmap'd model.
+    _buffers.hasEdges = _model.hasEdges() && _model.edgeBytes() > 0;
+    if (!uploadGeometryBuffers(g, _model, &_buffers)) return false;
+    _geomResidency.resident = true;
+    ++_geomResidency.loads;
+    return true;
+}
+
+uint32_t Pipeline::ensureChunksForActivation(osg::GLExtensions* g, const fvm::Model& model, const std::vector<uint8_t>& activation)
+{
+    if (!_instSrc || _instResidency.chunkCount == 0) return 0;
+    ++_instResidency.tick;
+    _instResidency.loadsThisFrame = 0;
+    uint32_t loaded = 0;
+    const auto* tiles = model.tileData();
+    const size_t tileCount = model.tileCount();
+    if (tiles && tileCount > 0) {
+        for (size_t t = 0; t < activation.size() && t < tileCount; ++t) {
+            if (!activation[t]) continue;
+            loaded += ensureInstanceChunksResident(g, tiles[t].instanceOffset, tiles[t].instanceOffset + tiles[t].instanceCount);
+        }
+    } else {
+        loaded += ensureInstanceChunksResident(g, 0, _instSrcCount);
+    }
+    // upload page table once if needed
+    return loaded;
+}
+
+uint32_t Pipeline::ensureInstanceChunksResident(osg::GLExtensions* g, uint32_t begin, uint32_t end)
+{
+    if (!_instSrc || _instResidency.chunkCount == 0 || !g) return 0;
+    using GLsyncPtr = void*;
+    using WaitSyncProc = unsigned int(APIENTRY*)(GLsyncPtr, unsigned int, unsigned long long);
+    using DeleteSyncProc = void(APIENTRY*)(GLsyncPtr);
+    using FenceProc = void*(APIENTRY*)(unsigned int, unsigned int);
+    static auto waitSync = reinterpret_cast<WaitSyncProc>(wglGetProcAddress("glClientWaitSync"));
+    static auto deleteSync = reinterpret_cast<DeleteSyncProc>(wglGetProcAddress("glDeleteSync"));
+    static auto fenceSync = reinterpret_cast<FenceProc>(wglGetProcAddress("glFenceSync"));
+    // Non-blocking poll of in-flight upload fences (double-buffered PBO slots).
+    for (int i = 0; i < 2; ++i) {
+        if (!_uploadFence[i] || !waitSync || !deleteSync) continue;
+        const unsigned int r = waitSync((GLsyncPtr)_uploadFence[i], 0x00000001u /*GL_SYNC_FLUSH_COMMANDS_BIT*/, 0ull);
+        if (r == 0x911Au /*ALREADY_SIGNALED*/ || r == 0x911Cu /*CONDITION_SATISFIED*/) {
+            deleteSync((GLsyncPtr)_uploadFence[i]);
+            _uploadFence[i] = nullptr;
+            ++_instResidency.fenceCompleted;
+        }
+    }
+
+    if (end > _instSrcCount) end = _instSrcCount;
+    if (begin >= end) return 0;
+    const uint32_t cs = _instResidency.chunkSize;
+    const uint32_t first = begin / cs;
+    const uint32_t last = (end - 1) / cs;
+    uint32_t loaded = 0;
+    if (_instResidency.tick == 0) ++_instResidency.tick;
+    bool changed = false;
+    _instResidency.pendingChunks = 0;
+    _instResidency.pendingBytes = 0;
+    _instResidency.frameUploadMs = 0.0;
+
+    // Explicit prioritized queue: missing chunks in [first,last], priority = distance from range front (stable).
+    _instUploadQueue.clear();
+    for (uint32_t c = first; c <= last && c < _instResidency.chunkCount; ++c) {
+        _instResidency.lastUse[c] = _instResidency.tick;
+        if (_instResidency.slotOfChunk[c] >= 0) continue;
+        _instUploadQueue.push_back(c);
+    }
+    _instResidency.queuedChunks = (uint32_t)_instUploadQueue.size();
+
+    const auto t0 = std::chrono::high_resolution_clock::now();
+    for (size_t qi = 0; qi < _instUploadQueue.size(); ++qi) {
+        const uint32_t c = _instUploadQueue[qi];
+        if (_instResidency.slotOfChunk[c] >= 0) continue;
+        if (_instResidency.maxLoadsPerFrame > 0 && _instResidency.loadsThisFrame >= _instResidency.maxLoadsPerFrame) {
+            _instResidency.pendingChunks++;
+            // estimate remaining bytes
+            for (size_t rqi = qi; rqi < _instUploadQueue.size(); ++rqi) {
+                const uint32_t rc = _instUploadQueue[rqi];
+                if (_instResidency.slotOfChunk[rc] >= 0) continue;
+                const size_t cnt = std::min<size_t>(cs, (size_t)_instSrcCount - (size_t)rc * cs);
+                _instResidency.pendingBytes += cnt * sizeof(InstanceRecord);
+            }
+            break;
+        }
+        int slot = -1;
+        for (uint32_t s = 0; s < _instResidency.slotCount; ++s) { if (_instResidency.chunkOfSlot[s] < 0) { slot = (int)s; break; } }
+        if (slot < 0) {
+            uint32_t victim = UINT32_MAX; uint64_t best = UINT64_MAX;
+            for (uint32_t cc = 0; cc < _instResidency.chunkCount; ++cc) {
+                if (_instResidency.slotOfChunk[cc] < 0) continue;
+                if (_instResidency.lastUse[cc] == _instResidency.tick) continue; // pinned this frame
+                if (_instResidency.lastUse[cc] < best) { best = _instResidency.lastUse[cc]; victim = cc; }
+            }
+            if (victim == UINT32_MAX) {
+                _instResidency.pendingChunks++;
+                const size_t cnt = std::min<size_t>(cs, (size_t)_instSrcCount - (size_t)c * cs);
+                _instResidency.pendingBytes += cnt * sizeof(InstanceRecord);
+                continue;
+            }
+            slot = _instResidency.slotOfChunk[victim];
+            _instResidency.slotOfChunk[victim] = -1;
+            _instResidency.chunkOfSlot[slot] = -1;
+            ++_instResidency.evictions;
+        }
+        const size_t srcOffsetInstances = (size_t)c * cs;
+        const size_t count = std::min<size_t>(cs, (size_t)_instSrcCount - srcOffsetInstances);
+        const size_t dstBytesOffset = (size_t)slot * cs * sizeof(InstanceRecord);
+        const size_t srcBytes = count * sizeof(InstanceRecord);
+
+        // Double-PBO staging (persistent-mapped when available).
+        const int pboSlot = _uploadPboSlot & 1;
+        _uploadPboSlot ^= 1;
+        if (_uploadPbo[pboSlot] == 0) g->glGenBuffers(1, &_uploadPbo[pboSlot]);
+        g->glBindBuffer(0x8F36u /*GL_COPY_READ_BUFFER*/, _uploadPbo[pboSlot]);
+        const bool canPersist = (_uploadPboPtr[pboSlot] != nullptr && _uploadPboBytes[pboSlot] >= srcBytes);
+        if (canPersist) {
+            std::memcpy(_uploadPboPtr[pboSlot], _instSrc + srcOffsetInstances, srcBytes);
+        } else {
+            // (Re)allocate; try persistent map once per slot.
+            if (_uploadPboPtr[pboSlot]) { g->glUnmapBuffer(0x8F36u); _uploadPboPtr[pboSlot] = nullptr; _uploadPboBytes[pboSlot] = 0; }
+            // Try immutable persistent-mapped storage.
+            using BufferStorageProc = void(APIENTRY*)(unsigned int, long long, const void*, unsigned int);
+            using MapRangeProc = void*(APIENTRY*)(unsigned int, long long, long long, unsigned int);
+            static auto bufferStorage = reinterpret_cast<BufferStorageProc>(wglGetProcAddress("glBufferStorage"));
+            static auto mapRange = reinterpret_cast<MapRangeProc>(wglGetProcAddress("glMapBufferRange"));
+            bool mapped = false;
+            if (bufferStorage && mapRange) {
+                // Need a fresh buffer name for BufferStorage (immutable). Delete old.
+                g->glDeleteBuffers(1, &_uploadPbo[pboSlot]);
+                g->glGenBuffers(1, &_uploadPbo[pboSlot]);
+                g->glBindBuffer(0x8F36u, _uploadPbo[pboSlot]);
+                const unsigned int storageFlags = 0x0042u; /*MAP_WRITE_BIT|MAP_PERSISTENT_BIT*/
+                const unsigned int mapFlags = 0x00C2u; /*MAP_WRITE_BIT|MAP_PERSISTENT_BIT|MAP_COHERENT_BIT*/
+                bufferStorage(0x8F36u, (long long)srcBytes, _instSrc + srcOffsetInstances, storageFlags | mapFlags);
+                void* ptr = mapRange(0x8F36u, 0, (long long)srcBytes, mapFlags);
+                if (ptr) { _uploadPboPtr[pboSlot] = ptr; _uploadPboBytes[pboSlot] = srcBytes; mapped = true; }
+            }
+            if (!mapped) {
+                g->glBufferData(0x8F36u, srcBytes, _instSrc + srcOffsetInstances, GL_STREAM_DRAW);
+            }
+        }
+        g->glBindBuffer(0x8F37u /*GL_COPY_WRITE_BUFFER*/, _buffers.instanceSsbo);
+        using CopyBufProc = void(APIENTRY*)(unsigned int, unsigned int, long long, long long, long long);
+        static auto copyBuf = reinterpret_cast<CopyBufProc>(wglGetProcAddress("glCopyBufferSubData"));
+        if (copyBuf) copyBuf(0x8F36u, 0x8F37u, 0, (long long)dstBytesOffset, (long long)srcBytes);
+        else g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, (GLintptr)dstBytesOffset, (GLsizeiptr)srcBytes, _instSrc + srcOffsetInstances);
+        g->glBindBuffer(0x8F36u, 0);
+        g->glBindBuffer(0x8F37u, 0);
+
+        _instResidency.slotOfChunk[c] = slot;
+        _instResidency.chunkOfSlot[slot] = (int32_t)c;
+        ++_instResidency.loads;
+        ++_instResidency.loadsThisFrame;
+        ++_instResidency.uploads;
+        _instResidency.uploadBytes += srcBytes;
+        ++loaded;
+        changed = true;
+    }
+    const auto t1 = std::chrono::high_resolution_clock::now();
+    _instResidency.frameUploadMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    _instResidency.lastUploadMs = _instResidency.frameUploadMs;
+
+    if (changed) {
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.pageTableSsbo);
+        g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, _instResidency.slotOfChunk.size()*sizeof(int32_t), _instResidency.slotOfChunk.data());
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        // Fence for async DMA completion tracking (non-blocking poll next call).
+        const int fenceSlot = _uploadPboSlot & 1;
+        if (!_uploadFence[fenceSlot] && fenceSync) _uploadFence[fenceSlot] = fenceSync(0x9117u /*GL_SYNC_GPU_COMMANDS_COMPLETE*/, 0);
+        if (!_uploadFence[1 - fenceSlot] && fenceSync) _uploadFence[1 - fenceSlot] = fenceSync(0x9117u, 0);
+    }
+    return loaded;
+}
+
 // ---------------------------------------------------------------------------
 // ProgressiveScheduler
 // ---------------------------------------------------------------------------
@@ -1864,6 +2877,38 @@ ProgressiveScheduler::ProgressiveScheduler(const fvm::Model& model, size_t budge
         _tileHalfDiag[t] = std::sqrt(hx * hx + hy * hy + hz * hz);
     }
     _tilePriority.assign(bucketCount, 0.0f);
+
+    // Per-tile render-cost estimate for cost-weighted budgeting (triangles).
+    // Normalized to "instance-equivalent" units so default budgets keep meaning.
+    _tileCost.assign(bucketCount, 0);
+    _tileResidency.assign(bucketCount, 0); // Unloaded
+    _residentTiles = 0;
+    _prefetchedTiles = 0;
+    const uint32_t geomCount = static_cast<uint32_t>(model.geometryCount());
+    double totalTris = 0.0;
+    for (size_t i = 0; i < count; ++i)
+    {
+        const uint32_t tile = instances[i].tileId;
+        if (tile > maxTile) continue;
+        uint32_t tris = 1;
+        const uint32_t gid = instances[i].geometryId;
+        if (gid < geomCount) {
+            const auto gv = model.geometry(gid);
+            const uint32_t tcount = gv.indexCount / 3u;
+            tris = tcount > 1u ? tcount : 1u;
+        }
+        _tileCost[tile] += tris;
+        totalTris += static_cast<double>(tris);
+    }
+    const double avgTris = (count > 0) ? (totalTris / static_cast<double>(count)) : 1.0;
+    const double invAvg = (avgTris > 0.0) ? (1.0 / avgTris) : 1.0;
+    for (size_t t = 0; t < bucketCount; ++t)
+    {
+        // Cost unit ~= one "average" instance worth of triangles.
+        const uint32_t inst = _tileInstanceCount[t];
+        const uint32_t triEquiv = static_cast<uint32_t>(std::max(1.0, static_cast<double>(_tileCost[t]) * invAvg));
+        _tileCost[t] = std::max(inst, triEquiv); // never cheaper than instance count
+    }
 
     // Re-sort when the eye moves beyond 5% of the scene diagonal: below that
     // threshold the priority order barely changes and skipping the
@@ -2115,13 +3160,17 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
     // user turns to next (Cesium semantics: stop refinement, not cull).
     // Without a hint the walk is the original single pass, unchanged.
     size_t activated = 0;
+    size_t activatedCost = 0;
     const int passes = _hasOcclusionMask ? 2 : 1;
     for (int pass = 0; pass < passes; ++pass)
     {
-        for (size_t i = 0; i < _tileOrder.size() && activated < _budget; ++i)
+        for (size_t i = 0; i < _tileOrder.size() && activatedCost < _budget; ++i)
         {
             const uint32_t tile = _tileOrder[i];
             if (_tileActivation[tile]) continue;
+            // 2-phase HZB scheduling: masked-out tiles are deferred (candidate set),
+            // not dropped. When a fresh pyramid marks them visible they are
+            // naturally picked in pass 1 on the next update() = candidate rescue.
             const bool maskedOut = _hasOcclusionMask && _tileOcclusionMask[tile] == 0;
             if (pass == 0 ? maskedOut : !maskedOut) continue;
             if (_hasViewProj && !_backfill && _tilePriority[tile] <= 0.0f)
@@ -2133,12 +3182,42 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                 (!_hasViewProj || _tilePriority[tile] <= 0.0f))
                 continue;
             _tileActivation[tile] = 1;
-            activated += _tileInstanceCount[tile];
-            _activeInstances += _tileInstanceCount[tile];
+            const uint32_t inst = _tileInstanceCount[tile];
+            const uint32_t cost = (_costWeightedBudget && tile < _tileCost.size() && _tileCost[tile] > 0)
+                ? _tileCost[tile] : inst;
+            activated += inst;
+            activatedCost += cost;
+            _activeInstances += inst;
             ++_activeTiles;
+            if (tile < _tileResidency.size()) { if (_tileResidency[tile] == 1 && _prefetchedTiles > 0) --_prefetchedTiles; _tileResidency[tile] = 2; ++_residentTiles; }
         }
-        if (activated >= _budget) break;
+        if (activatedCost >= _budget) break;
     }
+
+#ifdef _WIN32
+    // Predictive IO (out-of-core assist): prefetch upcoming inactive tile
+    // instance ranges into RAM so the next activation doesn't page-fault on the
+    // mmap. Best-effort, bounded (small fixed window).
+    if (_model.instanceData() && _model.tileData())
+    {
+        WIN32_MEMORY_RANGE_ENTRY entries[8];
+        ULONG n = 0;
+        for (size_t i = 0; i < _tileOrder.size() && n < 8; ++i)
+        {
+            const uint32_t tile = _tileOrder[i];
+            if (_tileActivation[tile]) continue;
+            if (_hasViewProj && !_backfill && _tilePriority[tile] <= 0.0f) break;
+            const auto* rec = _model.tileData() + tile;
+            if (rec->instanceCount == 0) continue;
+            entries[n].VirtualAddress = const_cast<fvm::Instance*>(_model.instanceData() + rec->instanceOffset);
+            entries[n].NumberOfBytes = static_cast<SIZE_T>(rec->instanceCount) * sizeof(fvm::Instance);
+            if (tile < _tileResidency.size() && _tileResidency[tile] == 0) { _tileResidency[tile] = 1; ++_prefetchedTiles; }
+            ++n;
+        }
+        if (n > 0)
+            PrefetchVirtualMemory(GetCurrentProcess(), n, entries, 0);
+    }
+#endif
 
     // Telemetry for the deferred backlog: inactive tiles currently carrying
     // mask==0. Cheap O(T) walk; zero when no hint is set. Near a wall with
@@ -2152,6 +3231,9 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             if (!_tileActivation[t] && _tileOcclusionMask[t] == 0)
                 ++_occludedDeferred;
     }
+    // 2-phase HZB candidates: same deferred set (stale-HZB rejects) that will be
+    // rescued automatically when the refreshed mask marks them visible.
+    _occlusionCandidates = _occludedDeferred;
 
     // Reclaim: bound the working set by deactivating tiles that are off
     // screen and have been for a while. Visible tiles never leave, so the
@@ -2160,6 +3242,12 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
     // a 10M model from activating every tile it flies past.
     _evictedLastUpdate = 0;
     static const bool evictDebug = std::getenv("FVM_EVICT_DEBUG") != nullptr;
+    const bool overCap = (_maxActive > 0 && _activeInstances > _maxActive);
+    // Hard-cap mode (or any over-cap situation): drop grace to 0 so the cap is
+    // actually enforced under motion (otherwise orbit keeps tiles "recent" and
+    // nothing is evictable). On-screen tiles remain protected to avoid popping.
+    const double graceSeconds = (_hardMaxActive || overCap) ? 0.0 : 3.0;
+    const size_t maxEvictionsPerUpdate = (_hardMaxActive || overCap) ? 8192 : 1024;
     if (evictDebug && (_frameIndex % 60) == 0)
     {
         size_t off = 0, cand = 0;
@@ -2169,30 +3257,37 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             if (_tilePriority[t] <= 0.0f)
             {
                 ++off;
-                if (_nowSeconds - _lastVisibleTime[t] > 3.0) ++cand;
+                if (_nowSeconds - _lastVisibleTime[t] > graceSeconds) ++cand;
             }
         }
-        std::printf("[evict] frame=%llu active=%zu max=%zu viewproj=%d off=%zu cand=%zu\n",
+        std::printf("[evict] frame=%llu active=%zu max=%zu viewproj=%d off=%zu cand=%zu hard=%d grace=%.1f\n",
                     (unsigned long long)_frameIndex, _activeInstances, _maxActive,
-                    _hasViewProj ? 1 : 0, off, cand);
+                    _hasViewProj ? 1 : 0, off, cand, _hardMaxActive ? 1 : 0, graceSeconds);
     }
-    if (_maxActive > 0 && _hasViewProj && _activeInstances > _maxActive)
+    if (_maxActive > 0 && _hasViewProj && overCap)
     {
-        const double kGraceSeconds = _evictGraceSeconds;
-        constexpr size_t kMaxEvictionsPerUpdate = 1024;
         for (size_t t = 0;
              t < _tileActivation.size() && _activeInstances > _maxActive &&
-             _evictedLastUpdate < kMaxEvictionsPerUpdate;
+             _evictedLastUpdate < maxEvictionsPerUpdate;
              ++t)
         {
             if (!_tileActivation[t]) continue;
             if (_tilePriority[t] > 0.0f) continue;                // on screen
-            if (_nowSeconds - _lastVisibleTime[t] <= kGraceSeconds) continue;
+            if (_nowSeconds - _lastVisibleTime[t] <= graceSeconds) continue;
             _tileActivation[t] = 0;
             _activeInstances -= _tileInstanceCount[t];
             --_activeTiles;
+            if (t < _tileResidency.size() && _tileResidency[t] == 2 && _residentTiles > 0) --_residentTiles;
+            if (t < _tileResidency.size()) _tileResidency[t] = 3; // Evictable
             ++_evictedLastUpdate;
             ++_evictedTotal;
+        }
+        // Recompute resident count defensively (cheap O(T) only when over cap).
+        _residentTiles = 0; _prefetchedTiles = 0;
+        for (size_t t = 0; t < _tileResidency.size(); ++t) {
+            if (_tileActivation[t]) { _tileResidency[t] = 2; ++_residentTiles; }
+            else if (_tileResidency[t] == 1) ++_prefetchedTiles;
+            else if (_tileResidency[t] != 3) _tileResidency[t] = 0;
         }
     }
     return _tileActivation;

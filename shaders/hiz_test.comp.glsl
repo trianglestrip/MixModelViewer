@@ -1,4 +1,5 @@
 #version 460
+#extension GL_ARB_bindless_texture : require
 
 // Hi-Z tile test: phase 1.5 of the cull.
 //
@@ -53,7 +54,7 @@ uniform vec2 uFullSize;   // level-0 size in pixels
 
 // Sampler arrays must be indexed with constant expressions in GLSL, hence the
 // unrolled chain. Eight levels cover 8K wide viewports (size / 2^7).
-uniform sampler2D uHiz[8];
+layout(bindless_sampler) uniform sampler2D uHiz[8];
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 

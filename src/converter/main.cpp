@@ -50,6 +50,9 @@ struct RawMesh
     std::vector<float> normals;   // xyz per corner
     std::vector<uint32_t> indices;
     std::vector<uint32_t> triColors; // RGBA8 per triangle (per-face material)
+    std::vector<uint32_t> edges;  // feature edges: 2 local vertex indices per edge
+    std::vector<uint32_t> triMaterial; // per-triangle material index (parallel to indices/3)
+    int32_t materialIndex = -1;        // set when split by material (-1 = mixed/none)
     float min[3] = {0, 0, 0};
     float max[3] = {0, 0, 0};
     // Mesh-conditioning counters (round 7). The viewer enables backface
@@ -82,6 +85,127 @@ ufbx_vec3 getNormal(const ufbx_mesh* mesh, uint32_t corner)
     return ufbx_vec3{0, 1, 0};
 }
 
+void finalizeMesh(RawMesh& dst);
+
+// Spatial split: large meshes become N sub-meshes with tighter AABBs so tile
+// culling/Hi-Z can reject parts independently (roadmap P1). One octree level
+// (2x2x2 by triangle centroid) per call.
+std::vector<RawMesh> splitRawMesh(RawMesh src, size_t maxTris)
+{
+    const size_t triCount = src.indices.size() / 3;
+    if (maxTris == 0 || triCount <= maxTris) return {std::move(src)};
+
+    float minP[3] = {src.min[0], src.min[1], src.min[2]};
+    float maxP[3] = {src.max[0], src.max[1], src.max[2]};
+    float extent[3] = {maxP[0]-minP[0], maxP[1]-minP[1], maxP[2]-minP[2]};
+    for (int i=0;i<3;++i) if (extent[i] <= 0.0f) extent[i] = 1.0f;
+
+    std::vector<RawMesh> buckets(8);
+    for (auto& b : buckets) { b.name = src.name; b.min[0]=b.min[1]=b.min[2]=1e30f; b.max[0]=b.max[1]=b.max[2]=-1e30f; }
+
+    for (size_t t = 0; t < triCount; ++t)
+    {
+        const uint32_t ia = src.indices[t*3+0];
+        const uint32_t ib = src.indices[t*3+1];
+        const uint32_t ic = src.indices[t*3+2];
+        float cx = (src.positions[ia*3+0] + src.positions[ib*3+0] + src.positions[ic*3+0]) / 3.0f;
+        float cy = (src.positions[ia*3+1] + src.positions[ib*3+1] + src.positions[ic*3+1]) / 3.0f;
+        float cz = (src.positions[ia*3+2] + src.positions[ib*3+2] + src.positions[ic*3+2]) / 3.0f;
+        int bx = std::min(1, std::max(0, int((cx - minP[0]) / extent[0] * 2.0f)));
+        int by = std::min(1, std::max(0, int((cy - minP[1]) / extent[1] * 2.0f)));
+        int bz = std::min(1, std::max(0, int((cz - minP[2]) / extent[2] * 2.0f)));
+        RawMesh& b = buckets[bx + by*2 + bz*4];
+        auto pushV = [&](uint32_t idx) -> uint32_t {
+            uint32_t ni = static_cast<uint32_t>(b.positions.size() / 3);
+            b.positions.push_back(src.positions[idx*3+0]);
+            b.positions.push_back(src.positions[idx*3+1]);
+            b.positions.push_back(src.positions[idx*3+2]);
+            b.normals.push_back(src.normals[idx*3+0]);
+            b.normals.push_back(src.normals[idx*3+1]);
+            b.normals.push_back(src.normals[idx*3+2]);
+            for (int k=0;k<3;++k){ b.min[k]=std::min(b.min[k], b.positions[ni*3+k]); b.max[k]=std::max(b.max[k], b.positions[ni*3+k]); }
+            return ni;
+        };
+        b.indices.push_back(pushV(ia));
+        b.indices.push_back(pushV(ib));
+        b.indices.push_back(pushV(ic));
+        if (t < src.triColors.size()) b.triColors.push_back(src.triColors[t]);
+    }
+
+    std::vector<RawMesh> out;
+    out.reserve(8);
+    for (auto& b : buckets)
+    {
+        if (b.indices.empty()) continue;
+        b.degenerate = 0;
+        b.flipped = 0;
+        b.edges.clear();
+        // recompute edges/orientation on the split piece (boundary edges at the
+        // split plane are intentional: they make the split visible in edge mode,
+        // but the triangles themselves are unchanged).
+        finalizeMesh(b);
+        out.push_back(std::move(b));
+    }
+    if (out.empty()) out.push_back(std::move(src));
+    return out;
+}
+
+// Split by per-triangle material index (per-face material). Preserves
+// material grouping so each resulting geometry maps to one material color.
+std::vector<RawMesh> splitByMaterial(RawMesh src)
+{
+    if (src.triMaterial.empty()) return {std::move(src)};
+    bool multi = false;
+    for (size_t i = 1; i < src.triMaterial.size(); ++i) { if (src.triMaterial[i] != src.triMaterial[0]) { multi = true; break; } }
+    if (!multi)
+    {
+        src.materialIndex = static_cast<int32_t>(src.triMaterial.empty() ? -1 : src.triMaterial[0]);
+        return {std::move(src)};
+    }
+    std::map<uint32_t, RawMesh> buckets;
+    const size_t triCount = src.indices.size() / 3;
+    for (size_t t = 0; t < triCount; ++t)
+    {
+        const uint32_t mat = (t < src.triMaterial.size()) ? src.triMaterial[t] : 0u;
+        RawMesh& b = buckets[mat];
+        if (b.positions.empty())
+        {
+            b.name = src.name;
+            b.materialIndex = static_cast<int32_t>(mat);
+            b.min[0]=b.min[1]=b.min[2]=1e30f; b.max[0]=b.max[1]=b.max[2]=-1e30f;
+        }
+        auto pushV = [&](uint32_t idx) -> uint32_t {
+            uint32_t ni = static_cast<uint32_t>(b.positions.size() / 3);
+            b.positions.push_back(src.positions[idx*3+0]);
+            b.positions.push_back(src.positions[idx*3+1]);
+            b.positions.push_back(src.positions[idx*3+2]);
+            b.normals.push_back(src.normals[idx*3+0]);
+            b.normals.push_back(src.normals[idx*3+1]);
+            b.normals.push_back(src.normals[idx*3+2]);
+            for (int k=0;k<3;++k){ b.min[k]=std::min(b.min[k], b.positions[ni*3+k]); b.max[k]=std::max(b.max[k], b.positions[ni*3+k]); }
+            return ni;
+        };
+        const uint32_t ia = src.indices[t*3+0], ib = src.indices[t*3+1], ic = src.indices[t*3+2];
+        b.indices.push_back(pushV(ia));
+        b.indices.push_back(pushV(ib));
+        b.indices.push_back(pushV(ic));
+        b.triMaterial.push_back(mat);
+        if (t < src.triColors.size()) b.triColors.push_back(src.triColors[t]);
+    }
+    std::vector<RawMesh> out;
+    out.reserve(buckets.size());
+    for (auto& kv : buckets)
+    {
+        RawMesh& b = kv.second;
+        if (b.indices.empty()) continue;
+        b.edges.clear();
+        finalizeMesh(b);
+        out.push_back(std::move(b));
+    }
+    if (out.empty()) { src.materialIndex = -1; out.push_back(std::move(src)); }
+    return out;
+}
+
 uint32_t materialColor(const ufbx_material* mat);
 
 void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
@@ -98,6 +222,7 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
     {
         const ufbx_face face = src->faces[f];
         if (face.num_indices < 3) continue;
+        const uint32_t faceMat = (src->face_material.count > f) ? src->face_material.data[f] : 0u;
         uint32_t faceColor = 0xffffffffu;
         if (src->face_material.count > f)
         {
@@ -206,10 +331,17 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
                 dst->max[1] = std::max(dst->max[1], p[k][1]);
                 dst->max[2] = std::max(dst->max[2], p[k][2]);
             }
+            dst->triMaterial.push_back(faceMat);
             dst->triColors.push_back(faceColor);
         }
     }
 
+    finalizeMesh(*dst);
+}
+
+// Orientation fix + feature edges for a raw mesh (shared by extract and split).
+void finalizeMesh(RawMesh& dst)
+{
     // Whole-mesh orientation for CLOSED meshes: the per-triangle pass above
     // aligns winding with the SHADING normals, but IFC exporters can hand
     // over an entire solid with consistently INWARD normals (measured: 1,282
@@ -220,19 +352,19 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
     // unindexed): every undirected edge must appear exactly twice. Closed
     // meshes with negative volume are reversed and their normals negated;
     // open sheets are left untouched.
-    if (!dst->indices.empty())
+    if (dst.indices.empty()) return;
     {
         // Position-unique ids. The corner stream is unindexed, so adjacency -
         // both the closed-mesh orientation check and feature-edge extraction -
         // is derived from identical positions, not from the index buffer.
         std::unordered_map<std::uint64_t, std::uint32_t> uniquePositions;
-        std::vector<std::uint32_t> posIds(dst->indices.size());
+        std::vector<std::uint32_t> posIds(dst.indices.size());
         std::vector<std::uint32_t> repVertex;
-        uniquePositions.reserve(dst->indices.size());
-        repVertex.reserve(dst->indices.size());
-        for (size_t i = 0; i < dst->indices.size(); ++i)
+        uniquePositions.reserve(dst.indices.size());
+        repVertex.reserve(dst.indices.size());
+        for (size_t i = 0; i < dst.indices.size(); ++i)
         {
-            const float* p = &dst->positions[dst->indices[i] * 3];
+            const float* p = &dst.positions[dst.indices[i] * 3];
             std::uint64_t h = 1469598103934665603ull;
             for (int c = 0; c < 3; ++c)
             {
@@ -242,7 +374,7 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
                 h *= 1099511628211ull;
             }
             const auto inserted = uniquePositions.emplace(h, static_cast<std::uint32_t>(uniquePositions.size()));
-            if (inserted.second) repVertex.push_back(dst->indices[i]);
+            if (inserted.second) repVertex.push_back(dst.indices[i]);
             posIds[i] = inserted.first->second;
         }
         std::unordered_map<std::uint64_t, std::uint32_t> edgeCount;
@@ -269,11 +401,11 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
         if (closed)
         {
             double volume = 0.0;
-            for (size_t t = 0; t + 2 < dst->indices.size(); t += 3)
+            for (size_t t = 0; t + 2 < dst.indices.size(); t += 3)
             {
-                const float* a = &dst->positions[dst->indices[t + 0] * 3];
-                const float* b = &dst->positions[dst->indices[t + 1] * 3];
-                const float* c = &dst->positions[dst->indices[t + 2] * 3];
+                const float* a = &dst.positions[dst.indices[t + 0] * 3];
+                const float* b = &dst.positions[dst.indices[t + 1] * 3];
+                const float* c = &dst.positions[dst.indices[t + 2] * 3];
                 volume += (static_cast<double>(a[0]) *
                                (static_cast<double>(b[1]) * c[2] - static_cast<double>(b[2]) * c[1]) -
                            static_cast<double>(a[1]) *
@@ -281,15 +413,15 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
                            static_cast<double>(a[2]) *
                                (static_cast<double>(b[0]) * c[1] - static_cast<double>(b[1]) * c[0])) / 6.0;
             }
-            const double size = std::max({static_cast<double>(dst->max[0] - dst->min[0]),
-                                          static_cast<double>(dst->max[1] - dst->min[1]),
-                                          static_cast<double>(dst->max[2] - dst->min[2])});
+            const double size = std::max({static_cast<double>(dst.max[0] - dst.min[0]),
+                                          static_cast<double>(dst.max[1] - dst.min[1]),
+                                          static_cast<double>(dst.max[2] - dst.min[2])});
             if (volume < -1e-6 * size * size * size)
             {
-                for (size_t t = 0; t + 2 < dst->indices.size(); t += 3)
-                    std::swap(dst->indices[t + 1], dst->indices[t + 2]);
-                for (float& v : dst->normals) v = -v;
-                dst->flipped += dst->indices.size() / 3;
+                for (size_t t = 0; t + 2 < dst.indices.size(); t += 3)
+                    std::swap(dst.indices[t + 1], dst.indices[t + 2]);
+                for (float& v : dst.normals) v = -v;
+                dst.flipped += dst.indices.size() / 3;
             }
         }
 
@@ -310,7 +442,7 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
         constexpr float kCreaseCos = 0.8660254f; // cos(30 deg)
         std::vector<EdgeRec> edgeRecs;
         std::unordered_map<std::uint64_t, std::uint32_t> edgeLookup;
-        const size_t triCount = dst->indices.size() / 3;
+        const size_t triCount = dst.indices.size() / 3;
         edgeRecs.reserve(triCount * 3 / 2 + 16);
         edgeLookup.reserve(triCount * 3 / 2 + 16);
         auto featureEdge = [&](std::uint32_t pa, std::uint32_t pb,
@@ -339,12 +471,12 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
         };
         for (size_t t = 0; t < triCount; ++t)
         {
-            const std::uint32_t va = dst->indices[t * 3 + 0];
-            const std::uint32_t vb = dst->indices[t * 3 + 1];
-            const std::uint32_t vc = dst->indices[t * 3 + 2];
-            const float* pa = &dst->positions[va * 3];
-            const float* pb = &dst->positions[vb * 3];
-            const float* pc = &dst->positions[vc * 3];
+            const std::uint32_t va = dst.indices[t * 3 + 0];
+            const std::uint32_t vb = dst.indices[t * 3 + 1];
+            const std::uint32_t vc = dst.indices[t * 3 + 2];
+            const float* pa = &dst.positions[va * 3];
+            const float* pb = &dst.positions[vb * 3];
+            const float* pc = &dst.positions[vc * 3];
             const float e1x = pb[0] - pa[0], e1y = pb[1] - pa[1], e1z = pb[2] - pa[2];
             const float e2x = pc[0] - pa[0], e2y = pc[1] - pa[1], e2z = pc[2] - pa[2];
             float nx = e1y * e2z - e1z * e2y;
@@ -364,8 +496,8 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
         for (const EdgeRec& e : edgeRecs)
         {
             if (e.count != 1 && e.count <= 2 && !e.crease) continue;
-            dst->edges.push_back(repVertex[e.a]);
-            dst->edges.push_back(repVertex[e.b]);
+            dst.edges.push_back(repVertex[e.a]);
+            dst.edges.push_back(repVertex[e.b]);
         }
     }
 }
@@ -458,170 +590,6 @@ uint32_t materialColor(const ufbx_material* mat)
     return packColor(r, g, b, a);
 }
 
-static inline void decodeQuantizedPos(const fvm::GeometryBuild& geom, uint32_t v, float out[3])
-{
-    for (int c = 0; c < 3; ++c)
-    {
-        const float q = static_cast<float>(geom.positions[v * 3 + c]);
-        out[c] = geom.min[c] + (q + 16384.0f) / 16383.0f * geom.extent[c];
-    }
-}
-
-static void buildFeatureEdges(const fvm::GeometryBuild& geom,
-                              std::vector<uint32_t>& outIndices,
-                              float creaseCos = 0.8660254f) // 30 degrees
-{
-    outIndices.clear();
-    const size_t triCount = geom.indices.size() / 3;
-    if (triCount == 0) return;
-
-    struct Face
-    {
-        uint32_t i0, i1, i2;
-        float nx, ny, nz;
-    };
-    std::vector<Face> faces;
-    faces.reserve(triCount);
-    for (size_t t = 0; t < triCount; ++t)
-    {
-        const uint32_t i0 = geom.indices[t * 3 + 0];
-        const uint32_t i1 = geom.indices[t * 3 + 1];
-        const uint32_t i2 = geom.indices[t * 3 + 2];
-        float p0[3], p1[3], p2[3];
-        decodeQuantizedPos(geom, i0, p0);
-        decodeQuantizedPos(geom, i1, p1);
-        decodeQuantizedPos(geom, i2, p2);
-        const float ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
-        const float vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
-        float nx = uy * vz - uz * vy;
-        float ny = uz * vx - ux * vz;
-        float nz = ux * vy - uy * vx;
-        const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
-        if (len > 1e-20f) { nx /= len; ny /= len; nz /= len; }
-        faces.push_back({i0, i1, i2, nx, ny, nz});
-    }
-
-    struct EdgeKey
-    {
-        uint32_t a;
-        uint32_t b;
-        bool operator==(const EdgeKey& o) const { return a == o.a && b == o.b; }
-    };
-    struct EdgeKeyHash
-    {
-        size_t operator()(const EdgeKey& k) const noexcept
-        {
-            return (static_cast<size_t>(k.a) * 131542391u) ^ static_cast<size_t>(k.b);
-        }
-    };
-    struct EdgeInfo
-    {
-        uint32_t count = 0;
-        uint32_t faceA = 0;
-        uint32_t faceB = 0;
-    };
-
-    std::unordered_map<EdgeKey, EdgeInfo, EdgeKeyHash> edges;
-    edges.reserve(faces.size() * 3);
-
-    auto addEdge = [&](uint32_t a, uint32_t b, uint32_t faceIndex) {
-        EdgeKey key{std::min(a, b), std::max(a, b)};
-        EdgeInfo& e = edges[key];
-        if (e.count == 0) e.faceA = faceIndex;
-        else e.faceB = faceIndex;
-        e.count++;
-    };
-
-    for (uint32_t fi = 0; fi < faces.size(); ++fi)
-    {
-        const Face& f = faces[fi];
-        addEdge(f.i0, f.i1, fi);
-        addEdge(f.i1, f.i2, fi);
-        addEdge(f.i2, f.i0, fi);
-    }
-
-    outIndices.reserve(edges.size() * 2);
-    for (const auto& kv : edges)
-    {
-        const EdgeKey& k = kv.first;
-        const EdgeInfo& e = kv.second;
-        bool emit = false;
-        if (e.count <= 1)
-        {
-            emit = true; // boundary
-        }
-        else
-        {
-            const Face& fa = faces[e.faceA];
-            const Face& fb = faces[e.faceB];
-            const float dot = fa.nx * fb.nx + fa.ny * fb.ny + fa.nz * fb.nz;
-            if (dot < creaseCos) emit = true; // sharp crease
-        }
-        if (emit)
-        {
-            outIndices.push_back(k.a);
-            outIndices.push_back(k.b);
-        }
-    }
-}
-
-static void splitRawMeshByTriangleCount(const RawMesh& src, uint32_t maxTris, std::vector<RawMesh>& out)
-{
-    out.clear();
-    const size_t triCount = src.indices.size() / 3;
-    if (maxTris == 0 || triCount <= maxTris)
-    {
-        out.push_back(src);
-        return;
-    }
-    // Simple contiguous triangle chunks (stable, preserves indices/locality).
-    // This reduces per-geometry size so culling/tiling can operate on smaller units.
-    for (size_t t0 = 0; t0 < triCount; t0 += maxTris)
-    {
-        const size_t t1 = std::min(triCount, t0 + maxTris);
-        RawMesh part;
-        part.name = src.name;
-        part.degenerate = 0;
-        part.flipped = 0;
-        part.min[0] = part.min[1] = part.min[2] = 1e30f;
-        part.max[0] = part.max[1] = part.max[2] = -1e30f;
-        std::unordered_map<uint32_t, uint32_t> remap;
-        remap.reserve((t1 - t0) * 3);
-        for (size_t t = t0; t < t1; ++t)
-        {
-            for (int k = 0; k < 3; ++k)
-            {
-                const uint32_t old = src.indices[t * 3 + k];
-                auto it = remap.find(old);
-                uint32_t ni;
-                if (it == remap.end())
-                {
-                    ni = static_cast<uint32_t>(part.positions.size() / 3);
-                    remap.emplace(old, ni);
-                    const float px = src.positions[old * 3 + 0];
-                    const float py = src.positions[old * 3 + 1];
-                    const float pz = src.positions[old * 3 + 2];
-                    part.positions.push_back(px);
-                    part.positions.push_back(py);
-                    part.positions.push_back(pz);
-                    part.normals.push_back(src.normals[old * 3 + 0]);
-                    part.normals.push_back(src.normals[old * 3 + 1]);
-                    part.normals.push_back(src.normals[old * 3 + 2]);
-                    part.min[0] = std::min(part.min[0], px); part.max[0] = std::max(part.max[0], px);
-                    part.min[1] = std::min(part.min[1], py); part.max[1] = std::max(part.max[1], py);
-                    part.min[2] = std::min(part.min[2], pz); part.max[2] = std::max(part.max[2], pz);
-                }
-                else ni = it->second;
-                part.indices.push_back(ni);
-            }
-            if (t < src.triColors.size()) part.triColors.push_back(src.triColors[t]);
-            else part.triColors.push_back(0xffffffffu);
-        }
-        if (!part.indices.empty()) out.push_back(std::move(part));
-    }
-    if (out.empty()) out.push_back(src);
-}
-
 // Quantize one mesh into the compressed representation. Runs on the Taskflow
 // pool, one task per mesh.
 void quantizeMesh(const RawMesh& raw, fvm::GeometryBuild* out)
@@ -656,6 +624,7 @@ void quantizeMesh(const RawMesh& raw, fvm::GeometryBuild* out)
         }
     }
     out->indices = raw.indices;
+    out->edges = raw.edges;
     out->triColors = raw.triColors;
 }
 
@@ -677,8 +646,8 @@ struct InstanceSource
     // Per-instance color (RGBA8, r low byte) from the node's first material.
     // White when the node has no material or --no-colors is set.
     uint32_t color = 0xffffffffu;
-    // Scene-graph path (root/.../node) for subtree/selection-set operations.
-    std::string nodePath;
+    std::string name;      // node name (property name / subtree selector)
+    std::string nodePath;  // "Root/Child/..." path for hierarchy selection
 };
 
 // Extract a unit quaternion from a column-major 3x3 rotation matrix
@@ -717,7 +686,7 @@ int main(int argc, char** argv)
     {
         std::fprintf(stderr, "Usage: fbx2fvm <input.fbx> <output.fvm> "
                              "[--instances <count>] [--threads <n>] [--ufbx-threads <n>] "
-                             "[--tile-size <n|auto>] [--legacy-morton] [--no-colors] [--no-dedup]\n");
+                             "[--tile-size <n|auto>] [--legacy-morton] [--no-colors] [--no-dedup] [--split-tris <n>]\n");
         return 1;
     }
     const std::string input = argv[1];
@@ -730,7 +699,7 @@ int main(int argc, char** argv)
     bool legacyMorton = false; // old normalized-21-bit codes (A/B benchmark)
     bool extractColors = true; // per-instance colors from the first material
     bool dedupGeometries = true; // merge byte-identical quantized meshes
-    uint32_t maxMeshTriangles = 0; // 0 = disabled (P1 large-mesh split)
+    size_t splitTris = 0;        // split meshes larger than N triangles (0 = off)
     for (int i = 3; i < argc; ++i)
     {
         if (std::string(argv[i]) == "--instances" && i + 1 < argc)
@@ -753,8 +722,8 @@ int main(int argc, char** argv)
             extractColors = false;
         else if (std::string(argv[i]) == "--no-dedup")
             dedupGeometries = false;
-        else if (std::string(argv[i]) == "--max-mesh-triangles" && i + 1 < argc)
-            maxMeshTriangles = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        else if (std::string(argv[i]) == "--split-tris" && i + 1 < argc)
+            splitTris = std::strtoull(argv[i + 1], nullptr, 10);
     }
     if (threadCount == 0)
     {
@@ -835,84 +804,62 @@ int main(int argc, char** argv)
     }
     std::printf("[fbx2fvm] conditioning: degenerate=%zu flipped=%zu\n",
                 degenerateTotal, flippedTotal);
-
-    // P1 large-mesh split (minimal): split oversized meshes into contiguous
-    // triangle chunks; primary part stays in raw[i], extras are appended as
-    // additional geometries and instanced together with the primary.
-    std::vector<std::vector<RawMesh>> extraParts(scene->meshes.count);
-    if (maxMeshTriangles > 0)
-    {
-        size_t splitMeshes = 0, splitPartsTotal = 0;
-        for (size_t i = 0; i < scene->meshes.count; ++i)
-        {
-            if (raw[i].indices.empty()) continue;
-            std::vector<RawMesh> parts;
-            splitRawMeshByTriangleCount(raw[i], maxMeshTriangles, parts);
-            if (parts.size() > 1)
-            {
-                raw[i] = std::move(parts[0]);
-                for (size_t p = 1; p < parts.size(); ++p) extraParts[i].push_back(std::move(parts[p]));
-                ++splitMeshes;
-                splitPartsTotal += parts.size();
-            }
-        }
-        std::printf("[fbx2fvm] mesh-split: meshes=%zu splitMeshes=%zu parts=%zu (maxTri=%u)\n",
-                    scene->meshes.count, splitMeshes, splitPartsTotal, maxMeshTriangles);
-    }
     const auto t2 = std::chrono::high_resolution_clock::now();
 
-    // --- Stage 2: quantize meshes (parallel over meshes) ---------------------
-    std::vector<fvm::GeometryBuild> geometries(scene->meshes.count);
-    std::vector<uint32_t> validRawIndices;
+    // --- Stage 2: expand split pieces + quantize (parallel over pieces) ------
+    // Material split (per-face material): always on when a mesh has multiple
+    // face materials, so each geometry maps to one material. Spatial split is
+    // optional (--split-tris) and runs after material split.
+    struct Piece { RawMesh mesh; size_t sourceMesh = 0; };
+    std::vector<Piece> pieces;
+    pieces.reserve(scene->meshes.count);
+    size_t materialSplitCount = 0;
+    for (size_t i = 0; i < scene->meshes.count; ++i)
+    {
+        if (raw[i].indices.empty()) continue;
+        std::vector<RawMesh> byMat = splitByMaterial(std::move(raw[i]));
+        if (byMat.size() > 1) materialSplitCount += byMat.size() - 1;
+        for (auto& m : byMat)
+        {
+            std::vector<RawMesh> split = splitRawMesh(std::move(m), splitTris);
+            for (auto& s : split) pieces.push_back({std::move(s), i});
+        }
+    }
+    if (materialSplitCount > 0)
+        std::printf("[fbx2fvm] material split: +%zu pieces from per-face materials\n", materialSplitCount);
+    if (splitTris > 0)
+        std::printf("[fbx2fvm] spatial split: %zu source meshes -> %zu pieces (splitTris=%zu)\n",
+                    scene->meshes.count, pieces.size(), splitTris);
+
+    std::vector<fvm::GeometryBuild> geometries(pieces.size());
     {
         FVM_SCOPED_TIMER("quantize");
         tf::Taskflow stage;
-        for (size_t i = 0; i < scene->meshes.count; ++i)
-        {
-            if (raw[i].indices.empty()) continue;
-            validRawIndices.push_back(static_cast<uint32_t>(i));
-            stage.emplace([&, i]() { quantizeMesh(raw[i], &geometries[i]); });
-        }
+        for (size_t p = 0; p < pieces.size(); ++p)
+            stage.emplace([&, p]() {
+                quantizeMesh(pieces[p].mesh, &geometries[p]);
+                geometries[p].materialIndex = pieces[p].mesh.materialIndex;
+            });
         executor.run(stage).wait();
-    }
-    // Quantize extra split parts (P1 large-mesh split).
-    std::vector<std::vector<fvm::GeometryBuild>> extraGeoms(scene->meshes.count);
-    if (maxMeshTriangles > 0)
-    {
-        for (size_t i = 0; i < scene->meshes.count; ++i)
-        {
-            if (extraParts[i].empty()) continue;
-            extraGeoms[i].resize(extraParts[i].size());
-            for (size_t p = 0; p < extraParts[i].size(); ++p)
-                quantizeMesh(extraParts[i][p], &extraGeoms[i][p]);
-        }
     }
     const auto t3 = std::chrono::high_resolution_clock::now();
 
     // --- Stage 2.5: geometry dedup (Navisworks "merge duplicates") -----------
-    // FBX files - Revit exports especially - often carry one mesh copy per
-    // node. Hashing the quantized content merges byte-identical meshes into
-    // a single geometry shared by every referencing instance, multiplying
-    // the MDI win: fewer geometries -> fewer indirect commands -> fewer
-    // wasted slots. Two geometries merge only when positions, normals,
-    // indices AND the quantization frame (min/extent) are identical - the
-    // decode divides by extent, so differing frames are different geometry.
-    std::map<const ufbx_mesh*, uint32_t> meshToGeometry;
-    std::map<std::string, uint32_t> nameToGeometry;
+    // Hashing the quantized content merges byte-identical pieces into a single
+    // geometry. One source mesh may map to multiple compact geometries (split).
+    std::map<const ufbx_mesh*, std::vector<uint32_t>> meshToGeometry;
+    std::map<std::string, std::vector<uint32_t>> nameToGeometry;
     {
         FVM_SCOPED_TIMER("geometry_dedup");
-        const size_t meshTotal = validRawIndices.size();
-        std::vector<uint32_t> canonical(meshTotal); // compact g -> final id
+        const size_t meshTotal = pieces.size();
+        std::vector<uint32_t> canonical(meshTotal); // piece -> final compact id
+        std::vector<uint32_t> validPieceIndices;     // compact id -> piece index
         if (dedupGeometries)
         {
             std::unordered_map<uint64_t, std::vector<uint32_t>> buckets;
             const auto mix = [](uint64_t h, const void* data, size_t bytes) {
                 const uint8_t* p = static_cast<const uint8_t*>(data);
-                for (size_t b = 0; b < bytes; ++b)
-                {
-                    h ^= p[b];
-                    h *= 1099511628211ull; // FNV-1a
-                }
+                for (size_t b = 0; b < bytes; ++b) { h ^= p[b]; h *= 1099511628211ull; }
                 return h;
             };
             const auto contentHash = [&mix](const fvm::GeometryBuild& gb) {
@@ -922,21 +869,19 @@ int main(int argc, char** argv)
                 h = mix(h, gb.positions.data(), gb.positions.size() * sizeof(int16_t));
                 h = mix(h, gb.normals.data(), gb.normals.size() * sizeof(int8_t));
                 h = mix(h, gb.indices.data(), gb.indices.size() * sizeof(uint32_t));
+                h = mix(h, gb.triColors.data(), gb.triColors.size() * sizeof(uint32_t));
                 return h;
             };
-            // Exact byte compare on hash match: the hash only narrows the
-            // candidate set, equality decides the merge.
-            const auto contentEqual = [](const fvm::GeometryBuild& a,
-                                         const fvm::GeometryBuild& b) {
+            const auto contentEqual = [](const fvm::GeometryBuild& a, const fvm::GeometryBuild& b) {
                 return std::memcmp(a.min, b.min, sizeof(a.min)) == 0 &&
                        std::memcmp(a.extent, b.extent, sizeof(a.extent)) == 0 &&
                        a.positions == b.positions && a.normals == b.normals &&
-                       a.indices == b.indices;
+                       a.indices == b.indices && a.triColors == b.triColors;
             };
             size_t savedVertices = 0;
             for (uint32_t g = 0; g < meshTotal; ++g)
             {
-                const fvm::GeometryBuild& gb = geometries[validRawIndices[g]];
+                const fvm::GeometryBuild& gb = geometries[g];
                 canonical[g] = g;
                 const uint64_t h = contentHash(gb);
                 auto it = buckets.find(h);
@@ -944,7 +889,7 @@ int main(int argc, char** argv)
                 {
                     for (uint32_t cand : it->second)
                     {
-                        if (contentEqual(gb, geometries[validRawIndices[cand]]))
+                        if (contentEqual(gb, geometries[cand]))
                         {
                             canonical[g] = cand;
                             savedVertices += gb.positions.size() / 3;
@@ -954,51 +899,55 @@ int main(int argc, char** argv)
                 }
                 if (canonical[g] == g) buckets[h].push_back(g);
             }
-            // Compact to unique geometries in first-occurrence order; after
-            // this loop canonical[g] holds the NEW compact id of mesh g.
             std::unordered_map<uint32_t, uint32_t> newId;
             newId.reserve(meshTotal);
-            std::vector<uint32_t> uniqueRaw;
-            uniqueRaw.reserve(meshTotal);
+            validPieceIndices.reserve(meshTotal);
             for (uint32_t g = 0; g < meshTotal; ++g)
             {
                 const uint32_t canon = canonical[g];
                 auto fit = newId.find(canon);
                 if (fit == newId.end())
                 {
-                    fit = newId.emplace(canon, static_cast<uint32_t>(uniqueRaw.size())).first;
-                    uniqueRaw.push_back(validRawIndices[canon]);
+                    fit = newId.emplace(canon, static_cast<uint32_t>(validPieceIndices.size())).first;
+                    validPieceIndices.push_back(canon);
                 }
                 canonical[g] = fit->second;
             }
-            if (meshTotal != uniqueRaw.size())
+            if (meshTotal != validPieceIndices.size())
             {
-                std::printf("[fbx2fvm] geometry dedup: %zu meshes -> %zu unique "
+                std::printf("[fbx2fvm] geometry dedup: %zu pieces -> %zu unique "
                             "(%zu vertex copies dropped)\n",
-                            meshTotal, uniqueRaw.size(), savedVertices);
+                            meshTotal, validPieceIndices.size(), savedVertices);
             }
-            // Map ufbx mesh pointers (and, unreliably, names) to the compact
-            // geometry ids - built from the pre-compaction list so every
-            // mesh gets an entry, merged duplicates included, and instance
-            // collection never falls back for a merged mesh.
+            // Map source mesh -> list of compact geometry ids (one per piece).
             for (uint32_t g = 0; g < meshTotal; ++g)
             {
-                const size_t i = validRawIndices[g];
-                meshToGeometry[scene->meshes[i]] = canonical[g];
-                nameToGeometry[geometries[i].name] = canonical[g];
+                const size_t srcMesh = pieces[g].sourceMesh;
+                auto& ids = meshToGeometry[scene->meshes[srcMesh]];
+                const uint32_t id = canonical[g];
+                if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+                auto& byName = nameToGeometry[geometries[g].name];
+                if (std::find(byName.begin(), byName.end(), id) == byName.end()) byName.push_back(id);
             }
-            validRawIndices = std::move(uniqueRaw);
         }
         else
         {
-            // Dedup disabled: identity remap, same mapping as before.
+            // Dedup disabled: identity remap.
+            validPieceIndices.resize(meshTotal);
             for (uint32_t g = 0; g < meshTotal; ++g)
             {
-                const size_t i = validRawIndices[g];
-                meshToGeometry[scene->meshes[i]] = g;
-                nameToGeometry[geometries[i].name] = g;
+                canonical[g] = g;
+                validPieceIndices[g] = g;
+                const size_t srcMesh = pieces[g].sourceMesh;
+                meshToGeometry[scene->meshes[srcMesh]].push_back(g);
+                nameToGeometry[geometries[g].name].push_back(g);
             }
         }
+        // Compact geometries into final order.
+        std::vector<fvm::GeometryBuild> compact;
+        compact.reserve(validPieceIndices.size());
+        for (uint32_t idx : validPieceIndices) compact.push_back(std::move(geometries[idx]));
+        geometries = std::move(compact);
     }
 
     // --- Stage 3: collect instance sources -----------------------------------
@@ -1036,34 +985,45 @@ int main(int argc, char** argv)
                     const ufbx_node* node = scene->nodes[n];
                     if (!node->mesh) continue;
                     ++out.nodesWithMesh;
-                    uint32_t gid = 0;
+                    const std::vector<uint32_t>* gids = nullptr;
                     const auto meshIt = meshToGeometry.find(node->mesh);
                     if (meshIt != meshToGeometry.end())
                     {
-                        gid = meshIt->second;
+                        gids = &meshIt->second;
                     }
                     else
                     {
                         const std::string nodeMeshName(node->mesh->name.data, node->mesh->name.length);
                         const auto nameIt = nameToGeometry.find(nodeMeshName);
                         if (nameIt == nameToGeometry.end()) continue;
-                        gid = nameIt->second;
+                        gids = &nameIt->second;
                     }
-                    InstanceSource src{};
-                    src.geometryId = gid;
-                    if (extractColors && node->materials.count > 0)
-                        src.color = materialColor(node->materials.data[0]);
-                    // Node path for subtree selection (P1): root/.../node
+                    // Build one instance per geometry piece (split meshes expand).
+                    const std::vector<uint32_t>& gidList = *gids;
+                    for (size_t gi = 0; gi < gidList.size(); ++gi)
                     {
-                        std::string path;
-                        for (const ufbx_node* cur = node; cur; cur = cur->parent)
+                    InstanceSource src{};
+                    src.geometryId = gidList[gi];
+                    if (extractColors && node->materials.count > 0)
+                    {
+                        const int32_t mi = geometries[src.geometryId].materialIndex;
+                        const size_t matIdx = (mi >= 0 && static_cast<size_t>(mi) < node->materials.count)
+                            ? static_cast<size_t>(mi) : 0;
+                        src.color = materialColor(node->materials.data[matIdx]);
+                    }
+                    src.name = std::string(node->name.data, node->name.length);
+                    if (src.name.empty()) src.name = "node_" + std::to_string(n);
+                    {
+                        std::string path = src.name;
+                        const ufbx_node* p = node->parent;
+                        int depth = 0;
+                        while (p && p->name.length > 0 && depth < 32)
                         {
-                            std::string name(cur->name.data, cur->name.length);
-                            if (name.empty()) name = "node";
-                            if (path.empty()) path = name;
-                            else path = name + "/" + path;
+                            path = std::string(p->name.data, p->name.length) + "/" + path;
+                            p = p->parent;
+                            ++depth;
                         }
-                        src.nodePath = std::move(path);
+                        src.nodePath = path;
                     }
                     src.t[0] = static_cast<float>(node->geometry_to_world.cols[3].x);
                     src.t[1] = static_cast<float>(node->geometry_to_world.cols[3].y);
@@ -1139,6 +1099,7 @@ int main(int argc, char** argv)
                     if (std::fabs(src.q[3] - 1.0f) > 1e-4f) ++out.rotatedNodes;
 
                     out.sources.push_back(src);
+                    }
                 }
             });
         }
@@ -1223,12 +1184,8 @@ int main(int argc, char** argv)
                     const InstanceSource& src = sources[i % sources.size()];
                     fvm::Instance& inst = chunk.instances[i - begin];
                     inst.geometryId = src.geometryId;
-                    // geometryId is a COMPACT id over validRawIndices (the
-                    // dedup compaction rewrote that id space); the raw
-                    // geometries vector is indexed by raw mesh index, so
-                    // every lookup goes through validRawIndices.
-                    const fvm::GeometryBuild& srcGeom =
-                        geometries[validRawIndices[src.geometryId]];
+                    // geometryId is already a compact id into `geometries`.
+                    const fvm::GeometryBuild& srcGeom = geometries[src.geometryId];
                     inst.t[0] = src.t[0];
                     inst.t[1] = src.t[1];
                     inst.t[2] = src.t[2];
@@ -1241,8 +1198,9 @@ int main(int argc, char** argv)
                     inst.tileId = static_cast<uint32_t>(i / 4096);
                     chunk.colors.push_back(src.color);
 
-                    chunk.propertyNameOffset.push_back(pack("instance_" + std::to_string(i)));
-                    chunk.propertyNameLength.push_back(10 + static_cast<uint32_t>(std::to_string(i).size()));
+                    const std::string propName = src.name.empty() ? ("instance_" + std::to_string(i)) : src.name;
+                    chunk.propertyNameOffset.push_back(pack(propName));
+                    chunk.propertyNameLength.push_back(static_cast<uint32_t>(propName.size()));
                     chunk.propertyValueCount.push_back(4);
                     chunk.propertyValueOffset.push_back(static_cast<uint32_t>(chunk.valueTable.size() / 4));
 
@@ -1279,10 +1237,10 @@ int main(int argc, char** argv)
                     chunk.valueTable.push_back(value3Offset);
                     chunk.valueTable.push_back(value3Length);
 
-                    // Fourth pair: node_path for subtree/selection-set operations (P1).
+                    // Fourth pair: full node path for hierarchy/subtree selection.
+                    const std::string& nodePath = src.nodePath.empty() ? propName : src.nodePath;
                     const uint32_t key4Offset = pack("node_path");
                     const uint32_t key4Length = 9;
-                    const std::string nodePath = src.nodePath.empty() ? srcGeom.name : src.nodePath;
                     const uint32_t value4Offset = pack(nodePath);
                     const uint32_t value4Length = static_cast<uint32_t>(nodePath.size());
                     chunk.valueTable.push_back(key4Offset);
@@ -1300,64 +1258,27 @@ int main(int argc, char** argv)
 
     // --- Merge chunks into the flat model ------------------------------------
     fvm::ModelBuild model;
-    model.geometries.reserve(validRawIndices.size());
-    for (uint32_t g = 0; g < validRawIndices.size(); ++g)
-    {
-        model.geometries.push_back(std::move(geometries[validRawIndices[g]]));
-    }
+    // geometries is already compacted by dedup stage.
+    model.geometries = std::move(geometries);
 
-    // Append extra split geometries (P1 large-mesh split). They are not
-    // deduped (rare path) and are instanced alongside the primary geometry.
-    std::unordered_map<const ufbx_mesh*, std::vector<uint32_t>> meshExtraGeometryIds;
-    std::unordered_map<uint32_t, std::vector<uint32_t>> primaryToExtraFinalIds;
-    if (maxMeshTriangles > 0)
-    {
-        size_t appended = 0;
-        for (size_t i = 0; i < scene->meshes.count; ++i)
-        {
-            if (extraGeoms[i].empty()) continue;
-            auto& vec = meshExtraGeometryIds[scene->meshes[i]];
-            for (auto& g : extraGeoms[i])
-            {
-                vec.push_back(static_cast<uint32_t>(model.geometries.size()));
-                model.geometries.push_back(std::move(g));
-                ++appended;
-            }
-        }
-        for (const auto& kv : meshExtraGeometryIds)
-        {
-            auto it = meshToGeometry.find(kv.first);
-            if (it == meshToGeometry.end()) continue;
-            primaryToExtraFinalIds[it->second] = kv.second;
-        }
-        if (appended > 0)
-            std::printf("[fbx2fvm] mesh-split: appended %zu extra geometries\n", appended);
-    }
-
-    // Feature edges for "shaded with edges" (P0): boundary + sharp crease
-    // edges, one unique edge per pair. Per-geometry ranges index the global
-    // edge-index pool (pairs of local vertex indices).
+    // Feature edges for "shaded with edges" (P0): per-geometry ranges index
+    // one global pool of local vertex-index pairs. finalizeMesh already
+    // computed boundary/crease edges per RawMesh, so split pieces carry their
+    // own (correct) edge set instead of re-deriving it from unindexed corners.
     {
         FVM_SCOPED_TIMER("edges");
         model.edgeRanges.resize(model.geometries.size());
         size_t totalEdgeIdx = 0;
-        // First pass: count (serial but cheap relative to parse/quantize).
-        std::vector<std::vector<uint32_t>> perGeomEdges(model.geometries.size());
-        for (size_t gi = 0; gi < model.geometries.size(); ++gi)
-            buildFeatureEdges(model.geometries[gi], perGeomEdges[gi]);
         for (size_t gi = 0; gi < model.geometries.size(); ++gi)
         {
             model.edgeRanges[gi].first = static_cast<uint32_t>(totalEdgeIdx);
-            model.edgeRanges[gi].count = static_cast<uint32_t>(perGeomEdges[gi].size());
-            totalEdgeIdx += perGeomEdges[gi].size();
+            model.edgeRanges[gi].count = static_cast<uint32_t>(model.geometries[gi].edges.size());
+            totalEdgeIdx += model.geometries[gi].edges.size();
         }
         model.edgeIndices.clear();
         model.edgeIndices.reserve(totalEdgeIdx);
-        for (size_t gi = 0; gi < model.geometries.size(); ++gi)
-        {
-            auto& v = perGeomEdges[gi];
-            model.edgeIndices.insert(model.edgeIndices.end(), v.begin(), v.end());
-        }
+        for (const auto& g : model.geometries)
+            model.edgeIndices.insert(model.edgeIndices.end(), g.edges.begin(), g.edges.end());
         std::printf("[fbx2fvm] edges: %zu indices (%zu edges) across %zu geometries\n",
                     model.edgeIndices.size(), model.edgeIndices.size() / 2, model.geometries.size());
     }
@@ -1431,52 +1352,6 @@ int main(int argc, char** argv)
         executor.run(stage).wait();
     }
 
-    // P1 large-mesh split: duplicate instances for extra split geometries.
-    if (!primaryToExtraFinalIds.empty())
-    {
-        std::vector<fvm::Instance> extraInst;
-        std::vector<uint32_t> extraColors;
-        std::vector<fvm::PropertyBuild> extraProps;
-        extraInst.reserve(model.instances.size() / 4);
-        extraColors.reserve(model.colors.size() / 4);
-        extraProps.reserve(model.properties.size() / 4);
-        for (size_t i = 0; i < model.instances.size(); ++i)
-        {
-            auto it = primaryToExtraFinalIds.find(model.instances[i].geometryId);
-            if (it == primaryToExtraFinalIds.end()) continue;
-            for (uint32_t gid : it->second)
-            {
-                fvm::Instance inst = model.instances[i];
-                inst.geometryId = gid;
-                inst.propertyId = static_cast<uint32_t>(model.properties.size() + extraProps.size());
-                extraInst.push_back(inst);
-                if (i < model.colors.size()) extraColors.push_back(model.colors[i]);
-                if (i < model.properties.size())
-                {
-                    fvm::PropertyBuild prop = model.properties[i];
-                    // keep name unique-ish
-                    prop.name = prop.name + "_p" + std::to_string(gid);
-                    // update source_mesh value to the split geometry name
-                    for (auto& kv : prop.values)
-                    {
-                        if (kv.first == "source_mesh" && gid < model.geometries.size())
-                            kv.second = model.geometries[gid].name;
-                    }
-                    extraProps.push_back(std::move(prop));
-                }
-            }
-        }
-        if (!extraInst.empty())
-        {
-            const size_t before = model.instances.size();
-            model.instances.insert(model.instances.end(), extraInst.begin(), extraInst.end());
-            model.colors.insert(model.colors.end(), extraColors.begin(), extraColors.end());
-            model.properties.insert(model.properties.end(), extraProps.begin(), extraProps.end());
-            std::printf("[fbx2fvm] mesh-split: duplicated instances %zu -> %zu (+%zu)\n",
-                        before, model.instances.size(), extraInst.size());
-        }
-    }
-
     // Header min/max folds the per-chunk bounds; serial because it is O(chunks).
     for (size_t c = 0; c < chunkCount; ++c)
     {
@@ -1487,17 +1362,6 @@ int main(int argc, char** argv)
         model.header.max[0] = std::max(model.header.max[0], chunk.max[0]);
         model.header.max[1] = std::max(model.header.max[1], chunk.max[1]);
         model.header.max[2] = std::max(model.header.max[2], chunk.max[2]);
-    }
-    // Recompute bounds when split extras were appended (extra instances were not in chunks).
-    if (!primaryToExtraFinalIds.empty())
-    {
-        model.header.min[0] = model.header.min[1] = model.header.min[2] = 1e30f;
-        model.header.max[0] = model.header.max[1] = model.header.max[2] = -1e30f;
-        for (const auto& inst : model.instances)
-        {
-            if (inst.geometryId >= model.geometries.size()) continue;
-            expandInstanceAabb(model.geometries[inst.geometryId], inst, model.header.min, model.header.max);
-        }
     }
 
     ufbx_free_scene(scene);
@@ -1891,6 +1755,43 @@ int main(int argc, char** argv)
         // Split from the old "write" bucket, which also contained the chunk
         // merge (now "merge") and Morton tiling (now "tile").
         FVM_SCOPED_TIMER("write");
+        // Explicit scene graph section (nodeId/parentId) derived from source node_path.
+        {
+            std::map<std::string, int32_t> pathToId;
+            pathToId[""] = 0;
+            model.sceneNodes.clear();
+            model.sceneNodeNames.clear();
+            model.instanceNodeIds.assign(model.instances.size(), -1);
+            auto addNode = [&](const std::string& name, int32_t parent) -> int32_t {
+                fvm::SceneNodeRecord r{};
+                r.parent = parent;
+                r.nameOffset = static_cast<uint32_t>(model.sceneNodeNames.size());
+                r.nameLen = static_cast<uint32_t>(name.size());
+                model.sceneNodeNames.append(name);
+                model.sceneNodes.push_back(r);
+                return static_cast<int32_t>(model.sceneNodes.size() - 1);
+            };
+            addNode("(root)", -1);
+            for (size_t i = 0; i < model.properties.size(); ++i) {
+                std::string full;
+                for (const auto& kv : model.properties[i].values) { if (kv.first == "node_path") { full = kv.second; break; } }
+                if (full.empty() && !model.properties[i].name.empty()) full = model.properties[i].name;
+                std::string cur; std::string seg; int32_t parent = 0;
+                for (size_t k = 0; k <= full.size(); ++k) {
+                    const bool end = (k == full.size() || full[k] == '/' || full[k] == '\\');
+                    if (!end) { seg.push_back(full[k]); continue; }
+                    if (!seg.empty()) {
+                        if (!cur.empty()) cur.push_back('/');
+                        cur += seg;
+                        auto it = pathToId.find(cur);
+                        if (it == pathToId.end()) { int32_t id = addNode(seg, parent); pathToId[cur] = id; parent = id; }
+                        else parent = it->second;
+                    }
+                    seg.clear();
+                }
+                model.instanceNodeIds[i] = parent;
+            }
+        }
         written = fvm::writeModel(output, model, &errorText);
     }
     if (!written)
