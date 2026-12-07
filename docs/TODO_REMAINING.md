@@ -26,6 +26,13 @@ Baseline: `python tools/run_gates.py` = 7/7 PASS, frame-hash `0xbd2e4a53a1eed5a6
 
 ## Remaining
 
+- Tried 2026-12-08 (non-scheduling): per-instance Hi-Z in `cull.comp.glsl`
+  using the transformed oriented AABB. pipe_network_1m full run: visible
+  903,868 unchanged; default cost cap +1.7% (745k -> 758k active). Thin pipes'
+  screen rect includes background, so the max-depth fetch saturates at 1.0 and
+  the test rarely culls; reverted. Next: vertex throughput (per-instance
+  attribute gather), texture/material, residency.
+
 ### (0) 1M scene at 60fps: cost-capped, 31% not resident (OPEN, 2026-12-08)
 Cost cap default: 60.2 fps, active 745k/1.077M, drawn 25.5M/32.5M, p95 17.5 ms.
 Full activation (`--all-tiles`, cap off): 55.9 fps, 32.5M tris, p95 50.2 ms.

@@ -2248,3 +2248,6 @@ resolve，帧循环无需额外 pass；拾取仍走独立的 1x1 R32UI FBO。
 - 下一步（非调度）：顶点/实例吞吐优化（per-vertex instance fetch、几何压缩）、
   纹理/材质管线、驻留收尾、选择完整性；若仍要“更多面片@60fps”，再做
   per-instance Hi-Z/更细遮挡（不降精度），而不是 LOD。
+- 已试（2026-12-08）：per-instance Hi-Z（oriented AABB）。1M 全量 visible
+  903,868 不变；默认 cap 仅 +1.7%（745k→758k）。细管道屏幕矩形包含背景，
+  max-depth 饱和为 1.0，几乎不剔除；已回退，不保留该路径。
