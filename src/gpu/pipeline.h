@@ -791,6 +791,17 @@ public:
     // (triangle-weighted) instead of raw instance count.
     void setCostWeightedBudget(bool enabled) { _costWeightedBudget = enabled; }
     bool costWeightedBudget() const { return _costWeightedBudget; }
+    // Sustained active-set cost cap (0 = unlimited). Unlike the per-frame
+    // streaming budget, this bounds how much geometry may stay active at
+    // once: the scheduler stops activating new tiles when the cap would be
+    // exceeded, so an over-budget scene stays progressive instead of
+    // dropping below the target frame rate. Units match _tileCost
+    // (instance-equivalent); the viewer derives the cap from the measured
+    // GPU draw time.
+    void setActiveCostCap(size_t cap) { _activeCostCap = cap; }
+    size_t activeCostCap() const { return _activeCostCap; }
+    size_t activeCost() const { return _activeCost; }
+    size_t totalCost() const { return _totalCost; }
     enum class Residency : uint8_t { Unloaded = 0, Prefetched = 1, Resident = 2, Evictable = 3 };
     Residency tileResidency(uint32_t tile) const {
         return tile < _tileResidency.size() ? static_cast<Residency>(_tileResidency[tile]) : Residency::Unloaded;
@@ -814,6 +825,9 @@ private:
     size_t _evictedTotal = 0;
     bool _hardMaxActive = false;
     bool _costWeightedBudget = false;
+    size_t _activeCost = 0;
+    size_t _activeCostCap = 0;
+    size_t _totalCost = 0;
     uint64_t _frameIndex = 0;
     // Wall-clock time (seconds) each tile was last inside the frustum. Time,
     // not frame count: a 10M scene runs at ~14 fps, so a frame-based grace

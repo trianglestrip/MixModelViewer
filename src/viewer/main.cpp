@@ -325,6 +325,7 @@ static void printUsage()
         "[--display shaded|edges|wireframe|mono] "
         "[--target-fps <fps>|--no-target-fps] "
         "[--budget <n>|--fixed-budget|--adaptive-budget] "
+        "[--cost-cap|--no-cost-cap] "
         "[--no-jump-burst] [--no-frustum]\n"
         "[--pbr-rough <0-1>] [--pbr-metal <0-1>]\n"
         "PBR shading (GGX specular + ACES tone mapping + gamma-correct output) "
@@ -430,6 +431,7 @@ int main(int argc, char** argv)
     bool depthPrepass = false;
     bool hardMaxActive = false;
     bool costBudget = false;
+    bool costCap = true; // sustained active-set cap (default on; --no-cost-cap)
     bool mrtEnabled = false;
     int instancePoolSlots = 0; // 0=all
     int chunkLoadBudget = 0;   // 0=unlimited
@@ -481,6 +483,8 @@ int main(int argc, char** argv)
         else if (arg == "--depth-prepass") depthPrepass = true;
         else if (arg == "--hard-max-active") hardMaxActive = true;
         else if (arg == "--cost-budget") costBudget = true;
+        else if (arg == "--no-cost-cap") costCap = false;
+        else if (arg == "--cost-cap") costCap = true;
         else if (arg == "--mrt") { mrtEnabled = true; offscreenTargets = true; }
         else if (arg == "--instance-pool-slots" && i + 1 < argc) instancePoolSlots = std::max(0, std::atoi(argv[++i]));
         else if (arg == "--chunk-load-budget" && i + 1 < argc) chunkLoadBudget = std::max(0, std::atoi(argv[++i]));
@@ -841,6 +845,11 @@ int main(int argc, char** argv)
     std::unique_ptr<gpu::Pipeline> pipeline;
     std::unique_ptr<gpu::ProgressiveScheduler> scheduler;
     std::unique_ptr<gpu::PropertyQuery> properties;
+    // Sustained active-set cost cap (instance-equivalent units). Derived from
+    // the measured GPU draw time: grows while the frame has headroom, shrinks
+    // when the draw leaves the target-fps deadzone. 0 = recompute on the next
+    // frame (model reload).
+    double activeCostCap = 0.0;
     // Shared by CLI startup and the deferred HUD model load; previously the
     // same six lines existed twice and the second copy forgot a setter.
     auto createModelObjects = [&](std::string* err) -> bool {
@@ -853,6 +862,7 @@ int main(int argc, char** argv)
         }
         scheduler = std::make_unique<gpu::ProgressiveScheduler>(
             model, allTiles ? model.instanceCount() + 1 : 4096);
+        activeCostCap = 0.0;
         scheduler->setMaxActive(features.maxActive);
         scheduler->setHardMaxActive(hardMaxActive);
         scheduler->setCostWeightedBudget(costBudget);
@@ -2363,6 +2373,11 @@ int main(int argc, char** argv)
                     ImGui::Text("Sched          %llu / %llu",
                                 static_cast<unsigned long long>(scheduler->activeInstanceCount()),
                                 static_cast<unsigned long long>(model.instanceCount()));
+                if (scheduler && scheduler->activeCostCap() > 0)
+                    ImGui::Text("Cost cap       %zu / %zu (total %zu)",
+                                scheduler->activeCost(),
+                                scheduler->activeCostCap(),
+                                scheduler->totalCost());
                 ImGui::Text("Budget         %zu", budgetController.rawBudget());
                 if (budgetController.targetFpsEnabled())
                     ImGui::Text("Sched target    %.0f fps (GPU-draw deadzone %.1f-%.1f ms)",
@@ -2441,7 +2456,70 @@ int main(int argc, char** argv)
         budgetController.update(interacting,
                                 scheduler ? scheduler->complete() : true);
         if (scheduler)
-            scheduler->setBudget(budgetController.budgetFor(interacting));
+        {
+            // --all-tiles is the explicit full-activation reference: pin the
+            // per-frame streaming budget so the AIMD cannot slow the ramp (the
+            // sustained cost cap is already disabled for this mode).
+            scheduler->setBudget(allTiles ? model.instanceCount() + 1
+                                          : budgetController.budgetFor(interacting));
+        }
+
+        // Sustained active-set cost cap: the streaming budget above limits
+        // how many NEW instances may join per frame; this cap limits how much
+        // geometry may stay active at once. It grows while the measured GPU
+        // draw time is inside the target-fps deadzone and shrinks when the
+        // draw leaves it, so an over-budget scene (1M pipes) stays progressive
+        // at 60fps instead of activating everything and dropping to ~54fps.
+        // --all-tiles is the explicit "activate everything" reference and
+        // disables the cap; --no-cost-cap restores the old behaviour.
+        if (scheduler)
+        {
+            if (!costCap || allTiles)
+            {
+                scheduler->setActiveCostCap(0);
+                activeCostCap = 0.0;
+            }
+            else
+            {
+                const size_t totalCost = scheduler->totalCost();
+                if (totalCost > 0)
+                {
+                    if (activeCostCap <= 0.0)
+                        activeCostCap = std::max(1024.0, static_cast<double>(totalCost) * 0.25);
+                    const double controllerMs = budgetController.controllerMs();
+                    if (controllerMs > 0.0)
+                    {
+                        const size_t activeCost = scheduler->activeCost();
+                        if (controllerMs > budgetController.shrinkAboveMs())
+                        {
+                            // Over the target deadzone: freeze the cap at the
+                            // current working set. The active geometry cannot
+                            // be unloaded without popping, so decaying the cap
+                            // would only make the HUD lie; new tiles are
+                            // blocked until eviction lowers the working set or
+                            // the frame time recovers.
+                            const double sustainable = activeCost > 0
+                                ? static_cast<double>(activeCost) *
+                                      (budgetController.shrinkAboveMs() / controllerMs)
+                                : static_cast<double>(activeCostCap);
+                            activeCostCap = std::min(activeCostCap,
+                                std::max(static_cast<double>(activeCost), sustainable));
+                        }
+                        else if (controllerMs < budgetController.growBelowMs())
+                        {
+                            activeCostCap *= 1.03;
+                        }
+                    }
+                    activeCostCap = std::min(activeCostCap, static_cast<double>(totalCost));
+                    activeCostCap = std::max(activeCostCap, 1024.0);
+                    scheduler->setActiveCostCap(static_cast<size_t>(activeCostCap));
+                }
+                else
+                {
+                    scheduler->setActiveCostCap(0);
+                }
+            }
+        }
 
         // Close the per-frame profile snapshot now that every zone of this
         // iteration has been recorded.
@@ -2541,7 +2619,7 @@ int main(int argc, char** argv)
         // view it collapses to 0 as the second pass backfills everything.
         if (scheduler)
         {
-            std::printf("[sched] occlusion-deferred=%zu candidates=%zu residentTiles=%zu prefetchedTiles=%zu evictedTotal=%zu hardMaxActive=%d costBudget=%d maxActive=%zu\n",
+            std::printf("[sched] occlusion-deferred=%zu candidates=%zu residentTiles=%zu prefetchedTiles=%zu evictedTotal=%zu hardMaxActive=%d costBudget=%d maxActive=%zu costCap=%zu activeCost=%zu totalCost=%zu\n",
                         scheduler->occludedDeferredTiles(),
                         scheduler->occlusionCandidateTiles(),
                         scheduler->residentTileCount(),
@@ -2549,7 +2627,10 @@ int main(int argc, char** argv)
                         scheduler->evictedTilesTotal(),
                         hardMaxActive ? 1 : 0,
                         costBudget ? 1 : 0,
-                        features.maxActive);
+                        features.maxActive,
+                        scheduler->activeCostCap(),
+                        scheduler->activeCost(),
+                        scheduler->totalCost());
         }
         // Interaction LOD proxy (PARITY_ROADMAP 8.2 P0, round 27): instances
         // routed to the box pass by the most recent completed cull, plus the

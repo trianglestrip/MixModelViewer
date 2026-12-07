@@ -131,9 +131,14 @@ use the Visual Studio generator.
   （第 7 轮）、活跃集驱逐（第 21 轮）、feature bus 解耦（第 23 轮）、
   target fps 默认 60 死区换算（第 25 轮）、显示模式（第 35 轮）、
   多选/隔离（第 36 轮，矩形框选与子树仍开放）、SSAO（第 37 轮）。
-- 开放差距（top）：1M 场景（32.5M tris/frame）54–57 fps 未达 60fps；
+- 开放差距（top）：1M 场景在 60fps 下只能驻留 745k/1.077M（69%，
+  25.5M/32.5M tris）；剩余 31% 需非 LOD 的顶点吞吐/更细遮挡优化；
   矩形框选/子树选择、逐面材质/纹理、大网格拆分、预测性 IO/out-of-core（P1）；
   排序透明、剖切、背景/光控、显存回收（P2）。详见 `PARITY_ROADMAP §2`。
+- **决策（2026-12-08）：不采用 LOD**（用户明确要求）。1M 等超预算场景
+  通过**调度成本上限 + 渐进激活**保持 60fps：只激活当前 GPU 预算能承受的
+  面片，剩余面片随预算增长逐步出现；不做代理盒/低模替换，静止图像不因
+  距离降精度。
 - 操作约定：
   - 构建命令见 §2；改 C++ 后必须真实编译 Release。
   - 一键门禁：`python tools/run_gates.py`（validate 三模型 + isolate-test +
@@ -279,6 +284,17 @@ use the Visual Studio generator.
   60.2–60.3 fps；新格式 `--edges` 60.2 fps；1M 54–57 fps 记录为
   开放项（`BENCHMARK §47`）。持久决策：FVM 段号 13–16 不变、scene
   nodes=17；reset 不得声明 binding 11；eager upload 不得清零 command。
+
+- 第 40 轮：调度 sustained cost cap（不采用 LOD）。`ProgressiveScheduler::
+  setActiveCostCap` 新增 active-set 成本上限（instance-equivalent），激活遍历
+  在 `activeCost + tileCost > cap` 时停止；`_activeCost` 随 off-screen 驱逐
+  递减。Viewer 默认开启（`--cost-cap`），`--no-cost-cap` 回退，`--all-tiles`
+  全量参考关闭；cap 由 BudgetController 的 GPU-draw 死区驱动（初始 25%，
+  低于 10.5ms 时 ×1.03/帧，高于 13.0ms 时冻结在当前 activeCost，不回退已
+  显示面片）。1M：55.9 → 60.2 fps，p95 50.2 → 17.5 ms；60fps 下 745k/1.077M
+  active、25.5M/32.5M tris（78.5%）。310k/359k 无回归；gates 7/7、hash
+  `0xbd2e4a53a1eed5a6`（`BENCHMARK §48`）。持久决策：不采用 LOD；超预算
+  场景用调度 cap，不用代理盒/低模。
 
 ## 7. Git workflow
 

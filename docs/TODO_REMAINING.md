@@ -3,6 +3,9 @@
 Baseline: `python tools/run_gates.py` = 7/7 PASS, frame-hash `0xbd2e4a53a1eed5a6` (stress_310k, offscreen-default path).
 
 ## Done (verified slices)
+- Scheduling 2026-12-08: sustained active-set cost cap (`--cost-cap`, default on;
+  `--no-cost-cap` fallback; `--all-tiles` reference disables it). 1M: 55.9 -> 60.2
+  fps, p95 50.2 -> 17.5 ms; 745k/1.077M active at 60fps. Gates 7/7, hash unchanged.
 - Merge 2026-12-08: rebase + stash WIP restored. Fixed `reset.comp.glsl` binding-11
   `EdgeCommands` aliasing the selection SSBO (isolate-test all-selected), and the
   initialize deferred-command zeroing that made the main draw an empty MDI once the
@@ -23,12 +26,12 @@ Baseline: `python tools/run_gates.py` = 7/7 PASS, frame-hash `0xbd2e4a53a1eed5a6
 
 ## Remaining
 
-### (0) 1M scene below 60 fps (OPEN, measured 2026-12-08)
-pipe_network_1m: 1,077,600 instances, 32,539,248 tris/frame, 54–57 fps steady
-(avg 54.1 over 10s, p95 44.2 ms) on RTX 2060 SUPER at 1280x720. The earlier 60.3 fps
-record was an empty-draw artifact from the deferred-command zeroing. Next: LOD /
-occlusion (visible set is still 903,868 instances) or interaction proxy degrade; do
-not raise the draw budget blindly.
+### (0) 1M scene at 60fps: cost-capped, 31% not resident (OPEN, 2026-12-08)
+Cost cap default: 60.2 fps, active 745k/1.077M, drawn 25.5M/32.5M, p95 17.5 ms.
+Full activation (`--all-tiles`, cap off): 55.9 fps, 32.5M tris, p95 50.2 ms.
+No LOD (user decision). The remaining 31% is not displayable at 60fps on this GPU;
+next non-scheduling work: vertex/instance throughput, per-instance Hi-Z (no precision
+loss), texture/material pipeline, residency.
 
 ### (1) End-to-end texture pipeline (NOT DONE)
 Current gap: no UVs, no texture/material sections, no texture decode/upload, no shader sampling.

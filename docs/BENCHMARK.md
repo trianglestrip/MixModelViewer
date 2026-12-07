@@ -2204,3 +2204,47 @@ resolve，帧循环无需额外 pass；拾取仍走独立的 1x1 R32UI FBO。
 - 310k / 359k / 120k 在默认 60fps 下稳定；新格式的边、逐三角颜色、scene nodes 不改变深度基线。
 - 1M 场景（32.5M tris/frame）当前 54–57 fps，是合并后需要继续优化的开放项：优先考虑 LOD/遮挡（Hi-Z 已开但可见集仍 903k 实例）或交互期代理降载，而不是继续加 draw 预算。
 - `reset.comp.glsl` 与 deferred-command 两处修复是本轮正确性关键：前者恢复 isolate-test，后者恢复主 draw 的真实几何。
+## 48. 2026-12-08：调度成本上限（sustained cost cap）—— 1M 60fps 对比
+
+> 用户决策：**不采用 LOD**。1M 等超预算场景通过调度保持 60fps：只激活当前
+> GPU 预算能承受的面片，剩余面片不显示（或随预算增长逐步出现）；不做代理盒/
+> 低模替换，静止图像不因距离降精度。
+
+### 48.1 改动
+- `ProgressiveScheduler::setActiveCostCap(cap)`：新增 sustained active-set
+  成本上限，单位与 `_tileCost` 一致（instance-equivalent）。区别于 per-frame
+  streaming budget：后者限制“每帧新增多少”，前者限制“同时驻留多少”。
+- 激活遍历：`_activeCost + tileCost > cap` 时停止（优先级序，后到 tile 不激活）。
+- 驱逐：`_activeCost` 随 off-screen tile 驱逐递减；over-cost 时也触发 off-screen
+  驱逐；on-screen tile 始终保护（不 popping）。
+- Viewer：`--cost-cap` 默认开，`--no-cost-cap` 回退；`--all-tiles` 作为显式
+  全量参考时关闭 cap。cap 由 `BudgetController::controllerMs` 的死区驱动：
+  初始 25% total；低于 growBelow（60fps 时 10.5 ms）时 ×1.03/帧；高于
+  shrinkAbove（13.0 ms）时冻结在当前 activeCost（不回退已显示面片）。
+- HUD / `[sched]`：输出 `costCap / activeCost / totalCost`。
+
+### 48.2 1M 对比（pipe_network_1m，1280x720，benchmark 6，--no-hud）
+
+| 配置 | active | visible | drawn tris | avg | p95 | FPS |
+|---|---:|---:|---:|---:|---:|---:|
+| 全量参考：`--all-tiles`（cap 关闭） | 1,077,600 | 903,868 | 32,539,248 | 17.882 ms | 50.216 ms | 55.9 |
+| 成本上限（默认） | 745,472 | 709,308 | 25,535,088 | 16.620 ms | 17.530 ms | 60.2 |
+| 成本上限（另一轮） | 738,304 | 702,140 | 25,277,040 | 16.613 ms | 17.581 ms | 60.2 |
+
+- **+4.3 fps（55.9 → 60.2），p95 50.2 → 17.5 ms（-65%）**。
+- 60fps 下显示 **25.5M / 32.5M tris（78.5%）**、**745k / 1.077M active（69%）**；
+  剩余 31% 面片在该 GPU 的 60fps 预算内无法显示，且不采用 LOD。
+- 310k / 359k 默认：cap 达到 total，full active，60.3 / 60.2 fps（无回归）。
+- `--no-cost-cap` 且默认 streaming budget：active 774k、60.3 fps；AIMD 的
+  per-frame budget 本身会限制 ramp，全量参考需 pin `--budget`。
+
+### 48.3 门禁
+- `python tools/run_gates.py` → **7/7 PASS**；frame-hash `0xbd2e4a53a1eed5a6`。
+- `--all-tiles` / validate / isolate / ssao / frame-hash 关闭 cap，基线不变。
+
+### 48.4 结论与下一步
+- 调度上完成“60fps 优先”的 sustained cap：1M 从 55.9/54 提升到 60.2，
+  p95 大幅下降；代价是 31% 面片不显示（无 LOD 的必然结果）。
+- 下一步（非调度）：顶点/实例吞吐优化（per-vertex instance fetch、几何压缩）、
+  纹理/材质管线、驻留收尾、选择完整性；若仍要“更多面片@60fps”，再做
+  per-instance Hi-Z/更细遮挡（不降精度），而不是 LOD。

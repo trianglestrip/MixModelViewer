@@ -2898,6 +2898,9 @@ ProgressiveScheduler::ProgressiveScheduler(const fvm::Model& model, size_t budge
         const uint32_t triEquiv = static_cast<uint32_t>(std::max(1.0, static_cast<double>(_tileCost[t]) * invAvg));
         _tileCost[t] = std::max(inst, triEquiv); // never cheaper than instance count
     }
+    _totalCost = 0;
+    for (uint32_t c : _tileCost) _totalCost += c;
+    _activeCost = 0;
 
     // Re-sort when the eye moves beyond 5% of the scene diagonal: below that
     // threshold the priority order barely changes and skipping the
@@ -3150,6 +3153,7 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
     // Without a hint the walk is the original single pass, unchanged.
     size_t activated = 0;
     size_t activatedCost = 0;
+    bool capReached = false;
     const int passes = _hasOcclusionMask ? 2 : 1;
     for (int pass = 0; pass < passes; ++pass)
     {
@@ -3170,17 +3174,27 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             if (_maxActive > 0 && _activeInstances >= _maxActive &&
                 (!_hasViewProj || _tilePriority[tile] <= 0.0f))
                 continue;
-            _tileActivation[tile] = 1;
             const uint32_t inst = _tileInstanceCount[tile];
             const uint32_t cost = (_costWeightedBudget && tile < _tileCost.size() && _tileCost[tile] > 0)
                 ? _tileCost[tile] : inst;
+            // Sustained active-set cap: never let the working set exceed the
+            // GPU budget that keeps the target frame rate. The priority walk
+            // stops here (later tiles are less important), so the scene stays
+            // progressive instead of over-activating and dropping below 60fps.
+            if (_activeCostCap > 0 && _activeCost + cost > _activeCostCap)
+            {
+                capReached = true;
+                break;
+            }
+            _tileActivation[tile] = 1;
             activated += inst;
             activatedCost += cost;
+            _activeCost += cost;
             _activeInstances += inst;
             ++_activeTiles;
             if (tile < _tileResidency.size()) { if (_tileResidency[tile] == 1 && _prefetchedTiles > 0) --_prefetchedTiles; _tileResidency[tile] = 2; ++_residentTiles; }
         }
-        if (activatedCost >= _budget) break;
+        if (capReached || activatedCost >= _budget) break;
     }
 
 #ifdef _WIN32
@@ -3231,7 +3245,8 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
     // a 10M model from activating every tile it flies past.
     _evictedLastUpdate = 0;
     static const bool evictDebug = std::getenv("FVM_EVICT_DEBUG") != nullptr;
-    const bool overCap = (_maxActive > 0 && _activeInstances > _maxActive);
+    const bool overCostCap = (_activeCostCap > 0 && _activeCost > _activeCostCap);
+    const bool overCap = (_maxActive > 0 && _activeInstances > _maxActive) || overCostCap;
     // Hard-cap mode (or any over-cap situation): drop grace to 0 so the cap is
     // actually enforced under motion (otherwise orbit keeps tiles "recent" and
     // nothing is evictable). On-screen tiles remain protected to avoid popping.
@@ -3253,10 +3268,12 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                     (unsigned long long)_frameIndex, _activeInstances, _maxActive,
                     _hasViewProj ? 1 : 0, off, cand, _hardMaxActive ? 1 : 0, graceSeconds);
     }
-    if (_maxActive > 0 && _hasViewProj && overCap)
+    if (_hasViewProj && overCap)
     {
         for (size_t t = 0;
-             t < _tileActivation.size() && _activeInstances > _maxActive &&
+             t < _tileActivation.size() &&
+             ((_maxActive > 0 && _activeInstances > _maxActive) ||
+              (_activeCostCap > 0 && _activeCost > _activeCostCap)) &&
              _evictedLastUpdate < maxEvictionsPerUpdate;
              ++t)
         {
@@ -3265,6 +3282,9 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             if (_nowSeconds - _lastVisibleTime[t] <= graceSeconds) continue;
             _tileActivation[t] = 0;
             _activeInstances -= _tileInstanceCount[t];
+            const uint32_t evictCost = (_costWeightedBudget && t < _tileCost.size())
+                ? _tileCost[t] : _tileInstanceCount[t];
+            _activeCost = (_activeCost > evictCost) ? (_activeCost - evictCost) : 0;
             --_activeTiles;
             if (t < _tileResidency.size() && _tileResidency[t] == 2 && _residentTiles > 0) --_residentTiles;
             if (t < _tileResidency.size()) _tileResidency[t] = 3; // Evictable
