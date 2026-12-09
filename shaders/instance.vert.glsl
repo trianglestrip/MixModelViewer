@@ -219,7 +219,7 @@ void main()
             if (slot < 0) {
                 gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // culled/missing chunk fallback
                 vNormal = vec3(0.0,0.0,1.0); vWorldPos = vec3(0.0); vInstanceId = instanceIndex; vColor = vec4(0.0); vClip = vec4(0.0); vPrevClip = vec4(0.0);
-                vUv = vec2(0.0); vTextureId = 0u; vTexturePool = 0u;
+                vUv = vec2(0.0); vTextureId = 0u; vTexturePool = 0u; vTriColorFirst = 0u; vTriColorCount = 0u;
                 return;
             }
             fetchIndex = uint(slot) * uChunkSize + local;
@@ -254,21 +254,11 @@ void main()
     }
     // Material base color overrides the instance color when the geometry
     // references a real material (id 0 is the default => instance color).
-    vTextureId = 0u;
-    vTexturePool = 0u;
-    vUv = aUv;
-    if (uHasMaterials && geom.materialId > 0u && geom.materialId < materials.length()) {
-        MaterialRecord mat = materials[geom.materialId];
-        color = vec4(srgbToLinear(mat.baseColor.rgb), instanceAlpha * mat.baseColor.a);
-        vTextureId = mat.textureId;
-        // flags bit 0 selects the texture array (0 = RGBA8, 1 = compressed).
-        vTexturePool = mat.flags & 1u;
-        // Per-texture UV transform (tiling / atlas sub-rect).
-        vUv = aUv * mat.uvScale + mat.uvOffset;
-    }
-    // Proxy boxes have no UV attribute; keep them on their flat color.
-    if (uProxyDraw >= 0) { vTextureId = 0u; vTexturePool = 0u; }
-    vColor = color;
+    // Tri-color ranges resolve FIRST: when the geometry carries per-face
+    // colors, the material table entry is derived from triColors[0] by the
+    // converter (the same authored alpha), so the fragment stage multiplies
+    // the per-face alpha itself and the vertex alpha must NOT include the
+    // material alpha as well (0.5 * 0.5 = 0.25 double-count).
     vTriColorFirst = 0u;
     vTriColorCount = 0u;
     if (uHasTriColors && inst.geometryId < triColorRanges.length()) {
@@ -276,6 +266,23 @@ void main()
         vTriColorFirst = r.first;
         vTriColorCount = r.count;
     }
+    vTextureId = 0u;
+    vTexturePool = 0u;
+    vUv = aUv;
+    if (uHasMaterials && geom.materialId > 0u && geom.materialId < materials.length()) {
+        MaterialRecord mat = materials[geom.materialId];
+        const float materialAlpha = vTriColorCount > 0u ? 1.0 : mat.baseColor.a;
+        color = vec4(srgbToLinear(mat.baseColor.rgb), instanceAlpha * materialAlpha);
+        vTextureId = mat.textureId;
+        // flags bit 0 selects the texture array (0 = RGBA8, 1 = compressed).
+        vTexturePool = mat.flags & 1u;
+        // Per-texture UV transform (tiling / atlas sub-rect).
+        vUv = aUv * mat.uvScale + mat.uvOffset;
+    }
+    // Proxy boxes have no UV attribute and only 12 cube primitives; keep them
+    // on their flat color (no texture, no per-face color).
+    if (uProxyDraw >= 0) { vTextureId = 0u; vTexturePool = 0u; vTriColorCount = 0u; }
+    vColor = color;
 
     // Dequantize. The encoder stores n = (v - min) / extent as
     // q = round(n * 16383) - 16384 (q in [-16384, -1]), so the exact inverse

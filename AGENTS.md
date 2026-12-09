@@ -322,6 +322,23 @@ use the Visual Studio generator.
   （`BENCHMARK §51`）。持久决策：透明按几何分类 + 每几何排序（逐实例排序
   仍为开放项）；无透明几何模型必须走旧单趟路径保哈希。
 
+- 第 43 轮：双路深审修复 + 大模型测试集（2026-12-09，`BENCHMARK §52`）。
+  确认并修复：实例色 tile 内错位（同步置换；重转 ferrari 逐几何 α 对齐，
+  官方 `ferrari.fvm` 已替换，双哈希与 §51 一致）、三色 GPU 路径未接线
+  （上传+uniform+绑定；alpha 优先级三色 > 实例×材质，防同源平方化）、
+  rescue/透明趟绑定被冲掉（`bindDrawState`）、gather 在 retest 前、
+  retest 全可见短路下重复追加越界（`render` 内重算守卫）、槽化/驱逐后
+  gather 不重建（`rebuildGatherBuffers`）、`destroy()` 漏删 gather、
+  Mono albedo 未设置、TAA/pick 状态不恢复、离屏 FBO 查错目标、
+  captureDepth MSAA 门控、setVisible 页表翻译+覆盖回放、纹理逐出页表
+  哨兵/回滚、退化阈值量纲、`--split-tris` 递归+材质继承、header 包围盒
+  ±inf 初值、转换器空指针、热切换失败回滚、空场景退出守卫、异步转换
+  退出码、框选 Y 镜像、`frameTimes` 上限、`Model::close` 场景指针。
+  大模型：真实 4 个（Oulu 单体楼/Sponza CC0/Bunny/HITOS IFC 中转）+
+  合成 3 个百万级（城市 241 万三角、机械 80 万、地形 209 万），全部
+  validate PASS，落 `assets/output/big/`，生成器 `tools/gen_big_models_fbx.py`。
+  删 `bin/` 4 个 IFC 测试 FVM（46 MB）。延期项见 `TODO_REMAINING` 深审行。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 // Display modes (roadmap P1). Orthogonal to the optimization switches:
@@ -199,6 +200,10 @@ public:
                                 uint64_t* submittedTotal = nullptr);
 
     void setVisible(uint32_t instanceId, bool visible, osg::GLExtensions* g);
+    // Re-apply recorded setVisible overrides to a freshly uploaded chunk
+    // slot (chunk uploads copy from the mmap source, which knows nothing
+    // about runtime visibility changes).
+    void applyVisibleOverrides(osg::GLExtensions* g, uint32_t chunk, int32_t slot);
 
     // LOD classification (opt-in): instances below lodPx projected pixels are
     // counted per geometry. pixelScale = viewportHeight / (2 tan(fov/2)).
@@ -378,6 +383,7 @@ private:
         int uInstancesRefDraw = -1, uPageTableRefDraw = -1, uUseBindlessDraw = -1;
         int uHasColors = -1, uHasColorsPick = -1;
         int uHasMaterials = -1, uHasMaterialsPick = -1;
+        int uHasTriColors = -1, uHasTriColorsPick = -1;
         int uTextures0 = -1, uTextures1 = -1, uHasTextures = -1;
         int uRoughness = -1, uMetalness = -1;
         int uLodPx = -1, uPixelScale = -1, uCameraPosCull = -1;
@@ -387,6 +393,7 @@ private:
         int uEdgeCmdBase = -1;     // cull: first edge command, 0xFFFFFFFFu = off
         int uEdgeMode = -1;        // draw: 1 = flat feature-edge color
         int uMono = -1;            // draw: 1 = neutral albedo (monochrome mode)
+        int uMonoAlbedo = -1;      // draw: monochrome albedo value
         int uLightDir = -1, uLightIntensity = -1;
         int uIsolate = -1;         // cull: 1 = draw only selected instances
         // Hi-Z uniforms.
@@ -462,6 +469,13 @@ private:
     float _prevViewProj[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
     bool _hasPrevViewProj = false;
     bool _alphaBlend = false;
+    // Cached far-to-near transparent geometry order. Rebuilt only when the
+    // camera moved materially since the last sort (per-frame copy+sort of
+    // the classification list was pure overhead for static cameras).
+    std::vector<uint32_t> _transparentOrder;
+    float _transparentSortEye[3] = {0.0f, 0.0f, 0.0f};
+    float _transparentSortRadius = 0.0f;
+    bool _transparentSortValid = false;
     bool _edgesEnabled = false;
     DisplayMode _displayMode = DisplayMode::Shaded;
     bool _hizReady = false;
@@ -548,6 +562,8 @@ private:
     int _uHasColorsPick = -1;
     int _uHasMaterials = -1;
     int _uHasMaterialsPick = -1;
+    int _uHasTriColors = -1;
+    int _uHasTriColorsPick = -1;
     int _uTextures = -1;
     int _uTextures1 = -1;
     int _uHasTextures = -1;
@@ -558,6 +574,7 @@ private:
     int _uEdgeCmdBase = -1;
     int _uEdgeMode = -1;
     int _uMono = -1;
+    int _uMonoAlbedo = -1;
     int _uLightDir = -1;
     int _uLightIntensity = -1;
     int _uIsolate = -1;
@@ -668,6 +685,10 @@ public:
     bool deferUpload() const { return _deferUpload; }
 private:
     InstanceResidencyManager _instResidency;
+    // Runtime visibility overrides by logical instance id (setVisible);
+    // translated through the page table on write and re-applied after every
+    // chunk (re)upload so eviction/reload cannot resurrect hidden instances.
+    std::unordered_map<uint32_t, uint32_t> _visibleOverrides;
     const fvm::Instance* _instSrc = nullptr;
     uint32_t _instSrcCount = 0;
     const fvm::TileRecord* _tileSrc = nullptr;

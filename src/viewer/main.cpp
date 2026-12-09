@@ -1574,7 +1574,12 @@ int main(int argc, char** argv)
                         const glm::vec4 clip = bvp * glm::vec4(world, 1.0f);
                         if (clip.w <= 0.0f) continue;
                         const float sx = (clip.x / clip.w * 0.5f + 0.5f) * static_cast<float>(width);
-                        const float sy = (clip.y / clip.w * 0.5f + 0.5f) * static_cast<float>(height);
+                        // Event coordinates are top-left origin (the same
+                        // convention cursorNdc/pick use), so NDC y flips:
+                        // pixel = (0.5 - ndcY*0.5) * height. The old
+                        // bottom-up formula box-selected a vertically
+                        // mirrored rectangle.
+                        const float sy = (0.5f - clip.y / clip.w * 0.5f) * static_cast<float>(height);
                         if (sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1)
                         {
                             if (selectionMask[i] == 0u) { selectionMask[i] = 1u; ++selectionCount; selectedId = static_cast<uint32_t>(i); }
@@ -1749,10 +1754,25 @@ int main(int argc, char** argv)
             std::printf("[hud] load failed: %s\n", err.c_str());
             return false;
         }
+        // Keep the current model alive until the replacement is fully built:
+        // createModelObjects releases the old pipeline first, so a failure
+        // mid-swap would otherwise leave "new model + null pipeline + old
+        // scheduler" (which then crashed the exit summary). On failure the
+        // previous model is moved back and its objects rebuilt.
+        fvm::Model previous = std::move(model);
         model = std::move(fresh);
         if (!createModelObjects(&err))
         {
             std::printf("[hud] pipeline re-init failed: %s\n", err.c_str());
+            model = std::move(previous);
+            std::string restoreErr;
+            if (!createModelObjects(&restoreErr))
+            {
+                std::printf("[hud] failed to restore previous model: %s\n",
+                            restoreErr.c_str());
+                pipeline.reset();
+                scheduler.reset();
+            }
             return false;
         }
         applyVramBudget(g);
@@ -2538,12 +2558,26 @@ int main(int argc, char** argv)
                 ImGui::Text("转换中（fbx2fvm）...");
                 if (WaitForSingleObject(convertJob.pi.hProcess, 0) == WAIT_OBJECT_0)
                 {
+                    // A crashed/failed converter exits non-zero; without this
+                    // check a stale uigen_<name>.fvm from an earlier run would
+                    // be silently loaded as if it were the new conversion.
+                    DWORD exitCode = 0;
+                    GetExitCodeProcess(convertJob.pi.hProcess, &exitCode);
                     CloseHandle(convertJob.pi.hProcess);
                     CloseHandle(convertJob.pi.hThread);
                     convertJob.active = false;
-                    // Completion handling lives in the connected slot; the
-                    // poll block only closes handles and reports the event.
-                    conversionFinished.emit();
+                    if (exitCode != 0)
+                    {
+                        std::printf("[hud] conversion failed (exit %lu): %s\n",
+                                    static_cast<unsigned long>(exitCode),
+                                    convertJob.outputPath.c_str());
+                    }
+                    else
+                    {
+                        // Completion handling lives in the connected slot; the
+                        // poll block only closes handles and reports the event.
+                        conversionFinished.emit();
+                    }
                 }
             }
             if (ImGui::CollapsingHeader("FVM (直接加载)", ImGuiTreeNodeFlags_DefaultOpen))
@@ -2600,6 +2634,12 @@ int main(int argc, char** argv)
         hudAccum += frameMs;
         frameTimes.push_back(std::chrono::duration<double, std::milli>(
             std::chrono::high_resolution_clock::now() - benchStart).count());
+        // Bound the history: the HUD Statistics panel copies + sorts the
+        // whole vector every frame, so unbounded growth taxed every frame
+        // of a long session more than the last. Percentiles then describe
+        // the recent window (benchmarks are far below the cap).
+        if (frameTimes.size() > 16384)
+            frameTimes.erase(frameTimes.begin(), frameTimes.begin() + 8192);
         ++frameIndex;
 
         // The controller owns every optimization knob for streaming; this
@@ -2836,19 +2876,24 @@ int main(int argc, char** argv)
                     intervals[static_cast<size_t>(intervals.size() * 0.95)],
                     intervals[static_cast<size_t>(intervals.size() * 0.99)],
                     std::sqrt(var / intervals.size()));
-        std::printf("[fvm_viewer] cull=%.3f ms draw=%.3f ms drawCalls=%u gpu-cull=%.3f ms "
-                    "gpu-cull-p2=%.3f ms (n=%u/%u)\n",
-                    pipeline->stats().cullMs, pipeline->stats().drawMs,
-                    pipeline->stats().drawCalls,
-                    pipeline->stats().avgGpuCullMs(),
-                    pipeline->stats().avgGpuInstanceCullMs(),
-                    pipeline->stats().gpuCullSamples,
-                    pipeline->stats().gpuInstanceCullSamples);
-        std::printf("[fvm_viewer] active instances=%zu/%zu tiles=%zu visible(last)=%u\n",
-                    scheduler->activeInstanceCount(), model.instanceCount(),
-                    [&] { const float e[3] = {eyePos.x, eyePos.y, eyePos.z};
-                          return scheduler->update(e).size(); }(),
-                    static_cast<uint32_t>(pipeline->readVisibleCount(g)));
+        // Exit summary: every pipeline/scheduler dereference below is
+        // guarded - an empty start (double-click, no model) or a failed
+        // load leaves them null while frameTimes still accumulated.
+        if (pipeline)
+            std::printf("[fvm_viewer] cull=%.3f ms draw=%.3f ms drawCalls=%u gpu-cull=%.3f ms "
+                        "gpu-cull-p2=%.3f ms (n=%u/%u)\n",
+                        pipeline->stats().cullMs, pipeline->stats().drawMs,
+                        pipeline->stats().drawCalls,
+                        pipeline->stats().avgGpuCullMs(),
+                        pipeline->stats().avgGpuInstanceCullMs(),
+                        pipeline->stats().gpuCullSamples,
+                        pipeline->stats().gpuInstanceCullSamples);
+        if (pipeline && scheduler)
+            std::printf("[fvm_viewer] active instances=%zu/%zu tiles=%zu visible(last)=%u\n",
+                        scheduler->activeInstanceCount(), model.instanceCount(),
+                        [&] { const float e[3] = {eyePos.x, eyePos.y, eyePos.z};
+                              return scheduler->update(e).size(); }(),
+                        static_cast<uint32_t>(pipeline->readVisibleCount(g)));
         // Occlusion-deferred backlog at benchmark end (PARITY_ROADMAP 8.2
         // P0, round 26): inactive tiles the Hi-Z mask still reports hidden.
         // Near a wall with the camera idle it is > 0; in a fully visible
@@ -2874,7 +2919,7 @@ int main(int argc, char** argv)
         // routed to the box pass by the most recent completed cull, plus the
         // run peak. A pure-idle run reports 0/0 (the degrade never engages);
         // a motion-test run shows the orbit/zoom funnel.
-        if (features.is(viewer::Feature::LodProxyDegrade))
+        if (pipeline && features.is(viewer::Feature::LodProxyDegrade))
             std::printf("[lod-proxy] px=%.1f last=%llu max=%llu\n",
                         features.lodProxyPx,
                         static_cast<unsigned long long>(pipeline->stats().lastProxyCount),
@@ -2894,12 +2939,13 @@ int main(int argc, char** argv)
                         pools[1].layers, pools[1].entryCount,
                         pipeline->textureScanItems(), resident.c_str());
         }
-        std::printf("[fvm_viewer] gl-buffer=%.1f MB (VBO/EBO compressed + SSBOs + commands)\n",
-                    static_cast<double>(pipeline->buffers().glBufferBytes) / (1024.0 * 1024.0));
+        if (pipeline)
+            std::printf("[fvm_viewer] gl-buffer=%.1f MB (VBO/EBO compressed + SSBOs + commands)\n",
+                        static_cast<double>(pipeline->buffers().glBufferBytes) / (1024.0 * 1024.0));
         {
             // Same accounting as the HUD, printed for scripted benchmarks.
             uint64_t drawnVerts = 0, drawnTris = 0, drawnVS = 0, drawnInstances = 0;
-            if (pipeline->hasVisibleCounts())
+            if (pipeline && pipeline->hasVisibleCounts())
             {
                 const std::vector<uint32_t>& counts = pipeline->lastVisibleCounts();
                 const size_t n = std::min(counts.size(), modelStats.verticesPerGeometry.size());
@@ -2925,7 +2971,7 @@ int main(int argc, char** argv)
                 std::printf("[hiz-rescue] candidates=%u rescuedInstances=%llu\n",
                             pipeline->readRescueCandidateCount(g),
                             static_cast<unsigned long long>(pipeline->readRescueCount(g)));
-            if (features.is(viewer::Feature::LodClassification) && features.lodPx > 0.0f)
+            if (pipeline && features.is(viewer::Feature::LodClassification) && features.lodPx > 0.0f)
                 viewer::reportLod(features.lodPx, pipeline->readLodCount(g), drawnInstances);
             std::printf("[fvm_viewer] vertices: src=%llu inst=%llu buf=%llu vs=%llu | "
                         "tris: src=%llu inst=%llu drawn=%llu\n",

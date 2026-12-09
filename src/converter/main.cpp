@@ -89,9 +89,10 @@ ufbx_vec3 getNormal(const ufbx_mesh* mesh, uint32_t corner)
 void finalizeMesh(RawMesh& dst);
 
 // Spatial split: large meshes become N sub-meshes with tighter AABBs so tile
-// culling/Hi-Z can reject parts independently (roadmap P1). One octree level
-// (2x2x2 by triangle centroid) per call.
-std::vector<RawMesh> splitRawMesh(RawMesh src, size_t maxTris)
+// culling/Hi-Z can reject parts independently (roadmap P1). Recursive 2x2x2
+// (by triangle centroid) up to depth 3, so the maxTris bound actually holds
+// for concentrated meshes instead of stopping after one level.
+std::vector<RawMesh> splitRawMeshDepth(RawMesh src, size_t maxTris, int depth)
 {
     const size_t triCount = src.indices.size() / 3;
     if (maxTris == 0 || triCount <= maxTris) return {std::move(src)};
@@ -102,7 +103,7 @@ std::vector<RawMesh> splitRawMesh(RawMesh src, size_t maxTris)
     for (int i=0;i<3;++i) if (extent[i] <= 0.0f) extent[i] = 1.0f;
 
     std::vector<RawMesh> buckets(8);
-    for (auto& b : buckets) { b.name = src.name; b.min[0]=b.min[1]=b.min[2]=1e30f; b.max[0]=b.max[1]=b.max[2]=-1e30f; }
+    for (auto& b : buckets) { b.name = src.name; b.materialIndex = src.materialIndex; b.min[0]=b.min[1]=b.min[2]=1e30f; b.max[0]=b.max[1]=b.max[2]=-1e30f; }
 
     for (size_t t = 0; t < triCount; ++t)
     {
@@ -155,10 +156,23 @@ std::vector<RawMesh> splitRawMesh(RawMesh src, size_t maxTris)
         // split plane are intentional: they make the split visible in edge mode,
         // but the triangles themselves are unchanged).
         finalizeMesh(b);
-        out.push_back(std::move(b));
+        if (depth < 3 && b.indices.size() / 3 > maxTris)
+        {
+            std::vector<RawMesh> sub = splitRawMeshDepth(std::move(b), maxTris, depth + 1);
+            for (auto& piece : sub) out.push_back(std::move(piece));
+        }
+        else
+        {
+            out.push_back(std::move(b));
+        }
     }
     if (out.empty()) out.push_back(std::move(src));
     return out;
+}
+
+std::vector<RawMesh> splitRawMesh(RawMesh src, size_t maxTris)
+{
+    return splitRawMeshDepth(std::move(src), maxTris, 0);
 }
 
 // Split by per-triangle material index (per-face material). Preserves
@@ -326,7 +340,11 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
             // Relative epsilon: a triangle whose area is under (1e-5 * edge)^2
             // is invisible at any useful zoom and would only hurt rasterization
             // order (the area/edge ratio is what matters, not absolute size).
-            if (crossLen2 <= 1e-10f * longestEdge2)
+            // crossLen2 is |cross|^2 ~ L^4 while longestEdge2 ~ L^2, so the
+            // threshold needs longestEdge2 SQUARED to stay dimensionless -
+            // the old form drifted with scene scale (mm scenes kept slivers,
+            // metre scenes dropped legitimate small triangles).
+            if (crossLen2 <= 1e-10f * longestEdge2 * longestEdge2)
             {
                 ++dst->degenerate;
                 continue;
@@ -812,6 +830,12 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "[fbx2fvm] mmap failed (%s), falling back to stdio\n",
                          mmapError.c_str());
             scene = ufbx_load_file(input.c_str(), &opts, &error);
+            if (!scene)
+            {
+                std::fprintf(stderr, "[fbx2fvm] FBX load failed: %s\n",
+                             error.description.data ? error.description.data : "unknown");
+                return 2;
+            }
         }
     }
     std::printf("[fbx2fvm] scene: meshes=%zu nodes=%zu threads=%u ufbx_threads=%d\n",
@@ -1461,6 +1485,17 @@ int main(int argc, char** argv)
     }
 
     // Header min/max folds the per-chunk bounds; serial because it is O(chunks).
+    // Seed from infinities, not the Header's zero defaults: folding into 0
+    // pinned the bounds at the origin for single-quadrant scenes (the whole
+    // model in positive coordinates got a min of 0), skewing box-fit framing.
+    if (chunkCount > 0)
+    {
+        for (int c = 0; c < 3; ++c)
+        {
+            model.header.min[c] = 1e30f;
+            model.header.max[c] = -1e30f;
+        }
+    }
     for (size_t c = 0; c < chunkCount; ++c)
     {
         const Chunk& chunk = chunks[c];
@@ -1776,14 +1811,33 @@ int main(int argc, char** argv)
         // on Iris Xe (64 counters x depth ~6 vs one counter the hardware
         // merges). Tile membership is unchanged, so the tile AABBs and the
         // arithmetic addressing of the instance pass stay valid.
+        // Colors are a position-indexed side array (unlike properties, which
+        // travel via propertyId below), so the SAME permutation must be
+        // applied to sortedColors - sorting only the instances silently
+        // re-attached colors (including alpha) to other instances.
         for (size_t t = 0; t < tileCount; ++t)
         {
             const size_t begin = t * kTileSize;
             const size_t end = std::min(begin + kTileSize, n);
-            std::stable_sort(sorted.begin() + begin, sorted.begin() + end,
-                             [](const fvm::Instance& a, const fvm::Instance& b) {
-                                 return a.geometryId < b.geometryId;
+            std::vector<uint32_t> perm(end - begin);
+            for (size_t k = begin; k < end; ++k)
+                perm[k - begin] = static_cast<uint32_t>(k - begin);
+            std::stable_sort(perm.begin(), perm.end(),
+                             [&](uint32_t a, uint32_t b) {
+                                 return sorted[begin + a].geometryId <
+                                          sorted[begin + b].geometryId;
                              });
+            std::vector<fvm::Instance> tileInstances(end - begin);
+            std::vector<uint32_t> tileColors(end - begin, 0u);
+            for (size_t k = begin; k < end; ++k)
+            {
+                tileInstances[k - begin] = sorted[begin + perm[k - begin]];
+                if (k < sortedColors.size())
+                    tileColors[k - begin] = sortedColors[begin + perm[k - begin]];
+            }
+            std::copy(tileInstances.begin(), tileInstances.end(), sorted.begin() + begin);
+            if (sortedColors.size() >= end)
+                std::copy(tileColors.begin(), tileColors.end(), sortedColors.begin() + begin);
         }
 
         model.instances = std::move(sorted);

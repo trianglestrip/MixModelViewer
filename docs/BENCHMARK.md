@@ -2393,3 +2393,69 @@ A/B（离屏 `--frame-hash --benchmark 1 --no-hud`，同机位）：
 `stress_310k.fvm` 经同一解析确认全不透明（无三色/材质段，实例色 α 全 255），门禁与帧哈希不受影响（见当轮 gates）。离屏 ferrari 帧时 1.43 ms vs 不透明 1.28 ms（pbuffer 无上限，不作 60fps 结论；透明 MDI ≤9 个）。
 
 限制：同几何多实例不做逐实例排序（紧随列表序）；混合 alpha 几何按整几何进透明趟（其不透明实例 blend 为恒等但不写深度）；透明几何不画特征边。
+
+## 52. 2026-12-09：双路深审修复 + 大模型测试集
+
+两路子代理深审（GPU 层、查看器/转换器层）后落地修复，均以当轮代码核实为准：
+
+### 52.1 数据正确性
+
+| 项 | 修复 |
+|---|---|
+| 实例色在 tile 内几何分组后与实例错位（`converter/main.cpp`） | 同一置换同步作用于 `sortedColors`。证据：重转 ferrari 后逐几何实例 α 与材质/三色 α 全部对齐（玻璃 128=128；旧文件 α 落在 23/30/35/37 号不透明材质几何上）；深度哈希不变、双哈希与 §51 一致。`assets/output/ferrari.fvm` 已用修复后转换器重转替换 |
+| 三角色 GPU 路径未接线（uniform 未解析、binding 8/9 未绑、无 SSBO） | 上传 ranges+colors、解析并设置 `uHasTriColors`、主绘制绑 8/9、pick 关三色、proxy 清三色；alpha 优先级改为三色优先（材质表由三色派生，连乘会平方化） |
+| 退化三角阈值量纲错误 | `crossLen2 <= 1e-10 * longestEdge2^2`（L⁴ 对 L⁴，无量纲） |
+| `--split-tris` 一层不递归 + 吞材质索引 | 深度 3 递归拆分 + 桶继承 `materialIndex` |
+| header 包围盒折算初值 0 | ±inf 初始化再折叠，单象限场景不再被钉到原点 |
+| 输入不存在时转换器空指针崩溃 | stdio 回退后判空返回 2（实测干净报错） |
+
+### 52.2 渲染状态与生命周期
+
+| 项 | 修复 |
+|---|---|
+| rescue/透明趟 SSBO 与纹理单元被中间 compute 冲掉 | 抽 `bindDrawState()`，rescue 与透明趟绘制前重绑全部单元 |
+| gather 在 retest 之前执行 | 移到 retest 之后（注释原本就这么写的） |
+| retest 在 phase1 未跑时把全部 tile 当候选重复追加（可越界） | `render()` 内按 `cull()` 同条件重算守卫（Hi-Z 眼位一致且 phase1 已跑） |
+| 槽化/驱逐后 gather VAO 不重建（回退路径 baseInstance 语义冲突） | `rebuildGatherBuffers()` 统一重建，`uploadGeometryBuffers` 与 `initGeometrySlab` 调用 |
+| `destroy()` 漏删 gather 全套（每次切模型泄漏 ~52B/实例） | 补删 gather VAO/SSBO/slotToGeom 并清零 |
+| Mono 的 `uMonoAlbedo` 从未设置（单色模式近黑） | 解析并设置中性灰 |
+| TAA 结束后深度测试/写未恢复；pick 遗留 1×1 视口与清色、且不在 R32UI 目标关混合 | resolveTaa 恢复；renderPick 保存/恢复 viewport/clear/blend 并显式关混合 |
+| `ensureRenderTargets` 查错了 FBO 状态（查的是 historyFbo） | 查前重绑 sceneFbo |
+| `captureDepth` 在 MSAA 源上无条件成功 | 查 `GL_SAMPLES > 0` 则返回不可用 |
+| wireframe 下 rescue/proxy 实心绘制 | 按模式重设 polygon mode |
+| setVisible 写逻辑下标到驻留池 | 页表翻译 + `_visibleOverrides` 记录，重载后经 `applyVisibleOverrides` 在两条上传路径回放 |
+| 纹理逐出页表不置 0xFFFFFFFF、失败不回滚 | 成功才提交逐出并置哨兵，失败回滚映射 |
+| retest 构建程序从不释放 | `release()` 删除 |
+
+### 52.3 查看器与格式
+
+| 项 | 修复 |
+|---|---|
+| 热切换失败留半初始化状态 | 旧模型先 move 保留，失败回滚重建；双失败才置空 |
+| 空场景退出总结空指针（按 ESC 必崩） | 全部 pipeline/scheduler 解引用加守卫 |
+| 异步转换不查退出码（加载陈旧同名文件） | 读 `GetExitCodeProcess`，非 0 不触发完成回调 |
+| 框选 Y 与拾取约定相反（镜像选区） | `sy` 改为顶原点公式，与 `cursorNdc` 一致 |
+| `frameTimes` 无限增长 + 每帧全量排序 | 超 16384 帧丢弃最旧一半 |
+| `Model::close()` 漏清场景图指针 | 一并置空 |
+
+### 52.4 大模型测试集（子代理落盘）
+
+`assets/models/external/big/`（FBX）与 `assets/output/big/`（FVM），全部转换成功、validate 双 PASS：
+
+| 模型 | 类型 | 规模 | 离屏帧时 |
+|---|---|---|---|
+| oulu_BLOCK5_building3 | 真实建筑单体 | 43.8k tris（注：默认相机为空帧，哈希无诊断意义） | 0.474 ms |
+| sponza_modular | 真实室内（CC0） | 69 几何 / 217 实例，264,740 绘制三角 | 0.932 ms |
+| stanford-bunny_big | 真实扫描（ASCII FBX） | 30,338 tris | 0.783 ms |
+| hitos_hospital | 真实 IFC→FBX 中转 | 1,683 几何 / 2,593 实例，366,161 绘制三角 | 1.129 ms |
+| synth_city_blocks | 合成城市街区 | 720 实例，2,408,844 绘制三角 | 5.577 ms |
+| synth_mechanical_assembly | 合成机械装配 | 18,000 实例，798,248 绘制三角 | 3.523 ms |
+| synth_terrain_scan | 合成地形扫描 | 2,093,058 tris（FVM 134 MB） | 5.132 ms |
+
+真实直链没有达到 >500k tris 的（GitHub 单 FBX 普在 2–18 MB）；合成生成器 `tools/gen_big_models_fbx.py`（city/mechanical/terrain）补齐百万级。注：Oulu/Bunny 默认相机为空帧（eye 距离数千~数万，单位尺度问题），depth-hash 为空帧值。
+
+删除：`bin/` 根目录 4 个 IFC 测试 FVM（46 MB，门禁不引用）。保留官方五模型与 `fixtures/`（门禁依赖）。
+
+### 52.5 未修（明确延期，见 TODO_REMAINING）
+
+FVM 读取器计数/偏移溢出校验、HUD 缓存键只有实例数、拾取门禁不验命中、交互期代理盒对透明几何实心绘制、bindless 常驻删除前未解除常驻、逐帧 tile 排序不受全驻留短路、MRT 透明混合逐附件、validate 只查主段。

@@ -13,13 +13,16 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
     if (vao) g->glDeleteVertexArrays(1, &vao);
     if (cubeVao) g->glDeleteVertexArrays(1, &cubeVao);
     if (edgeVao) g->glDeleteVertexArrays(1, &edgeVao);
+    if (gatherVao) g->glDeleteVertexArrays(1, &gatherVao);
+    if (gatherEdgeVao) g->glDeleteVertexArrays(1, &gatherEdgeVao);
     for (TexturePool& pool : texturePools)
     {
         if (pool.array) ::glDeleteTextures(1, &pool.array);
         pool.array = 0;
     }
     const unsigned int buffers[] = {positionVbo, normalVbo, ebo, edgeEbo, instanceSsbo, compactSsbo,
-                                    colorSsbo, materialSsbo, uvVbo,
+                                    colorSsbo, triColorRangeSsbo, triColorSsbo, materialSsbo, uvVbo,
+                                    gatherSsbo, slotToGeomSsbo,
                                     texturePools[0].pageSsbo, texturePools[1].pageSsbo,
                                     selectionSsbo,
                                     pickCountSsbo, pickCommandSsbo,
@@ -43,10 +46,13 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
         b = 0;
     }
     vao = positionVbo = normalVbo = ebo = instanceSsbo = compactSsbo = 0;
+    gatherVao = gatherEdgeVao = gatherSsbo = slotToGeomSsbo = 0;
     edgeEbo = edgeVao = 0;
     hasEdges = false;
     selectionSsbo = 0;
     colorSsbo = 0;
+    triColorRangeSsbo = triColorSsbo = 0;
+    hasTriColors = false;
     materialSsbo = 0;
     materialCount = 0;
     uvVbo = 0;
@@ -110,15 +116,43 @@ void classifyTransparency(const fvm::Model& model, UploadedBuffers* out)
 
     const fvm::Instance* instances = model.instanceData();
     const uint32_t* colors = model.hasColors() ? model.colorData() : nullptr;
+    // Local AABB centers per geometry, for world-space sort centers below.
+    std::vector<std::array<float, 3>> localCenters(geomCount);
+    for (size_t g = 0; g < geomCount; ++g)
+    {
+        const fvm::GeometryView geom = model.geometry(g);
+        localCenters[g] = {geom.min[0] + geom.extent[0] * 0.5f,
+                           geom.min[1] + geom.extent[1] * 0.5f,
+                           geom.min[2] + geom.extent[2] * 0.5f};
+    }
     if (instances)
     {
         for (size_t i = 0; i < model.instanceCount(); ++i)
         {
             const uint32_t gid = instances[i].geometryId;
             if (gid >= geomCount) continue;
-            centerSum[gid][0] += instances[i].t[0];
-            centerSum[gid][1] += instances[i].t[1];
-            centerSum[gid][2] += instances[i].t[2];
+            // World center = R * (localCenter * scale) + t (the cull shader's
+            // transform). Averaging raw translations instead put the sort
+            // center at the instance origin, which is wrong for geometries
+            // whose local frame sits far from the origin (IFC assets).
+            const float* q = instances[i].q; // x,y,z,w
+            const float x = q[0], y = q[1], z = q[2], w = q[3];
+            const float s = instances[i].scale;
+            const float px = localCenters[gid][0] * s;
+            const float py = localCenters[gid][1] * s;
+            const float pz = localCenters[gid][2] * s;
+            const float r00 = 1.0f - 2.0f * (y * y + z * z);
+            const float r01 = 2.0f * (x * y - z * w);
+            const float r02 = 2.0f * (x * z + y * w);
+            const float r10 = 2.0f * (x * y + z * w);
+            const float r11 = 1.0f - 2.0f * (x * x + z * z);
+            const float r12 = 2.0f * (y * z - x * w);
+            const float r20 = 2.0f * (x * z - y * w);
+            const float r21 = 2.0f * (y * z + x * w);
+            const float r22 = 1.0f - 2.0f * (x * x + y * y);
+            centerSum[gid][0] += r00 * px + r01 * py + r02 * pz + instances[i].t[0];
+            centerSum[gid][1] += r10 * px + r11 * py + r12 * pz + instances[i].t[1];
+            centerSum[gid][2] += r20 * px + r21 * py + r22 * pz + instances[i].t[2];
             ++centerCount[gid];
             if (colors && ((colors[i] >> 24) & 0xffu) < 255u)
                 transparent[gid] = 1;
@@ -127,11 +161,41 @@ void classifyTransparency(const fvm::Model& model, UploadedBuffers* out)
 
     if (model.materialCount() > 0)
     {
+        // Per-material transparency: baseColor alpha, plus texture alpha
+        // (sampled and multiplied in the fragment stage). Material 0 is the
+        // default and never consulted by the vertex stage (materialId > 0
+        // gate), so it must not classify either. BC7 alpha cannot be scanned
+        // cheaply - treat BC7-textured materials as potentially transparent;
+        // BC1 carries no usable alpha. RGBA8 is scanned for a translucent
+        // texel.
         const fvm::MaterialRecord* mats = model.materialData();
+        std::vector<char> matTransparent(model.materialCount(), 0);
+        for (size_t m = 1; m < model.materialCount(); ++m)
+        {
+            if (mats[m].baseColor[3] < 0.999f) { matTransparent[m] = 1; continue; }
+            const uint32_t texId = mats[m].textureId;
+            if (texId == 0 || texId >= model.textureCount() || !model.hasTextures())
+                continue;
+            const fvm::TextureRecord& tex = model.textureData()[texId];
+            if (tex.format == 3) { matTransparent[m] = 1; continue; }
+            if (tex.format != 0) continue;
+            const uint8_t* pixels = model.texturePixels();
+            if (!pixels || static_cast<size_t>(tex.dataOffset) + tex.dataBytes > model.texturePixelBytes())
+                continue;
+            const size_t texels = static_cast<size_t>(tex.width) * tex.height;
+            for (size_t k = 0; k < texels; ++k)
+            {
+                if (pixels[tex.dataOffset + k * 4 + 3] < 255u)
+                {
+                    matTransparent[m] = 1;
+                    break;
+                }
+            }
+        }
         for (size_t g = 0; g < geomCount; ++g)
         {
             const uint32_t mid = model.geometry(g).materialId;
-            if (mid < model.materialCount() && mats[mid].baseColor[3] < 0.999f)
+            if (mid > 0 && mid < model.materialCount() && matTransparent[mid])
                 transparent[g] = 1;
         }
     }
@@ -220,6 +284,7 @@ bool uploadGeometryBuffers(osg::GLExtensions* g, const fvm::Model& model, Upload
         g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out->edgeEbo);
         g->glBindVertexArray(0);
     }
+    rebuildGatherBuffers(g, out);
     return out->positionVbo != 0 && out->normalVbo != 0 && out->ebo != 0 && out->vao != 0;
 }
 
@@ -235,6 +300,82 @@ void destroyGeometryBuffers(osg::GLExtensions* g, UploadedBuffers* out)
     for (unsigned int b : bufs) { if (b) g->glDeleteBuffers(1, &b); }
     out->positionVbo = out->normalVbo = out->ebo = out->edgeEbo = 0;
     out->gatherSsbo = out->slotToGeomSsbo = 0;
+}
+
+bool rebuildGatherBuffers(osg::GLExtensions* g, UploadedBuffers* out)
+{
+    if (!g || !out || !out->ebo || !out->positionVbo || !out->normalVbo)
+        return false;
+    if (out->gatherVao && out->gatherSsbo)
+        return true; // built by upload() and never destroyed
+
+    // Slot capacity + slot->geometry map recomputed from the uploaded
+    // per-geometry capacities (the CPU-side arrays upload() used are gone).
+    size_t running = 0;
+    for (const uint32_t cap : out->geometryCapacity) running += cap;
+    if (running == 0) return false;
+    if (!out->slotToGeomSsbo)
+    {
+        std::vector<uint32_t> slotToGeom(running, 0);
+        size_t base = 0;
+        for (size_t geom = 0; geom < out->geometryCapacity.size(); ++geom)
+        {
+            for (uint32_t i = 0; i < out->geometryCapacity[geom]; ++i)
+                slotToGeom[base + i] = static_cast<uint32_t>(geom);
+            base += out->geometryCapacity[geom];
+        }
+        out->slotToGeomSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                         slotToGeom.size() * sizeof(uint32_t),
+                                         slotToGeom.data(), GL_STATIC_DRAW);
+    }
+    if (!out->gatherSsbo)
+    {
+        out->gatherSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                     running * kGatherStride, nullptr, GL_DYNAMIC_DRAW);
+    }
+    if (!out->gatherSsbo) return false;
+
+    const auto setupGatherVao = [&](unsigned int elementBuffer, unsigned int* vaoOut) {
+        if (!elementBuffer) return;
+        if (*vaoOut) { g->glDeleteVertexArrays(1, vaoOut); *vaoOut = 0; }
+        g->glGenVertexArrays(1, vaoOut);
+        g->glBindVertexArray(*vaoOut);
+        g->glBindBuffer(GL_ARRAY_BUFFER, out->positionVbo);
+        g->glEnableVertexAttribArray(0);
+        g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
+        g->glBindBuffer(GL_ARRAY_BUFFER, out->normalVbo);
+        g->glEnableVertexAttribArray(1);
+        g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
+        if (out->uvVbo)
+        {
+            g->glBindBuffer(GL_ARRAY_BUFFER, out->uvVbo);
+            g->glEnableVertexAttribArray(9);
+            g->glVertexAttribPointer(9, 2, GL_FLOAT, GL_FALSE, 8, reinterpret_cast<void*>(0));
+        }
+        g->glBindBuffer(GL_ARRAY_BUFFER, out->gatherSsbo);
+        const GLsizei stride = static_cast<GLsizei>(kGatherStride);
+        g->glEnableVertexAttribArray(2);
+        g->glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(0));
+        g->glEnableVertexAttribArray(3);
+        g->glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(16));
+        g->glEnableVertexAttribArray(4);
+        g->glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(28));
+        g->glEnableVertexAttribArray(5);
+        g->glVertexAttribIPointer(5, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(32));
+        g->glEnableVertexAttribArray(6);
+        g->glVertexAttribIPointer(6, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(36));
+        g->glEnableVertexAttribArray(7);
+        g->glVertexAttribIPointer(7, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(40));
+        g->glEnableVertexAttribArray(8);
+        g->glVertexAttribIPointer(8, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(44));
+        for (unsigned int loc = 2; loc <= 8; ++loc)
+            g->glVertexAttribDivisor(loc, 1);
+        g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, elementBuffer);
+        g->glBindVertexArray(0);
+    };
+    setupGatherVao(out->ebo, &out->gatherVao);
+    if (out->edgeEbo) setupGatherVao(out->edgeEbo, &out->gatherEdgeVao);
+    return out->gatherVao != 0;
 }
 
 bool uploadTextureLayer(osg::GLExtensions* g, const fvm::Model& model,
@@ -657,6 +798,30 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
                                     colorEntries * sizeof(uint32_t),
                                     colorSrc,
                                     deferGeometry ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
+    }
+
+    // Per-face tri-color ranges (binding 8) + packed RGBA8 colors (binding 9).
+    // Same dummy-entry convention as instance colors so the bindings are
+    // always valid; reads are gated on uHasTriColors. This completes the
+    // shader-side path that previously had no upload or uniform wiring.
+    out->hasTriColors = model.hasTriColors();
+    {
+        const fvm::EdgeRange dummyRange{0, 0};
+        const uint32_t dummyTri = 0xffffffffu;
+        const void* rangeSrc = out->hasTriColors
+            ? (deferGeometry ? nullptr : static_cast<const void*>(model.triColorRanges()))
+            : static_cast<const void*>(&dummyRange);
+        out->triColorRangeSsbo = makeBuffer(
+            g, GL_SHADER_STORAGE_BUFFER,
+            (out->hasTriColors ? model.geometryCount() : 1) * sizeof(fvm::EdgeRange),
+            rangeSrc, deferGeometry ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
+        const void* triSrc = out->hasTriColors
+            ? (deferGeometry ? nullptr : static_cast<const void*>(model.triColors()))
+            : static_cast<const void*>(&dummyTri);
+        out->triColorSsbo = makeBuffer(
+            g, GL_SHADER_STORAGE_BUFFER,
+            (out->hasTriColors ? model.triColorCount() : 1) * sizeof(uint32_t),
+            triSrc, deferGeometry ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
     }
 
     // Optional texture pools (texture pipeline): GL forbids mixing internal

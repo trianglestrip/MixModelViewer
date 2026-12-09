@@ -144,9 +144,7 @@ void main()
 
     vec3 baseColor = vColor.rgb;
     // Final alpha starts from the vertex-resolved instance*material product;
-    // per-face color and texture alpha multiply into it below instead of
-    // being dropped (the old code shaded RGB from triColors/texture but
-    // always emitted vColor.a, so per-face glass rendered opaque).
+    // per-face alpha replaces it (see below) and texture alpha multiplies in.
     float alpha = vColor.a;
     if (uHasTriColors && vTriColorCount > 0u) {
         uint tri = uint(gl_PrimitiveID);
@@ -159,7 +157,12 @@ void main()
             vec3 lower = srgb.rgb / 12.92;
             vec3 higher = pow((srgb.rgb + 0.055) / 1.055, vec3(2.4));
             baseColor = mix(higher, lower, vec3(cutoff));
-            alpha *= srgb.a;
+            // Per-face alpha REPLACES the vertex alpha when present: the
+            // material table is derived from triColors[0] by the converter,
+            // so instance and triColor alphas usually describe the same
+            // authored opacity - multiplying them would square it
+            // (0.749^2 = 0.56). Precedence: triColor > instance x material.
+            alpha = srgb.a;
         }
     }
     // Texture overrides the flat color when the material references one.

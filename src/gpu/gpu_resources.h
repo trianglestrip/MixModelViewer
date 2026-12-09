@@ -79,6 +79,13 @@ struct UploadedBuffers
     // reads on the uHasColors uniform, but keeping a buffer bound mirrors
     // the tile-table convention above.
     unsigned int colorSsbo = 0;
+    // Optional per-face colors (binding 8 ranges / 9 colors). Always bound
+    // (dummy entries when absent) like the color buffer; reads are gated on
+    // uHasTriColors. NOTE: this path was declared in the shaders but never
+    // uploaded/set before - per-face color and alpha were dead until wired.
+    unsigned int triColorRangeSsbo = 0;
+    unsigned int triColorSsbo = 0;
+    bool hasTriColors = false;
     // Optional material table (texture pipeline, first step). Always bound:
     // one default entry when the file carries no material section.
     unsigned int materialSsbo = 0;
@@ -259,6 +266,12 @@ struct UploadedBuffers
 // deferGeometry=true: allocate geometry/instance buffers but defer data upload;
 // Pipeline::ensureResidency() uploads on demand (LRU eviction supported).
 bool uploadGeometryBuffers(osg::GLExtensions* g, const fvm::Model& model, UploadedBuffers* out);
+// (Re)create the gather SSBOs + VAOs if they were destroyed (geometry
+// eviction / slab init delete them via destroyGeometryBuffers but only the
+// plain VAOs were rebuilt, leaving gatherDraw=false with main commands
+// whose baseInstance is a gather offset - the fallback vertex path then
+// read it as a geometry id). No-op when upload() already built them.
+bool rebuildGatherBuffers(osg::GLExtensions* g, UploadedBuffers* out);
 // Upload texture-table entry `entry` into array layer `layer` (raw or zlib
 // RGBA8). Shared by the initial pool fill and the per-layer LRU reload.
 // arrayFormat: 0 = RGBA8, 2 = BC1/S3TC, 3 = BC7/BPTC storage.

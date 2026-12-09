@@ -281,6 +281,8 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uHasColorsPick = uniformLocation(g, s.pick, "uHasColors");
     s.uHasMaterials = uniformLocation(g, s.draw, "uHasMaterials");
     s.uHasMaterialsPick = uniformLocation(g, s.pick, "uHasMaterials");
+    s.uHasTriColors = uniformLocation(g, s.draw, "uHasTriColors");
+    s.uHasTriColorsPick = uniformLocation(g, s.pick, "uHasTriColors");
     s.uTextures0 = uniformLocation(g, s.draw, "uTextures0");
     s.uTextures1 = uniformLocation(g, s.draw, "uTextures1");
     s.uHasTextures = uniformLocation(g, s.draw, "uHasTextures");
@@ -293,6 +295,7 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uEdgeCmdBase = uniformLocation(g, s.cull, "uEdgeCmdBase");
     s.uEdgeMode = uniformLocation(g, s.draw, "uEdgeMode");
     s.uMono = uniformLocation(g, s.draw, "uMono");
+    s.uMonoAlbedo = uniformLocation(g, s.draw, "uMonoAlbedo");
     s.uLightDir = uniformLocation(g, s.draw, "uLightDir");
     s.uLightIntensity = uniformLocation(g, s.draw, "uLightIntensity");
     s.uIsolate = uniformLocation(g, s.cull, "uIsolate");
@@ -420,6 +423,8 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _uHasColorsPick = s.uHasColorsPick;
         _uHasMaterials = s.uHasMaterials;
         _uHasMaterialsPick = s.uHasMaterialsPick;
+        _uHasTriColors = s.uHasTriColors;
+        _uHasTriColorsPick = s.uHasTriColorsPick;
         _uTextures = s.uTextures0;
         _uTextures1 = s.uTextures1;
         _uHasTextures = s.uHasTextures;
@@ -428,6 +433,7 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _uEdgeCmdBase = s.uEdgeCmdBase;
         _uEdgeMode = s.uEdgeMode;
         _uMono = s.uMono;
+        _uMonoAlbedo = s.uMonoAlbedo;
         _uLightDir = s.uLightDir;
         _uLightIntensity = s.uLightIntensity;
         _uIsolate = s.uIsolate;
@@ -579,8 +585,10 @@ void Pipeline::release(osg::GLExtensions* g)
             if (_uploadPbo[i]) { g->glDeleteBuffers(1, &_uploadPbo[i]); _uploadPbo[i] = 0; }
         }
         _instUploadQueue.clear();
+        _visibleOverrides.clear();
     }
     if (_retestListSsbo) { g->glDeleteBuffers(1, &_retestListSsbo); _retestListSsbo = 0; _retestListCapacity = 0; }
+    if (_hizRetestBuildProgram) { g->glDeleteProgram(_hizRetestBuildProgram); _hizRetestBuildProgram = 0; }
     for (unsigned int& buf : _tileMaskReadSsbo)
     {
         if (buf) g->glDeleteBuffers(1, &buf);
@@ -1112,13 +1120,25 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     const auto t1 = std::chrono::high_resolution_clock::now();
     cull(g, viewProj, frustum, tileActivation,
          _buffers.countSsbo[slot], _buffers.commandSsbo[slot], /*allowProxy=*/true);
-    // Gather the final compact list into the per-instance attribute buffer
-    // (after the optional retest pass, so rescued tiles are included).
-    gatherVisible(g, _buffers.countSsbo[slot]);
     // Task 3: second-pass retest for Hi-Z-rejected tiles (default off).
     _lastHizRetestCount = 0;
-    // The rejected-tile list also feeds the two-pass rescue below.
-    if ((_hizRetest || _hizRescue) && _hizEnabled && _hizReady && _buffers.tileCount > 0 && _buffers.tileVisibleSsbo != 0) {
+    // The rejected-tile list also feeds the two-pass rescue below. Guards
+    // recomputed here (the phase-1 locals live inside cull()): the pyramid
+    // must match this viewpoint (hizUsableNow) and phase 1 must actually
+    // have produced tileVisible this frame (phase1Ran). Without them the
+    // whole-scene-visible shortcut leaves tileVisible all-zero, the build
+    // lists every active tile, and the retest cull appends duplicates past
+    // the compact-list capacity (counts double, slots overflow).
+    const float hizEyeDx = cameraPos[0] - _hizBuildEye[0];
+    const float hizEyeDy = cameraPos[1] - _hizBuildEye[1];
+    const float hizEyeDz = cameraPos[2] - _hizBuildEye[2];
+    const bool hizUsableNow = _hizEnabled && _hizReady && _buffers.tileCount > 0 &&
+        _hizBuildEyeValid &&
+        (hizEyeDx * hizEyeDx + hizEyeDy * hizEyeDy + hizEyeDz * hizEyeDz) <= 1e-8f;
+    const bool sceneAllVisible = !_frustumCulling ||
+        (_sceneBoxValid && boxInFrustum(frustum, _sceneMin, _sceneMax));
+    const bool phase1Ran = _buffers.tileCount > 0 && (hizUsableNow || !sceneAllVisible);
+    if ((_hizRetest || _hizRescue) && _hizEnabled && _hizReady && hizUsableNow && phase1Ran && _buffers.tileCount > 0 && _buffers.tileVisibleSsbo != 0) {
         // GPU-native compact list build (no CPU readback of tileVisible mask).
         if (_hizRetestBuildProgram == 0) {
             std::string src, err2;
@@ -1164,6 +1184,11 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
             _cullRetestPass = false;
         }
     }
+    // Gather the final compact list into the per-instance attribute buffer
+    // AFTER the optional retest pass, so instances the retest appended are
+    // included (gathering before it left them with stale/previous-frame
+    // gather records while their counts and commands had already grown).
+    gatherVisible(g, _buffers.countSsbo[slot]);
     const auto t2 = std::chrono::high_resolution_clock::now();
     if (_timerActive)
     {
@@ -1249,6 +1274,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     // Material table: only when the file really carries entries (id 0 is the
     // default, so an empty table must not override instance colors).
     if (_uHasMaterials >= 0) g->glUniform1i(_uHasMaterials, _buffers.materialCount > 0 ? 1 : 0);
+    if (_uHasTriColors >= 0) g->glUniform1i(_uHasTriColors, _buffers.hasTriColors ? 1 : 0);
     // Texture sampling needs the UV attribute; the geometry slab now manages
     // the UV buffer too, so chunked residency no longer disables it.
     bool anyTexturePool = false;
@@ -1257,16 +1283,6 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     const bool texturesUsable = anyTexturePool && _buffers.uvVbo != 0;
     _texturesActive = texturesUsable;
     if (_uHasTextures >= 0) g->glUniform1i(_uHasTextures, texturesUsable ? 1 : 0);
-    for (uint32_t p = 0; p < 2; ++p)
-    {
-        const auto& pool = _buffers.texturePools[p];
-        if (pool.pageSsbo)
-            g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 15 + p, pool.pageSsbo);
-        if (pool.array == 0) continue;
-        g->glActiveTexture(GL_TEXTURE4 + p);
-        ::glBindTexture(GL_TEXTURE_2D_ARRAY, pool.array);
-        g->glActiveTexture(GL_TEXTURE0);
-    }
     if (_uTextures >= 0) g->glUniform1i(_uTextures, 4);
     if (_uTextures1 >= 0) g->glUniform1i(_uTextures1, 5);
     if (_uRoughness >= 0) g->glUniform1f(_uRoughness, pbr.roughness);
@@ -1274,24 +1290,54 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     // Monochrome review mode (roadmap P1): flat neutral albedo, lighting
     // kept, so shape reads without per-instance colors.
     if (_uMono >= 0) g->glUniform1i(_uMono, _displayMode == DisplayMode::Mono ? 1 : 0);
+    // uMonoAlbedo was declared in the fragment shader but never resolved or
+    // set, so mono mode shaded with a black albedo (specular/rim only).
+    if (_uMonoAlbedo >= 0)
+    {
+        const float monoAlbedo[3] = {0.5f, 0.5f, 0.5f};
+        g->glUniform3fv(_uMonoAlbedo, 1, monoAlbedo);
+    }
     if (_uLightDir >= 0) g->glUniform3fv(_uLightDir, 1, _lightDir);
     if (_uLightIntensity >= 0) g->glUniform1f(_uLightIntensity, _lightIntensity);
 
+    // All draw-state SSBO/texture bindings in one place. The rescue cull,
+    // gather compute and Hi-Z passes between the main draw and the rescue /
+    // transparent draws rebind several of these units (5, 7, texture units
+    // 4/5...), so those later draws must re-run this instead of trusting the
+    // main draw's bindings - previously they read gather/geometry buffers in
+    // place of the records/colors they expected.
     // Bindless buffer (NV_shader_buffer_load): buffers resident + GPU addresses acquired (enabled/checked).
     // SSBO binding stays name-based for correctness (address-range/pointer paths not viable on this stack).
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.instanceSsbo);
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, _buffers.pageTableSsbo);
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.compactSsbo);
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.geomOffsetSsbo);
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.geometrySsbo);
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, _buffers.colorSsbo);
-    // Material table (binding 14), read by the vertex stage under uHasMaterials.
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 14, _buffers.materialSsbo);
-    // Proxy instance list (binding 10), read by the proxy vertex path only.
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, _buffers.proxyListSsbo);
-    // Selection mask (binding 11), read by the fragment stage for the
-    // multi-select highlight tint.
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, _buffers.selectionSsbo);
+    const auto bindDrawState = [&]() {
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.instanceSsbo);
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, _buffers.pageTableSsbo);
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.compactSsbo);
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.geomOffsetSsbo);
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.geometrySsbo);
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, _buffers.colorSsbo);
+        // Per-face colors (bindings 8/9), read by vertex/fragment under
+        // uHasTriColors.
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, _buffers.triColorRangeSsbo);
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, _buffers.triColorSsbo);
+        // Material table (binding 14), read by the vertex stage under uHasMaterials.
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 14, _buffers.materialSsbo);
+        // Proxy instance list (binding 10), read by the proxy vertex path only.
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, _buffers.proxyListSsbo);
+        // Selection mask (binding 11), read by the fragment stage for the
+        // multi-select highlight tint.
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, _buffers.selectionSsbo);
+        for (uint32_t p = 0; p < 2; ++p)
+        {
+            const auto& pool = _buffers.texturePools[p];
+            if (pool.pageSsbo)
+                g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 15 + p, pool.pageSsbo);
+            if (pool.array == 0) continue;
+            g->glActiveTexture(GL_TEXTURE4 + p);
+            ::glBindTexture(GL_TEXTURE_2D_ARRAY, pool.array);
+            g->glActiveTexture(GL_TEXTURE0);
+        }
+    };
+    bindDrawState();
 
     // Interaction LOD proxy (PARITY_ROADMAP 8.2 P0): same decision the cull
     // pass used, so the routing and the draw can never disagree.
@@ -1430,11 +1476,13 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         if (_uUseInstanceAttributesDraw >= 0)
             g->glUniform1i(_uUseInstanceAttributesDraw, 0);
         g->glBindVertexArray(_buffers.cubeVao);
+        if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
         g->glMultiDrawElementsIndirect(
             GL_TRIANGLES, GL_UNSIGNED_INT,
             reinterpret_cast<const void*>(
                 _buffers.proxyCommandIndex() * sizeof(DrawElementsIndirectCommand)),
             1, static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+        if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
         if (_uProxyDraw >= 0) g->glUniform1i(_uProxyDraw, -1);
         if (_uUseInstanceAttributesDraw >= 0)
             g->glUniform1i(_uUseInstanceAttributesDraw, gatherDraw ? 1 : 0);
@@ -1480,7 +1528,13 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
                     g->glUniform1i(_uUseInstanceAttributesDraw, 1);
                 if (_uProxyDraw >= 0) g->glUniform1i(_uProxyDraw, -1);
                 g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.commandSsbo[slot]);
+                // The rescue cull/gather compute above rebound SSBO units
+                // 5/7 (and Hi-Z may have clobbered texture units 4/5):
+                // restore the draw bindings before issuing the MDI.
+                bindDrawState();
+                if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
                 drawTriangleRuns(static_cast<uint32_t>(_buffers.rescueTriangleCommandIndex()));
+                if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
                 rescueDrawn = true;
             }
         }
@@ -1496,22 +1550,62 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     // sorting inside a geometry is the remaining limitation (roadmap 3.2a).
     if (twoPassTransparent)
     {
-        std::vector<uint32_t> sorted = _buffers.transparentGeometries;
-        if (sorted.size() <= 2048 &&
-            _buffers.geometryCenters.size() == _buffers.geometryCount)
+        // Cached far-to-near order: resort only when the camera moved by
+        // more than 5% of the transparent set's spread since the last sort
+        // (per-frame copy+sort was pure overhead for a static camera, and
+        // rebuilding the vector allocated every frame).
+        const float eyeDx = cameraPos[0] - _transparentSortEye[0];
+        const float eyeDy = cameraPos[1] - _transparentSortEye[1];
+        const float eyeDz = cameraPos[2] - _transparentSortEye[2];
+        const float resortThresh = std::max(_transparentSortRadius * 0.05f, 1e-3f);
+        const bool resort = !_transparentSortValid ||
+            _transparentOrder.size() != _buffers.transparentGeometries.size() ||
+            eyeDx * eyeDx + eyeDy * eyeDy + eyeDz * eyeDz > resortThresh * resortThresh;
+        if (resort)
         {
-            const float cx = cameraPos[0], cy = cameraPos[1], cz = cameraPos[2];
-            std::sort(sorted.begin(), sorted.end(), [&](uint32_t a, uint32_t b) {
-                const auto& ca = _buffers.geometryCenters[a];
-                const auto& cb = _buffers.geometryCenters[b];
-                const float da = (ca[0] - cx) * (ca[0] - cx) +
-                                 (ca[1] - cy) * (ca[1] - cy) +
-                                 (ca[2] - cz) * (ca[2] - cz);
-                const float db = (cb[0] - cx) * (cb[0] - cx) +
-                                 (cb[1] - cy) * (cb[1] - cy) +
-                                 (cb[2] - cz) * (cb[2] - cz);
-                return da > db; // far first
-            });
+            _transparentOrder = _buffers.transparentGeometries;
+            _transparentSortRadius = 0.0f;
+            if (_transparentOrder.size() <= 2048 &&
+                _buffers.geometryCenters.size() == _buffers.geometryCount &&
+                _transparentOrder.size() > 1)
+            {
+                double cx = 0.0, cy = 0.0, cz = 0.0;
+                for (const uint32_t geom : _transparentOrder)
+                {
+                    cx += _buffers.geometryCenters[geom][0];
+                    cy += _buffers.geometryCenters[geom][1];
+                    cz += _buffers.geometryCenters[geom][2];
+                }
+                const double inv = 1.0 / static_cast<double>(_transparentOrder.size());
+                cx *= inv; cy *= inv; cz *= inv;
+                float radius = 0.0f;
+                for (const uint32_t geom : _transparentOrder)
+                {
+                    const auto& c = _buffers.geometryCenters[geom];
+                    const float dx = c[0] - static_cast<float>(cx);
+                    const float dy = c[1] - static_cast<float>(cy);
+                    const float dz = c[2] - static_cast<float>(cz);
+                    radius = std::max(radius, std::sqrt(dx * dx + dy * dy + dz * dz));
+                }
+                _transparentSortRadius = radius;
+                const float ex = cameraPos[0], ey = cameraPos[1], ez = cameraPos[2];
+                std::sort(_transparentOrder.begin(), _transparentOrder.end(),
+                          [&](uint32_t a, uint32_t b) {
+                    const auto& ca = _buffers.geometryCenters[a];
+                    const auto& cb = _buffers.geometryCenters[b];
+                    const float da = (ca[0] - ex) * (ca[0] - ex) +
+                                     (ca[1] - ey) * (ca[1] - ey) +
+                                     (ca[2] - ez) * (ca[2] - ez);
+                    const float db = (cb[0] - ex) * (cb[0] - ex) +
+                                     (cb[1] - ey) * (cb[1] - ey) +
+                                     (cb[2] - ez) * (cb[2] - ez);
+                    return da > db; // far first
+                });
+            }
+            _transparentSortEye[0] = cameraPos[0];
+            _transparentSortEye[1] = cameraPos[1];
+            _transparentSortEye[2] = cameraPos[2];
+            _transparentSortValid = true;
         }
         g->glUseProgram(_drawProgram);
         g->glBindVertexArray(gatherDraw ? _buffers.gatherVao : _buffers.vao);
@@ -1520,13 +1614,20 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         if (_uProxyDraw >= 0) g->glUniform1i(_uProxyDraw, -1);
         if (_uEdgeMode >= 0) g->glUniform1i(_uEdgeMode, 0);
         g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.commandSsbo[slot]);
+        // Compute passes above (rescue cull/gather, Hi-Z) rebound SSBO and
+        // texture units; restore the draw bindings before blending.
+        bindDrawState();
         ::glEnable(GL_BLEND);
         ::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         ::glDepthMask(GL_FALSE);
         if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
         const size_t rescueBase = _buffers.rescueTriangleCommandIndex();
-        for (const uint32_t geom : sorted)
+        for (const uint32_t geom : _transparentOrder)
         {
+            // Geometries with no instances would issue an empty MDI; skip.
+            if (geom < _buffers.geometryCapacity.size() &&
+                _buffers.geometryCapacity[geom] == 0)
+                continue;
             g->glMultiDrawElementsIndirect(
                 GL_TRIANGLES, GL_UNSIGNED_INT,
                 reinterpret_cast<const void*>(
@@ -1646,6 +1747,11 @@ void Pipeline::resolveTaa(osg::GLExtensions* g, int width, int height)
     ::glDrawArrays(GL_TRIANGLES, 0, 3);
     g->glBindVertexArray(0);
 
+    // Restore the state this pass borrowed (depth test/mask): the caller
+    // continues with the scene draw / present right after resolve, and the
+    // old code left depth testing OFF for whatever ran next.
+    ::glEnable(GL_DEPTH_TEST);
+    ::glDepthMask(GL_TRUE);
     g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
     _rt.historyIndex = next;
     _rt.historyValid = true;
@@ -1680,6 +1786,17 @@ void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
     float pickViewProj[16];
     makePickViewProj(viewProj, ndcX, ndcY, pickViewProj);
 
+    // Save caller GL state the pick target pass borrows (viewport, clear
+    // color, blend). The old code left the 1x1 viewport and pick clear color
+    // in place, and never disabled blending for the R32UI target - with
+    // blending on, writes to an integer target are undefined.
+    GLint savedViewport[4] = {0, 0, 0, 0};
+    GLfloat savedClear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    ::glGetIntegerv(GL_VIEWPORT, savedViewport);
+    ::glGetFloatv(GL_COLOR_CLEAR_VALUE, savedClear);
+    const GLboolean savedBlend = ::glIsEnabled(GL_BLEND);
+    ::glDisable(GL_BLEND);
+
     target->bind(g);
     ::glViewport(0, 0, target->fboWidth(), target->fboHeight());
     ::glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
@@ -1709,6 +1826,7 @@ void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
     // this pass even while an interaction frame armed it.
     if (_uHasColorsPick >= 0) g->glUniform1i(_uHasColorsPick, 0);
     if (_uHasMaterialsPick >= 0) g->glUniform1i(_uHasMaterialsPick, 0);
+    if (_uHasTriColorsPick >= 0) g->glUniform1i(_uHasTriColorsPick, 0);
     if (_uProxyDrawPick >= 0) g->glUniform1i(_uProxyDrawPick, -1);
 
     // Bindless buffer (NV_shader_buffer_load): buffers resident + GPU addresses acquired (enabled/checked).
@@ -1719,6 +1837,8 @@ void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.geomOffsetSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.geometrySsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, _buffers.colorSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, _buffers.triColorRangeSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, _buffers.triColorSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 14, _buffers.materialSsbo);
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, _buffers.proxyListSsbo);
 
@@ -1731,6 +1851,10 @@ void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
     g->glBindVertexArray(0);
 
     target->unbind(g);
+    // Restore the borrowed state (see save above).
+    ::glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3]);
+    ::glClearColor(savedClear[0], savedClear[1], savedClear[2], savedClear[3]);
+    if (savedBlend) ::glEnable(GL_BLEND);
 }
 
 uint64_t Pipeline::readVisibleCount(osg::GLExtensions* g)
@@ -2021,11 +2145,50 @@ bool Pipeline::validateVisibleCounts(osg::GLExtensions* g, std::string* error,
     return true;
 }
 
+void Pipeline::applyVisibleOverrides(osg::GLExtensions* g, uint32_t chunk, int32_t slot)
+{
+    if (_visibleOverrides.empty() || slot < 0 || _instResidency.chunkSize == 0)
+        return;
+    const uint32_t cs = _instResidency.chunkSize;
+    const uint32_t begin = chunk * cs;
+    const uint32_t end = std::min(begin + cs, static_cast<uint32_t>(_buffers.instanceCount));
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.instanceSsbo);
+    for (const auto& kv : _visibleOverrides)
+    {
+        const uint32_t id = kv.first;
+        if (id < begin || id >= end) continue;
+        const size_t offset = (static_cast<size_t>(slot) * cs + (id - begin)) * sizeof(InstanceRecord)
+                            + offsetof(InstanceRecord, visible);
+        const uint32_t value = kv.second;
+        g->glBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                           static_cast<GLintptr>(offset), sizeof(uint32_t), &value);
+    }
+    g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+}
+
 void Pipeline::setVisible(uint32_t instanceId, bool visible, osg::GLExtensions* g)
 {
     if (instanceId >= _buffers.instanceCount) return;
     const uint32_t value = visible ? 1u : 0u;
-    const size_t offset = instanceId * sizeof(InstanceRecord)
+    // Record first: if the chunk is not resident (or is evicted/reloaded
+    // later), the override is re-applied by applyVisibleOverrides after the
+    // chunk upload copies pristine data from the mmap source.
+    _visibleOverrides[instanceId] = value;
+    // instanceSsbo is the resident POOL, not the logical array: translate
+    // through the page table exactly like cull/gather do. The old code
+    // wrote the logical offset into the pool, corrupting whichever instance
+    // happened to live at that pool slot once slots were capped/evicted.
+    uint32_t poolIndex = instanceId;
+    if (!_instResidency.slotOfChunk.empty() && _instResidency.chunkSize > 0)
+    {
+        const uint32_t chunk = instanceId / _instResidency.chunkSize;
+        if (chunk >= _instResidency.slotOfChunk.size()) return;
+        const int32_t slot = _instResidency.slotOfChunk[chunk];
+        if (slot < 0) return; // not resident; override applies on upload
+        poolIndex = static_cast<uint32_t>(slot) * _instResidency.chunkSize +
+                    (instanceId % _instResidency.chunkSize);
+    }
+    const size_t offset = poolIndex * sizeof(InstanceRecord)
                         + offsetof(InstanceRecord, visible);
     g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.instanceSsbo);
     g->glBufferSubData(GL_SHADER_STORAGE_BUFFER,
@@ -2138,6 +2301,10 @@ bool Pipeline::ensureRenderTargets(osg::GLExtensions* g, int width, int height)
     }
     _rt.historyIndex = 0; _rt.historyValid = false;
 
+    // Bind the scene FBO before checking it: the loop above left a history
+    // FBO bound, so the unbound check validated the wrong target and an
+    // incomplete scene FBO passed as "ready".
+    g->glBindFramebuffer(GL_FRAMEBUFFER, _rt.sceneFbo);
     const GLenum status = g->glCheckFramebufferStatus(GL_FRAMEBUFFER);
     g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
     if (status != GL_FRAMEBUFFER_COMPLETE)
@@ -2214,6 +2381,18 @@ bool Pipeline::captureDepth(osg::GLExtensions* g, int width, int height)
     }
     const unsigned int srcFbo = (_offscreenTargets && _rt.sceneFbo) ? _rt.sceneFbo : 0u;
     g->glBindFramebuffer(GL_READ_FRAMEBUFFER, srcFbo);
+    // MSAA source: a multisample->single depth blit resolves with an
+    // implementation-chosen sample, which is NOT conservative for a max-depth
+    // Hi-Z pyramid (holes). The viewer already disables Hi-Z under MSAA;
+    // enforce it here too so no caller builds a pyramid from resolved depth.
+    GLint srcSamples = 0;
+    ::glGetIntegerv(GL_SAMPLES, &srcSamples);
+    if (srcSamples > 0)
+    {
+        g->glBindFramebuffer(GL_FRAMEBUFFER, (_offscreenTargets && _rt.sceneFbo) ? _rt.sceneFbo : 0u);
+        ::glBindTexture(GL_TEXTURE_2D, 0);
+        return false;
+    }
     g->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, _depthFbo);
     g->glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
                          GL_DEPTH_BUFFER_BIT, GL_NEAREST);
@@ -2815,6 +2994,10 @@ bool Pipeline::initGeometrySlab(osg::GLExtensions* g, uint32_t chunkGeomCount, u
         g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, _buffers.edgeEbo);
         g->glBindVertexArray(0);
     }
+    // destroyGeometryBuffers above deleted the gather buffers/VAOs; rebuild
+    // them against the slab buffers or the draw falls back to a vertex path
+    // whose baseInstance meaning disagrees with the main commands.
+    rebuildGatherBuffers(g, &_buffers);
 
     _geomResidency.slabVertexBytes = totalV + totalN + totalUV;
     _geomResidency.slabIndexBytes = totalI + totalE;
@@ -3323,6 +3506,7 @@ void Pipeline::ensureTexturesResident(osg::GLExtensions* g)
         for (uint32_t tid : missing)
         {
             int slot = -1;
+            uint32_t evicted = UINT32_MAX;
             for (size_t s = 0; s < pool.layers; ++s)
                 if (pool.entryOfSlot[s] < 0) { slot = static_cast<int>(s); break; }
             if (slot < 0)
@@ -3338,12 +3522,30 @@ void Pipeline::ensureTexturesResident(osg::GLExtensions* g)
                 }
                 if (victim == UINT32_MAX) break;
                 slot = pool.slotOfEntry[victim];
-                pool.slotOfEntry[victim] = -1;
-                pool.entryOfSlot[slot] = -1;
+                evicted = victim;
             }
             if (!uploadTextureLayer(g, _model, pool.array, tid,
                                     static_cast<uint32_t>(slot), pool.format))
+            {
+                // Roll back the tentative eviction: mappings stay committed
+                // only after a successful upload, otherwise the victim's
+                // page-table entry would keep pointing at a layer that is
+                // about to be (or partially was) overwritten.
                 continue;
+            }
+            if (evicted != UINT32_MAX)
+            {
+                pool.slotOfEntry[evicted] = -1;
+                // Invalidate the victim in the page table NOW: until this
+                // write lands the shader maps the victim to this slot and
+                // samples the new texture under the victim's id.
+                const uint32_t invalid = 0xFFFFFFFFu;
+                g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, pool.pageSsbo);
+                g->glBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                                   static_cast<GLintptr>(evicted * sizeof(uint32_t)),
+                                   sizeof(uint32_t), &invalid);
+                g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+            }
             pool.slotOfEntry[tid] = slot;
             pool.entryOfSlot[slot] = static_cast<int32_t>(tid);
             const uint32_t layer = static_cast<uint32_t>(slot);
@@ -3421,6 +3623,11 @@ void Pipeline::flushDeferredUpload(osg::GLExtensions* g, bool* changed)
                 (long long)_deferredUpload.srcBytes);
     g->glBindBuffer(0x8F36u, 0);
     g->glBindBuffer(0x8F37u, 0);
+    // The staged copy landed pristine source data; re-apply visibility
+    // overrides recorded while this chunk was away.
+    if (_deferredUpload.chunk < _instResidency.slotOfChunk.size())
+        applyVisibleOverrides(g, _deferredUpload.chunk,
+                              _instResidency.slotOfChunk[_deferredUpload.chunk]);
     // Fence exactly this PBO slot: the next staging into it waits for the copy.
     using FenceProc = void*(APIENTRY*)(unsigned int, unsigned int);
     static auto fenceSync = reinterpret_cast<FenceProc>(wglGetProcAddress("glFenceSync"));
@@ -3615,6 +3822,7 @@ uint32_t Pipeline::ensureInstanceChunksResident(osg::GLExtensions* g, uint32_t b
 
         _instResidency.slotOfChunk[c] = slot;
         _instResidency.chunkOfSlot[slot] = (int32_t)c;
+        applyVisibleOverrides(g, c, slot);
         ++_instResidency.loads;
         ++_instResidency.loadsThisFrame;
         ++_instResidency.uploads;

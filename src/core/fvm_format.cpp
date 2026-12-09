@@ -784,6 +784,11 @@ void Model::close()
     _textureCount = 0;
     _texturePixels = nullptr;
     _texturePixelBytes = 0;
+    _sceneNodes = nullptr;
+    _sceneNodeCount = 0;
+    _sceneNodeNames = nullptr;
+    _sceneNodeNamesBytes = 0;
+    _instanceNodeIds = nullptr;
     _header = Header();
     _file.close();
 }
