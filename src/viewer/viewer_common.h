@@ -51,54 +51,54 @@ struct OrbitCamera
     // parameterisation consistent (asin covers the full [-pi/2, pi/2]).
     void orbit(float dxPixels, float dyPixels)
     {
-        const float dyaw = dxPixels * 0.006f;
-        const float dpitch = -dyPixels * 0.006f;
+        // The orbit centre is the point picked at press time (`pivot`) and it
+        // does NOT change during the drag: the camera rotates rigidly around
+        // it (Navisworks focus-on-pick).
+        constexpr float kSensitivity = 0.006f; // radians per pixel
+        constexpr float kMaxPitch = 89.0f * 3.14159265358979323846f / 180.0f;
+        const float dyaw = dxPixels * kSensitivity;
+        const float dpitch = -dyPixels * kSensitivity;
         // Turntable: yaw about world up, then pitch about the camera's right
         // axis after the yaw. The world-Z angle is -dyaw because the camera
         // yaw parameter increases counter-clockwise seen from above while a
-        // right-hand rotation about +Z turns the other way. With this sign
-        // and pivot == focus the result is bit-equal to the old additive
-        // yaw/pitch update.
+        // right-hand rotation about +Z turns the other way.
         const glm::quat qyaw = glm::angleAxis(-dyaw, vec3(0.0f, 0.0f, 1.0f));
         // The (yaw, pitch) parameterisation stores the camera OFFSET
-        // direction eye-focus, not the view direction focus-eye. Rebuilding
-        // the angles from forward() would invert pitch and shift yaw by pi
-        // every event - the camera alternates between opposite sides of the
-        // model ("view flickers while dragging").
+        // direction eye-focus, not the view direction focus-eye.
         const vec3 dir = glm::normalize(eye() - focus);
-        vec3 rightAxis = glm::cross(qyaw * dir, vec3(0.0f, 0.0f, 1.0f));
-        float rightLen = glm::length(rightAxis);
+        const vec3 yawed = qyaw * dir;
+        vec3 rightAxis = glm::cross(yawed, vec3(0.0f, 0.0f, 1.0f));
+        const float rightLen = glm::length(rightAxis);
         if (rightLen <= 1e-6f)
         {
-            // Near the pole cross(offset, up) vanishes. The stable limit is the
-            // azimuthal right vector of the current yaw - using it keeps the
-            // pitch rotation continuous instead of dropping it (which made the
-            // camera jump up/down around vertical).
+            // Near the pole cross(offset, up) vanishes. The stable limit is
+            // the azimuthal right vector of the current yaw.
             rightAxis = vec3(std::cos(yaw), -std::sin(yaw), 0.0f);
-            rightLen = 1.0f;
         }
-        const glm::quat q = glm::angleAxis(dpitch, rightAxis / rightLen) * qyaw;
-        const vec3 dirNew = glm::normalize(q * dir);
-        // Clamp pitch to avoid pole singularity/gimbal jump.
-        constexpr float kMaxPitch = 89.0f * 3.14159265358979323846f / 180.0f;
-        const float rawPitch = std::asin(std::max(-1.0f, std::min(1.0f, dirNew.z)));
-        const bool pitchClamped = std::fabs(rawPitch) > kMaxPitch;
-        const float newPitch = std::max(-kMaxPitch, std::min(kMaxPitch, rawPitch));
-        // At the clamp, atan2(x, y) is ill-conditioned (both -> 0) and yaw spins:
-        // keep the previous yaw so the orbit stops smoothly at the pole.
-        const float newYaw = pitchClamped ? yaw : std::atan2(dirNew.x, dirNew.y);
-        // Rotate the orbit centre by exactly the rotation the CLAMPED angles
-        // represent. At the clamp that is zero, so the camera freezes instead
-        // of drifting around the pole while the view direction is pinned -
-        // that drift was the visible up/down jump. No re-projection of focus:
-        // rotating around pivot preserves |focus - pivot| by construction
-        // (the old code teleported focus along the view direction).
-        const glm::quat qApplied = pitchClamped
-            ? glm::angleAxis(newPitch - pitch, rightAxis / rightLen)
-            : q;
+        else
+        {
+            rightAxis /= rightLen;
+        }
+        // Clamp the ELEVATION DELTA, not asin() of the rotated direction.
+        // A single drag event that sweeps past the pole comes out of asin()
+        // on the far side with elevation < 89 deg - so the old clamp did not
+        // trigger - while the horizontal component has reversed, making
+        // atan2() return yaw + pi. That yaw flip snapped the whole image
+        // 180 degrees (the visible up/down jump at the pole). Adding the
+        // delta to the CURRENT elevation and clamping that stops the camera
+        // exactly at 89 deg instead of crossing.
+        const float elevation = std::asin(std::max(-1.0f, std::min(1.0f, yawed.z)));
+        const float clampedElevation = std::max(
+            -kMaxPitch, std::min(kMaxPitch, elevation + dpitch));
+        const float appliedPitch = clampedElevation - elevation;
+        const glm::quat qApplied = glm::angleAxis(appliedPitch, rightAxis) * qyaw;
+        // The CLAMPED rotation is also what moves the orbit centre: the eye
+        // and focus rotate rigidly about pivot, so the pressed point stays
+        // glued to the same screen pixel and nothing drifts at the clamp.
         focus = pivot + qApplied * (focus - pivot);
-        pitch = newPitch;
-        yaw = newYaw;
+        const vec3 dirNew = qApplied * dir;
+        pitch = std::asin(std::max(-1.0f, std::min(1.0f, dirNew.z)));
+        yaw = std::atan2(dirNew.x, dirNew.y);
     }
 
     // Multiplicative zoom; the caller clamps distance to its scene radius.
