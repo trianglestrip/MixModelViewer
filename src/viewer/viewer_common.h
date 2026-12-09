@@ -88,10 +88,11 @@ struct OrbitCamera
         // At the clamp, atan2(x, y) is ill-conditioned (both -> 0) and yaw spins:
         // keep the previous yaw so the orbit stops smoothly at the pole.
         const float newYaw = pitchClamped ? yaw : std::atan2(dirNew.x, dirNew.y);
-        const float cp = std::cos(newPitch);
-        const vec3 clampedDir(cp * std::sin(newYaw), cp * std::cos(newYaw), std::sin(newPitch));
-        const float pivotDist = glm::length(focus - pivot);
-        if (pivotDist > 1e-6f) focus = pivot + clampedDir * pivotDist;
+        // No re-projection of focus here: rotating focus around pivot above
+        // already preserves |focus - pivot|, and the eye offset direction is
+        // (yaw, pitch) by construction. The old code re-projected focus along
+        // the VIEW direction from the pivot, which teleported focus - and the
+        // image - by up to |pivot - focus| on the first drag after a pick.
         pitch = newPitch;
         yaw = newYaw;
     }
