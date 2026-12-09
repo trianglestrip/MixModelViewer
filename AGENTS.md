@@ -309,6 +309,19 @@ use the Visual Studio generator.
   `0xbd2e4a53a1eed5a6` 不变（`BENCHMARK §49`）。cap 阈值改用 frame target
   （16.7 ms 的 98%/90%），全量能跑 60 时不再提前冻结。
 
+- 第 42 轮：相机极点跳变三修 + 透明两趟绘制（2026-12-09）。极点：
+  focus 重投影删除（`5cc83b8`）、钳制后 focus 不再漂移 + fit 距离钳制 5x
+  （`c6a2c05`）、对仰角增量钳制消除 asin 跨极点 yaw+π 翻转（`e855a07`；
+  真机 176 事件记录 yaw 步进 0、pivot 屏幕漂移 0.02px）。透明：ferrari 三层
+  alpha 齐全（9/51 几何透明）但被渲染端丢弃——`AlphaBlend` 默认关、材质色
+  整体覆盖实例色、片段忽略三色/贴图 alpha。现上传分类透明几何，两趟绘制
+  （不透明深度写开 → 透明远到近 blend 且深度写关），alpha=实例×材质×三色×
+  贴图连乘；`AlphaBlend` 默认开，`--no-alpha-blend` 逐位恢复旧路径
+  （ferrari depth `0xb1ed120349194786`）；默认 ferrari depth
+  `0xd682b5546839de6a`、color `0x1fd47975257d1f2a`；stress 全不透明哈希不变
+  （`BENCHMARK §51`）。持久决策：透明按几何分类 + 每几何排序（逐实例排序
+  仍为开放项）；无透明几何模型必须走旧单趟路径保哈希。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

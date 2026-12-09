@@ -2362,3 +2362,34 @@ resolve，帧循环无需额外 pass；拾取仍走独立的 1x1 R32UI FBO。
 - `frame-hash stress_310k.fvm` 全程 `0xbd2e4a53a1eed5a6`。
 - 结论：调度、驻留、纹理管线的本地可验证项均已完成并有数据；剩余项需要
   外部资产（带内嵌纹理的 FBX、pipe_network 大资产）或硬件支持（ASTC）。
+
+## 51. 2026-12-09：透明两趟绘制（ferrari 玻璃）
+
+诊断（直接解析 `ferrari.fvm` section 目录与三层颜色表）：
+
+| 层 | 结果 |
+|---|---|
+| 实例色 sec11 | 51 实例中 5 个 alpha<255（191×3、128、166） |
+| 三角色 sec16 | 358,773 三角中 36,288 个 alpha<255（玻璃几何 8,952 三角 α=128；红漆 26,696 三角 α=191） |
+| 材质表 sec20 | 16 材质中 3 个透明：mat2 红 α0.749、mat5 灰 α0.651、mat10 灰 α0.502（玻璃） |
+| 透明几何 | 9/51（材质/三色/实例色任一 α<1 即分类为透明） |
+
+结论：alpha 在文件层完整存在，缺失全在渲染端——`AlphaBlend` 默认关；顶点阶段材质色整体覆盖实例色（实例透明的材料不透明几何 alpha 被丢）；片段阶段三角色/贴图只替换 RGB、最终 alpha 恒取实例×材质值；旧的单趟 blend 无排序且深度写开。
+
+改动：
+
+- 上传分类（`gpu_resources.cpp` `classifyTransparency`）：材质 α / 三角色 α / 实例色 α 任一 <1 → 透明几何；同时预计算不透明连续区间与每几何中心（实例 t 均值）。
+- 两趟绘制（`pipeline.cpp`）：不透明区间 MDI（深度写开、blend 关，含 depth prepass / 特征边 / 代理 / rescue 不透明段）→ 透明几何按中心距相机远→近逐个 MDI（blend 开、深度写关，含 rescue 段同几何命令）。透明几何 >2048 时跳过排序保持索引序。无透明几何或 `--no-alpha-blend` 时走旧单趟路径（逐字节不变）。
+- alpha 语义（`instance.vert/frag.glsl`）：α = 实例α × 材质α × 三角色α × 贴图α 连乘。
+- `AlphaBlend` 默认改开（`features.h`）；`--no-alpha-blend` 恢复全不透明。
+
+A/B（离屏 `--frame-hash --benchmark 1 --no-hud`，同机位）：
+
+| 模式 | depth-hash | color-hash | 备注 |
+|---|---|---|---|
+| 默认（两趟） | `0xd682b5546839de6a` | `0x1fd47975257d1f2a` | 玻璃混合且不写深度 |
+| `--no-alpha-blend` | `0xb1ed120349194786` | `0xaf542e379d79b85b` | depth-hash 与历史基线逐位一致 |
+
+`stress_310k.fvm` 经同一解析确认全不透明（无三色/材质段，实例色 α 全 255），门禁与帧哈希不受影响（见当轮 gates）。离屏 ferrari 帧时 1.43 ms vs 不透明 1.28 ms（pbuffer 无上限，不作 60fps 结论；透明 MDI ≤9 个）。
+
+限制：同几何多实例不做逐实例排序（紧随列表序）；混合 alpha 几何按整几何进透明趟（其不透明实例 blend 为恒等但不写深度）；透明几何不画特征边。

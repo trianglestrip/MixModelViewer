@@ -14,7 +14,9 @@
 #include "fvm_format.h"
 #include "gl_core.h"
 
+#include <array>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace gpu {
@@ -116,6 +118,20 @@ struct UploadedBuffers
     // ~33%). Counted in glBufferBytes so the VRAM budget sees it.
     size_t textureBytes = 0;
     bool hasColors = false;
+
+    // Transparency classification (two-pass draw): a geometry is transparent
+    // when its material alpha < 1, any of its per-face colors has alpha < 255,
+    // or any instance referencing it carries an instance-color alpha < 255.
+    // Computed once at upload from the mapped model; the draw pass renders
+    // opaque geometries first (depth writes on), then transparent geometries
+    // far-to-near by geometryCenters with depth writes off. opaqueRuns are
+    // the maximal consecutive non-transparent ranges in geometry order, so
+    // the opaque MDI stays a handful of calls. geometryCenters[g] is the
+    // mean instance translation of g (geometry AABB center when unused).
+    std::vector<uint32_t> transparentGeometries;
+    std::vector<std::pair<uint32_t, uint32_t>> opaqueRuns;
+    std::vector<std::array<float, 3>> geometryCenters;
+    bool hasTransparency() const { return !transparentGeometries.empty(); }
 
     // Per-frame cull outputs, in a ring of independent buffers.
     //

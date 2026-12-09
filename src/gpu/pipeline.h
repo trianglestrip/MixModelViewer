@@ -241,9 +241,12 @@ public:
     uint64_t readRescueCount(osg::GLExtensions* g);
     // Number of tiles in the rejected-candidate list (blocking readback).
     uint32_t readRescueCandidateCount(osg::GLExtensions* g);
-    // Approximate per-instance alpha blending (unsorted, depth writes on).
-    // Off by default: unsorted glass over a dark background reads as
-    // missing geometry, and true sorted transparency is a roadmap item.
+    // Two-pass transparency: opaque geometries first (depth writes on), then
+    // transparent-classified geometries far-to-near with blending and depth
+    // writes off (see UploadedBuffers::transparentGeometries). Enabled by
+    // default; models without any transparent geometry keep the legacy
+    // single-draw path untouched. --no-alpha-blend forces the legacy path
+    // (glass renders opaque).
     void setAlphaBlend(bool enabled) { _alphaBlend = enabled; }
     // Feature edges (roadmap P0 "shaded with edges"): draws the crease and
     // boundary index section as GL_LINES after the triangle pass. Depth

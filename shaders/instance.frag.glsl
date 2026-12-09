@@ -143,6 +143,11 @@ void main()
     vec3 H = normalize(V + L);
 
     vec3 baseColor = vColor.rgb;
+    // Final alpha starts from the vertex-resolved instance*material product;
+    // per-face color and texture alpha multiply into it below instead of
+    // being dropped (the old code shaded RGB from triColors/texture but
+    // always emitted vColor.a, so per-face glass rendered opaque).
+    float alpha = vColor.a;
     if (uHasTriColors && vTriColorCount > 0u) {
         uint tri = uint(gl_PrimitiveID);
         if (tri < vTriColorCount) {
@@ -154,6 +159,7 @@ void main()
             vec3 lower = srgb.rgb / 12.92;
             vec3 higher = pow((srgb.rgb + 0.055) / 1.055, vec3(2.4));
             baseColor = mix(higher, lower, vec3(cutoff));
+            alpha *= srgb.a;
         }
     }
     // Texture overrides the flat color when the material references one.
@@ -163,11 +169,19 @@ void main()
         if (vTexturePool == 0u && vTextureId < texturePage0.length()) {
             const uint layer = texturePage0[vTextureId];
             if (layer != 0xFFFFFFFFu)
-                baseColor = texture(uTextures0, vec3(vUv, float(layer))).rgb;
+            {
+                const vec4 tex = texture(uTextures0, vec3(vUv, float(layer)));
+                baseColor = tex.rgb;
+                alpha *= tex.a;
+            }
         } else if (vTexturePool == 1u && vTextureId < texturePage1.length()) {
             const uint layer = texturePage1[vTextureId];
             if (layer != 0xFFFFFFFFu)
-                baseColor = texture(uTextures1, vec3(vUv, float(layer))).rgb;
+            {
+                const vec4 tex = texture(uTextures1, vec3(vUv, float(layer)));
+                baseColor = tex.rgb;
+                alpha *= tex.a;
+            }
         }
     }
     vec3 albedo = max(baseColor, vec3(0.02));
@@ -203,5 +217,5 @@ void main()
         color = mix(color, vec3(1.0, 0.65, 0.15), 0.65);
     }
 
-    fragColor = vec4(color, vColor.a);
+    fragColor = vec4(color, alpha);
 }

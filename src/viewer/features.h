@@ -32,7 +32,7 @@ namespace viewer {
     X(Hud,                true,  nullptr,         "--no-hud",        nullptr) \
     X(Present,            true,  nullptr,         "--no-present",    nullptr) \
     X(BackfaceCulling,    false, "--backface",    "--no-backface",   nullptr) \
-    X(AlphaBlend,         false, "--alpha-blend", "--no-alpha-blend", nullptr) \
+    X(AlphaBlend,         true,  "--alpha-blend", "--no-alpha-blend", nullptr) \
     X(Edges,              false, "--edges",       "--no-edges",      nullptr) \
     X(Msaa,               false, "--msaa",        "--no-msaa",       "--msaa-samples") \
     X(Ssao,               false, "--ssao",        "--no-ssao",       "--ssao-radius")

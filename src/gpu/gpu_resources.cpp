@@ -57,6 +57,9 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
     textureTick = 0;
     textureBytes = 0;
     hasColors = false;
+    transparentGeometries.clear();
+    opaqueRuns.clear();
+    geometryCenters.clear();
     pickCountSsbo = pickCommandSsbo = geometrySsbo = geomOffsetSsbo = 0;
     tileSsbo = tileVisibleSsbo = tileActivationSsbo = proxySsbo = lodCountSsbo = 0;
     cubeVao = cubePositionVbo = cubeNormalVbo = cubeEbo = 0;
@@ -83,8 +86,114 @@ unsigned int makeBuffer(osg::GLExtensions* g, GLenum target,
 
 } // namespace
 
+namespace {
+
+// Transparency classification for the two-pass draw (see UploadedBuffers).
+// A geometry joins the transparent pass when ANY alpha source authored for
+// it is below fully opaque: material baseColor.a, a per-face triColor alpha,
+// or an instance color alpha on an instance that references it. Instances of
+// a transparent-classified geometry that are individually opaque still draw
+// in the second pass (blend is the identity at alpha 1) - the per-instance
+// sort refinement is a documented limitation. Idempotent: recomputes from
+// the mapped model, so the deferred-geometry re-upload path can repeat it.
+void classifyTransparency(const fvm::Model& model, UploadedBuffers* out)
+{
+    out->transparentGeometries.clear();
+    out->opaqueRuns.clear();
+    const size_t geomCount = model.geometryCount();
+    out->geometryCenters.assign(geomCount, {0.0f, 0.0f, 0.0f});
+    if (geomCount == 0) return;
+
+    std::vector<char> transparent(geomCount, 0);
+    std::vector<std::array<double, 3>> centerSum(geomCount, {0.0, 0.0, 0.0});
+    std::vector<uint32_t> centerCount(geomCount, 0);
+
+    const fvm::Instance* instances = model.instanceData();
+    const uint32_t* colors = model.hasColors() ? model.colorData() : nullptr;
+    if (instances)
+    {
+        for (size_t i = 0; i < model.instanceCount(); ++i)
+        {
+            const uint32_t gid = instances[i].geometryId;
+            if (gid >= geomCount) continue;
+            centerSum[gid][0] += instances[i].t[0];
+            centerSum[gid][1] += instances[i].t[1];
+            centerSum[gid][2] += instances[i].t[2];
+            ++centerCount[gid];
+            if (colors && ((colors[i] >> 24) & 0xffu) < 255u)
+                transparent[gid] = 1;
+        }
+    }
+
+    if (model.materialCount() > 0)
+    {
+        const fvm::MaterialRecord* mats = model.materialData();
+        for (size_t g = 0; g < geomCount; ++g)
+        {
+            const uint32_t mid = model.geometry(g).materialId;
+            if (mid < model.materialCount() && mats[mid].baseColor[3] < 0.999f)
+                transparent[g] = 1;
+        }
+    }
+
+    if (model.hasTriColors())
+    {
+        const fvm::EdgeRange* ranges = model.triColorRanges();
+        const uint32_t* triColors = model.triColors();
+        for (size_t g = 0; g < geomCount; ++g)
+        {
+            if (transparent[g]) continue;
+            for (uint32_t k = 0; k < ranges[g].count; ++k)
+            {
+                if (((triColors[ranges[g].first + k] >> 24) & 0xffu) < 255u)
+                {
+                    transparent[g] = 1;
+                    break;
+                }
+            }
+        }
+    }
+
+    for (size_t g = 0; g < geomCount; ++g)
+    {
+        const fvm::GeometryView geom = model.geometry(g);
+        if (centerCount[g] > 0)
+        {
+            const double n = static_cast<double>(centerCount[g]);
+            out->geometryCenters[g] = {static_cast<float>(centerSum[g][0] / n),
+                                       static_cast<float>(centerSum[g][1] / n),
+                                       static_cast<float>(centerSum[g][2] / n)};
+        }
+        else
+        {
+            out->geometryCenters[g] = {geom.min[0] + geom.extent[0] * 0.5f,
+                                       geom.min[1] + geom.extent[1] * 0.5f,
+                                       geom.min[2] + geom.extent[2] * 0.5f};
+        }
+        if (transparent[g])
+            out->transparentGeometries.push_back(static_cast<uint32_t>(g));
+    }
+
+    uint32_t runBegin = 0;
+    for (uint32_t g = 0; g < geomCount; ++g)
+    {
+        if (transparent[g])
+        {
+            if (g > runBegin) out->opaqueRuns.push_back({runBegin, g});
+            runBegin = g + 1;
+        }
+    }
+    if (runBegin < geomCount)
+        out->opaqueRuns.push_back({runBegin, static_cast<uint32_t>(geomCount)});
+}
+
+} // namespace
+
 bool uploadGeometryBuffers(osg::GLExtensions* g, const fvm::Model& model, UploadedBuffers* out)
 {
+    // Deferred-geometry re-upload after eviction: refresh the transparency
+    // classification alongside the GL objects (idempotent, CPU-only).
+    classifyTransparency(model, out);
     if (!out->positionVbo) out->positionVbo = makeBuffer(g, GL_ARRAY_BUFFER, model.positionBytes(), model.positionsBase(), GL_STATIC_DRAW);
     if (!out->normalVbo) out->normalVbo = makeBuffer(g, GL_ARRAY_BUFFER, model.normalBytes(), model.normalsBase(), GL_STATIC_DRAW);
     if (!out->ebo) out->ebo = makeBuffer(g, GL_ELEMENT_ARRAY_BUFFER, model.indexBytes(), model.indicesBase(), GL_STATIC_DRAW);
@@ -219,6 +328,7 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
         }
     }
     out->geometryCapacity = capacity;
+    classifyTransparency(model, out);
 
     uint32_t running = 0;
     for (size_t g = 0; g < model.geometryCount(); ++g)

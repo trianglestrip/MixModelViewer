@@ -1306,13 +1306,43 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         g->glUniform1i(_uUseInstanceAttributesDraw, gatherDraw ? 1 : 0);
     // Critical: indirect commands come from GL_DRAW_INDIRECT_BUFFER, not SSBO.
     g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.commandSsbo[slot]);
-    // Approximate per-instance transparency: alpha blending with depth
-    // writes kept on. Fully opaque scenes are unaffected (alpha = 1 makes
-    // the blend an identity), transparent-on-top still blends, but a
-    // transparent surface drawn BEFORE something behind it hides that
-    // geometry - no sort, documented v1 limitation (roadmap 3.2a).
-    // The proxy MDI below shares the same blend state.
-    if (_buffers.hasColors && _alphaBlend)
+    // Two-pass transparency: when the model classifies any geometry as
+    // transparent and blending is enabled, opaque geometries draw first
+    // (depth writes on, no blend), then transparent geometries far-to-near
+    // with blending and depth writes off. Models without transparency keep
+    // the legacy single-draw path byte-identical (frame hashes included);
+    // --no-alpha-blend forces that path too (glass renders opaque).
+    const bool twoPassTransparent = _alphaBlend && _buffers.hasTransparency();
+    const uint32_t geomTotal = static_cast<uint32_t>(_buffers.geometryCount);
+    bool rescueDrawn = false;
+    const auto drawTriangleRuns = [&](uint32_t segmentBase) {
+        if (!twoPassTransparent)
+        {
+            g->glMultiDrawElementsIndirect(
+                GL_TRIANGLES, GL_UNSIGNED_INT,
+                reinterpret_cast<const void*>(
+                    static_cast<size_t>(segmentBase) * sizeof(DrawElementsIndirectCommand)),
+                static_cast<GLsizei>(geomTotal),
+                static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+            return;
+        }
+        for (const auto& run : _buffers.opaqueRuns)
+        {
+            g->glMultiDrawElementsIndirect(
+                GL_TRIANGLES, GL_UNSIGNED_INT,
+                reinterpret_cast<const void*>(
+                    static_cast<size_t>(segmentBase + run.first) * sizeof(DrawElementsIndirectCommand)),
+                static_cast<GLsizei>(run.second - run.first),
+                static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+        }
+    };
+    // Approximate per-instance transparency (legacy single-pass path): alpha
+    // blending with depth writes kept on. Fully opaque scenes are unaffected
+    // (alpha = 1 makes the blend an identity), transparent-on-top still
+    // blends, but a transparent surface drawn BEFORE something behind it
+    // hides that geometry - no sort, documented v1 limitation (roadmap
+    // 3.2a). The proxy MDI below shares the same blend state.
+    if (_buffers.hasColors && _alphaBlend && !twoPassTransparent)
     {
         ::glEnable(GL_BLEND);
         ::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -1331,16 +1361,14 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     if (_depthPrepass)
     {
         ::glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-        g->glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr,
-                                       static_cast<GLsizei>(_buffers.geometryCount),
-                                       static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+        // Two-pass mode: the prepass fills depth from opaque geometries only,
+        // so transparent surfaces never occlude what is behind them.
+        drawTriangleRuns(0);
         ::glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         ::glDepthFunc(GL_LEQUAL);
     }
     if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
-    g->glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr,
-                                   static_cast<GLsizei>(_buffers.geometryCount),
-                                   static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+    drawTriangleRuns(0);
     if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     if (_depthPrepass) ::glDepthFunc(GL_LESS);
     // Feature edges (roadmap P0): crease/boundary lines over the SAME compact
@@ -1361,12 +1389,29 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         if (_uUseInstanceAttributesDraw >= 0)
             g->glUniform1i(_uUseInstanceAttributesDraw,
                            _buffers.gatherEdgeVao ? 1 : 0);
-        g->glMultiDrawElementsIndirect(
-            GL_LINES, GL_UNSIGNED_INT,
-            reinterpret_cast<const void*>(
-                _buffers.geometryCount * sizeof(DrawElementsIndirectCommand)),
-            static_cast<GLsizei>(_buffers.geometryCount),
-            static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+        if (!twoPassTransparent)
+        {
+            g->glMultiDrawElementsIndirect(
+                GL_LINES, GL_UNSIGNED_INT,
+                reinterpret_cast<const void*>(
+                    _buffers.geometryCount * sizeof(DrawElementsIndirectCommand)),
+                static_cast<GLsizei>(_buffers.geometryCount),
+                static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+        }
+        else
+        {
+            // Two-pass mode: feature edges only for opaque geometries - ink
+            // lines on glass would read as solid cracks floating in space.
+            for (const auto& run : _buffers.opaqueRuns)
+            {
+                g->glMultiDrawElementsIndirect(
+                    GL_LINES, GL_UNSIGNED_INT,
+                    reinterpret_cast<const void*>(
+                        static_cast<size_t>(geomTotal + run.first) * sizeof(DrawElementsIndirectCommand)),
+                    static_cast<GLsizei>(run.second - run.first),
+                    static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+            }
+        }
         ::glDepthMask(GL_TRUE);
         ::glDisable(GL_POLYGON_OFFSET_LINE);
         g->glBindVertexArray(gatherDraw ? _buffers.gatherVao : _buffers.vao);
@@ -1435,14 +1480,70 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
                     g->glUniform1i(_uUseInstanceAttributesDraw, 1);
                 if (_uProxyDraw >= 0) g->glUniform1i(_uProxyDraw, -1);
                 g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.commandSsbo[slot]);
+                drawTriangleRuns(static_cast<uint32_t>(_buffers.rescueTriangleCommandIndex()));
+                rescueDrawn = true;
+            }
+        }
+    }
+    // --- Transparent pass (two-pass mode) ----------------------------------
+    // Runs after every opaque draw above (main, edges, proxy, rescue), so
+    // the depth buffer already holds opaque depth only - transparent
+    // surfaces test against it but never write it, and the Hi-Z pyramid the
+    // rescue pass built from that depth stays valid. Geometries are drawn
+    // far-to-near by their upload-time center distance to the camera; the
+    // sort is skipped for very large transparent sets (index order kept).
+    // Instances sharing one geometry keep compact-list order - per-instance
+    // sorting inside a geometry is the remaining limitation (roadmap 3.2a).
+    if (twoPassTransparent)
+    {
+        std::vector<uint32_t> sorted = _buffers.transparentGeometries;
+        if (sorted.size() <= 2048 &&
+            _buffers.geometryCenters.size() == _buffers.geometryCount)
+        {
+            const float cx = cameraPos[0], cy = cameraPos[1], cz = cameraPos[2];
+            std::sort(sorted.begin(), sorted.end(), [&](uint32_t a, uint32_t b) {
+                const auto& ca = _buffers.geometryCenters[a];
+                const auto& cb = _buffers.geometryCenters[b];
+                const float da = (ca[0] - cx) * (ca[0] - cx) +
+                                 (ca[1] - cy) * (ca[1] - cy) +
+                                 (ca[2] - cz) * (ca[2] - cz);
+                const float db = (cb[0] - cx) * (cb[0] - cx) +
+                                 (cb[1] - cy) * (cb[1] - cy) +
+                                 (cb[2] - cz) * (cb[2] - cz);
+                return da > db; // far first
+            });
+        }
+        g->glUseProgram(_drawProgram);
+        g->glBindVertexArray(gatherDraw ? _buffers.gatherVao : _buffers.vao);
+        if (_uUseInstanceAttributesDraw >= 0)
+            g->glUniform1i(_uUseInstanceAttributesDraw, gatherDraw ? 1 : 0);
+        if (_uProxyDraw >= 0) g->glUniform1i(_uProxyDraw, -1);
+        if (_uEdgeMode >= 0) g->glUniform1i(_uEdgeMode, 0);
+        g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.commandSsbo[slot]);
+        ::glEnable(GL_BLEND);
+        ::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        ::glDepthMask(GL_FALSE);
+        if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+        const size_t rescueBase = _buffers.rescueTriangleCommandIndex();
+        for (const uint32_t geom : sorted)
+        {
+            g->glMultiDrawElementsIndirect(
+                GL_TRIANGLES, GL_UNSIGNED_INT,
+                reinterpret_cast<const void*>(
+                    static_cast<size_t>(geom) * sizeof(DrawElementsIndirectCommand)),
+                1, static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+            if (rescueDrawn)
+            {
                 g->glMultiDrawElementsIndirect(
                     GL_TRIANGLES, GL_UNSIGNED_INT,
                     reinterpret_cast<const void*>(
-                        _buffers.rescueTriangleCommandIndex() * sizeof(DrawElementsIndirectCommand)),
-                    static_cast<GLsizei>(_buffers.geometryCount),
-                    static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+                        (rescueBase + geom) * sizeof(DrawElementsIndirectCommand)),
+                    1, static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
             }
         }
+        if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        ::glDepthMask(GL_TRUE);
+        ::glDisable(GL_BLEND);
     }
     if (_timerActive)
     {
@@ -1451,7 +1552,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         g->glEndQuery(GL_TIME_ELAPSED);
         _drawSlot = (_drawSlot + 1) % kTimerSlots;
     }
-    if (_buffers.hasColors && _alphaBlend) ::glDisable(GL_BLEND);
+    if (_buffers.hasColors && _alphaBlend && !twoPassTransparent) ::glDisable(GL_BLEND);
     g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
     g->glBindVertexArray(0);
 
@@ -1490,7 +1591,10 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     }
 
     const auto t3 = std::chrono::high_resolution_clock::now();
-    _stats.drawCalls = 1 + (edgesDrawn ? 1 : 0) + (proxyDrawn ? 1 : 0);
+    _stats.drawCalls = 1 + (edgesDrawn ? 1 : 0) + (proxyDrawn ? 1 : 0) +
+        (twoPassTransparent
+             ? static_cast<int>(_buffers.transparentGeometries.size()) * (rescueDrawn ? 2 : 1)
+             : 0);
     _stats.cullMs = std::chrono::duration<float, std::milli>(t2 - t1).count();
     _stats.drawMs = std::chrono::duration<float, std::milli>(t3 - t2).count();
 

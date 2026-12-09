@@ -236,8 +236,12 @@ void main()
 
     // Per-instance base color. The default matches the historical hardcoded
     // fragment base, which was already treated as linear - so files without
-    // a color section render exactly as before.
+    // a color section render exactly as before. Alpha is resolved as
+    // instanceAlpha * materialAlpha: the material table overrides the RGB
+    // but must not discard an instance-authored transparency (a geometry
+    // shared by a translucent node and an opaque one keeps both).
     vec4 color = vec4(0.62, 0.70, 0.80, 1.0);
+    float instanceAlpha = 1.0;
     if (uHasColors) {
         uint c = instanceColors[instanceIndex];
         vec4 srgb = vec4(
@@ -245,6 +249,7 @@ void main()
             float((c >> 8u) & 0xffu),
             float((c >> 16u) & 0xffu),
             float((c >> 24u) & 0xffu)) / 255.0;
+        instanceAlpha = srgb.a;
         color = vec4(srgbToLinear(srgb.rgb), srgb.a);
     }
     // Material base color overrides the instance color when the geometry
@@ -254,7 +259,7 @@ void main()
     vUv = aUv;
     if (uHasMaterials && geom.materialId > 0u && geom.materialId < materials.length()) {
         MaterialRecord mat = materials[geom.materialId];
-        color = vec4(srgbToLinear(mat.baseColor.rgb), mat.baseColor.a);
+        color = vec4(srgbToLinear(mat.baseColor.rgb), instanceAlpha * mat.baseColor.a);
         vTextureId = mat.textureId;
         // flags bit 0 selects the texture array (0 = RGBA8, 1 = compressed).
         vTexturePool = mat.flags & 1u;
