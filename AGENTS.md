@@ -380,6 +380,32 @@ use the Visual Studio generator.
   `glClipControl`、DSA、`glTextureView`、`glInvalidateFramebuffer`）
   均为个位数百分比或纯架构性，实测收益来自数据路径而非 API 版本。
 
+- 第 45 轮：调度口径纠正 + 成本加权预算转默认 + tile 粒度研究
+  （2026-12-10，`BENCHMARK §58`）。
+  - 口径：§55 的 22 模型表全部跑在 `--all-tiles` 下，该路径 `setMaxActive(0)`
+    且 `costBudget=0`，**调度器完全旁路**，不代表交互路径；调度相关的对比必须
+    去掉 `--all-tiles` 才有意义。
+  - `--cost-budget`（tile 成本=三角形数而非实例数）一直默认 `false`，
+    实测改为默认开启后：stress_10m 75.6→108.3 fps（+43%）、pipe_network_1m
+    88.5→103.2（+17%）、S1_Combined 55.4→58.7（+6%）、359k +5%、310k +2%、
+    Hospital_mech 持平。**质量校验**：两口径 `drawn=` 一致（S1 59912534 相同、
+    1M 32547672 相同、10M 14.08M→14.13M 略多），确认不是少画换帧率。
+    已改为默认，新增 `--no-cost-budget` 回退；`run_gates` 8/8，frame-hash
+    `0xbd2e4a53a1eed5a6` 与 TAA `0xb30498aa1713d8fe` 不变。
+  - tile 粒度（同一 FBX 重转 `--tile-size`）：stress_10m 2048/1024/512 →
+    101.9 / 108.6 / **139.1 fps**（p50 6.50/3.55/2.61 ms）；S1 137/274/548 tiles
+    → 58.8 / 60.7 / 61.3 fps。结论：**粒度只在"激活受限"时有效，吞吐受限的
+    模型只有 +4%**；代价是 tile 数翻倍带来的 cull 循环与内存。
+  - 遗留（未做，按性价比）：①子 tile 激活（按成本比例激活部分 tile）
+    ②成本上限 `break`→`continue` 填满被浪费的预算 ③单位统一（`budgetFor()` 是
+    实例成本 1024–8192，而成本上限是三角形数，两套单位混用是当前最不干净的点）
+    ④收缩方向改用 p90 / 4 样本窗（现在中位数 8 样本 + 8 帧冷却滞后十余帧）
+    ⑤预测预取（`prefetchedTiles` 长期 0–8，收益最低）。
+  - 备注：`costBudget` 目前是 `main.cpp` 的独立 bool，**不在
+    `FVM_VIEWER_FEATURES` X-macro 表内**，与"优化项开关化"的约定不一致，属待清理项。
+  - 尾部：调度全开后 10M/1M 的 p95 仍 40–45 ms，`swap` 占 40–92%
+    （pbuffer `swapBuffers` 强制同步），调度压不掉 Present。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
