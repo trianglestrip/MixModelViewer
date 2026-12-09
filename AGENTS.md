@@ -143,8 +143,20 @@ use the Visual Studio generator.
     而是降低每个三角形的顶点成本（索引去重，实测 +34%~+50%）。LOD 与
     "静止图像不降精度"的产品要求直接冲突，故再次否决；`--lod-px` 仅保留为
     诊断/交互期降载开关，不作为画质路径。
-  - 因此"减少三角形"的路线只剩 **mesh shader / meshlet 剔除**（不在 CPU 侧
-    做几何简化和距离切换）。
+  - 因此"减少三角形"的路线只剩 GPU 侧剔除（不在 CPU 侧做几何简化和距离切换）。
+- **决策（2026-12-10）：不采用 mesh shader，也不启动 compute 侧 meshlet 聚类
+  剔除**（用户明确"不做"）。理由与边界：
+  - 平台：OpenGL 下 `GL_EXT_mesh_shader` 未在任何 Windows 驱动暴露（本机
+    `gl_probe` 实测：`GL_NV_mesh_shader` yes / `GL_EXT_mesh_shader` no），
+    走 NV 私有扩展等于锁死 N 卡，且必须长期双维护经典管线回退。
+  - 收益已部分兑现：mesh shader 的"顶点去重"已由索引去重拿到（§57，
+    +34%~+50%）；"跳过 IA"对本渲染器无意义（不透明已是 1 次 MDI，
+    `drawMs` 0.048 ms）。只剩 meshlet 级剔除，属视角相关，S1 全身视角收益小。
+  - 因此**不新增** meshlet/cluster 数据结构、不改动 cull→draw 的间接绘制通道、
+    不引入 `glDrawMeshTasksNV` 或相关着色器。`bin/shaders/*` 维持
+    `#version 460 core` + 现有 compute/MDI 体系。
+  - 几何吞吐的既有成果保持：索引去重默认开启（`--no-index-dedup` 可回退），
+    S1_Combined 56.9 fps / p50 19.3 ms（§57.8）。后续优化转向其他方向。
 - 操作约定：
   - 构建命令见 §2；改 C++ 后必须真实编译 Release。
   - 一键门禁：`python tools/run_gates.py`（validate 三模型 + isolate-test +
