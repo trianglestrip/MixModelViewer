@@ -177,3 +177,22 @@ Coverage note: no single large "city-scale IFC" exists — IFC is per-asset;
 the volume-level city data (3DBAG 10M buildings, Dutch GWSW sewer) is
 CityGML/GeoPackage and needs a separate converter. The only open real 3D KLIC
 underground-utility delivery remains Dordrecht (already in the set).
+
+## Large-IFC / high-triangle additions (2026-12-09)
+
+Sources and full measurements: `hospital/SOURCES.md`, `gni_bim/SOURCES.md`.
+Both downloaded without login (HuggingFace `ifc-bench` CC BY 3.0, Zenodo GNI
+CC BY 4.0) and converted with `tools/ifc2fvm.py --threads 16`.
+
+| FVM group | Source IFC bytes | What it stresses | Peak drawn tris (single asset) |
+|---|---:|---|---:|
+| `Hospital_{arc,mech,sprinkle,plumb,str,elec,fire}.fvm` | 224 MB (7 IFC4 disciplines, 149,822 products) | real multi-discipline MEP geometry (pipes/ducts); 7-scene federation | 5.84 M (plumb), ~19.1 M summed |
+| `GNI_Model6_Complex.fvm` | **561.8 MB** (10.9 M entities, 3.07 M IfcFace) | **IFC parse / RAM / mmap** — authors' own machine could not load it; 235 s conversion, ~6 GB RSS | 3.49 M |
+| `GNI_Model{1,2,5}.fvm` | 187 / 106 / 77 MB | repeated-component instancing (34k instances in model_1) | 6.71 M (model_1) |
+
+Key finding: **IFC byte size does not track triangle count**. The 561 MB GNI
+model only yields 3.49 M tris at default tessellation (0 failed shapes; a
+fine-deflection A/B changed it by just +2.6%). Largest real-scene triangle
+counts remain `S1_Combined` (~59.9 M) and synthetic `stress_10m` (~109 M).
+The hospital set is the best available real "dense geometry" benchmark; its
+MEP disciplines average ~11–97 k tris/product versus S1's ~2 k.
