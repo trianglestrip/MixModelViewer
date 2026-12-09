@@ -78,7 +78,6 @@ struct OrbitCamera
             rightLen = 1.0f;
         }
         const glm::quat q = glm::angleAxis(dpitch, rightAxis / rightLen) * qyaw;
-        focus = pivot + q * (focus - pivot);
         const vec3 dirNew = glm::normalize(q * dir);
         // Clamp pitch to avoid pole singularity/gimbal jump.
         constexpr float kMaxPitch = 89.0f * 3.14159265358979323846f / 180.0f;
@@ -88,11 +87,16 @@ struct OrbitCamera
         // At the clamp, atan2(x, y) is ill-conditioned (both -> 0) and yaw spins:
         // keep the previous yaw so the orbit stops smoothly at the pole.
         const float newYaw = pitchClamped ? yaw : std::atan2(dirNew.x, dirNew.y);
-        // No re-projection of focus here: rotating focus around pivot above
-        // already preserves |focus - pivot|, and the eye offset direction is
-        // (yaw, pitch) by construction. The old code re-projected focus along
-        // the VIEW direction from the pivot, which teleported focus - and the
-        // image - by up to |pivot - focus| on the first drag after a pick.
+        // Rotate the orbit centre by exactly the rotation the CLAMPED angles
+        // represent. At the clamp that is zero, so the camera freezes instead
+        // of drifting around the pole while the view direction is pinned -
+        // that drift was the visible up/down jump. No re-projection of focus:
+        // rotating around pivot preserves |focus - pivot| by construction
+        // (the old code teleported focus along the view direction).
+        const glm::quat qApplied = pitchClamped
+            ? glm::angleAxis(newPitch - pitch, rightAxis / rightLen)
+            : q;
+        focus = pivot + qApplied * (focus - pivot);
         pitch = newPitch;
         yaw = newYaw;
     }

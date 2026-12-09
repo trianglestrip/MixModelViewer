@@ -68,7 +68,11 @@ float fitViewDistance(const float boundsMin[3], const float boundsMax[3],
     }
     // The orbit eye sits on a tilted direction, so the fit distance grows by
     // 1/cos(pitch) to keep far corners inside the frustum; 1.1 adds margin.
-    return fit / std::cos(pitchRadians) * 1.1f;
+    // The factor diverges at the poles - clamp it, otherwise selecting a
+    // model while looking almost straight down throws the camera absurdly far
+    // away (a visible jump).
+    const float pitchFactor = 1.0f / std::max(std::cos(pitchRadians), 0.2f);
+    return fit * pitchFactor * 1.1f;
 }
 
 void cursorNdc(int px, int py, int width, int height, float* ndcX, float* ndcY)
