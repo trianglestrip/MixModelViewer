@@ -1,6 +1,10 @@
 // Minimal probe: create an OSG viewer with an OpenGL 4.6 core profile context
 // and print the actual GL version / renderer strings.
 
+#include <windows.h>
+
+#include <GL/glcorearb.h>
+
 #include <osg/GraphicsContext>
 #include <osgGA/TrackballManipulator>
 #include <osgViewer/Viewer>
@@ -70,6 +74,41 @@ int main(int argc, char** argv)
     std::printf("[gl_probe] RENDERER : %s\n", reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
     std::printf("[gl_probe] VERSION  : %s\n", reinterpret_cast<const char*>(glGetString(GL_VERSION)));
     std::printf("[gl_probe] GLSL     : %s\n", reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION)));
+
+    // Extension audit: the renderer's next architectural step (mesh shaders)
+    // depends on which of these the driver actually exposes in an OpenGL
+    // context, so print the ones that matter instead of guessing.
+    {
+        using GetStringiProc = const unsigned char* (APIENTRY*)(unsigned int, unsigned int);
+        auto getStringi = reinterpret_cast<GetStringiProc>(wglGetProcAddress("glGetStringi"));
+        GLint count = 0;
+        glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+        static const char* const wanted[] = {
+            "GL_EXT_mesh_shader", "GL_NV_mesh_shader",
+            "GL_ARB_shader_draw_parameters", "GL_ARB_bindless_texture",
+            "GL_NV_shader_buffer_load", "GL_ARB_gpu_shader_int64",
+            "GL_EXT_mesh_shader_vulkan", "GL_NV_compute_shader_derivatives",
+        };
+        if (getStringi && count > 0)
+        {
+            for (const char* name : wanted)
+            {
+                bool found = false;
+                for (GLint i = 0; i < count; ++i)
+                {
+                    const char* ext = reinterpret_cast<const char*>(getStringi(GL_EXTENSIONS, i));
+                    if (ext && std::string(ext) == name) { found = true; break; }
+                }
+                std::printf("[gl_probe] EXT %-32s %s\n", name, found ? "yes" : "no");
+            }
+            std::printf("[gl_probe] EXT total count: %d\n", count);
+        }
+        else
+        {
+            std::printf("[gl_probe] EXT enumeration unavailable\n");
+        }
+    }
+
 
     osgViewer::Viewer viewer;
     viewer.setCameraManipulator(new osgGA::TrackballManipulator);
