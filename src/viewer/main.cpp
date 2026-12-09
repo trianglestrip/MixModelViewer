@@ -2973,7 +2973,9 @@ int main(int argc, char** argv)
             }
             if (features.is(viewer::Feature::HizOcclusion))
                 viewer::reportHiz(pipeline->stats().hizUsedFrames,
-                                  pipeline->stats().hizSkippedFrames);
+                                  pipeline->stats().hizSkippedFrames,
+                                  pipeline->stats().hizBuildFrames,
+                                  pipeline->stats().hizReusedFrames);
             if (pipeline && pipeline->lastHizRetestCount() > 0)
                 std::printf("[hiz-retest] rejectedDispatchCap(gpuCountInSsbo)=%u max=%d enabled=%d\n", pipeline->lastHizRetestCount(), hizRetestMax, hizRetest?1:0);
             if (pipeline && pipeline->hizRescue())

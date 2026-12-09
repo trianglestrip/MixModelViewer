@@ -2196,6 +2196,10 @@ void Pipeline::applyVisibleOverrides(osg::GLExtensions* g, uint32_t chunk, int32
 void Pipeline::setVisible(uint32_t instanceId, bool visible, osg::GLExtensions* g)
 {
     if (instanceId >= _buffers.instanceCount) return;
+    // Scene content changed: a static-camera Hi-Z pyramid built from the old
+    // depth would be stale. Mark dirty so updateHiZ() rebuilds once; do NOT
+    // clear _hizReady, which would change cull()'s use-side path mid-validate.
+    _hizDirty = true;
     const uint32_t value = visible ? 1u : 0u;
     // Record first: if the chunk is not resident (or is evicted/reloaded
     // later), the override is re-applied by applyVisibleOverrides after the
@@ -2228,6 +2232,9 @@ void Pipeline::uploadSelection(osg::GLExtensions* g, const uint32_t* mask, size_
     if (!_initialized || !_buffers.selectionSsbo) return;
     const size_t n = std::min(count, _buffers.instanceCount);
     if (n == 0) return;
+    // Selection highlight changes rendered content; mark the static pyramid
+    // dirty so the build-side gate cannot reuse stale depth.
+    _hizDirty = true;
     g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.selectionSsbo);
     g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                        static_cast<GLsizeiptr>(n * sizeof(uint32_t)), mask);
@@ -2256,6 +2263,7 @@ void Pipeline::destroyHiZ(osg::GLExtensions* g)
     _depthW = _depthH = 0;
     _hizReady = false;
     _hizBuildEyeValid = false;
+    _hizDirty = false;
     // SSAO shares this teardown path: both effects consume the depth copy.
     if (_ssaoTex) ::glDeleteTextures(1, &_ssaoTex);
     _ssaoTex = 0;
@@ -2620,8 +2628,30 @@ bool Pipeline::updateHiZ(osg::GLExtensions* g, int width, int height, const floa
     if (_hizFreshForFrame)
     {
         _hizFreshForFrame = false;
+        _hizDirty = false;
         return _hizReady;
     }
+    // Build-side gate: the pyramid is a pure function of the depth buffer at
+    // the viewpoint it was built from. While the camera holds still and no
+    // scene change has invalidated it, the depth buffer is byte-identical and
+    // rebuilding is pure waste (profile showed this dominating the frame zone
+    // on static viewpoints). The same eye threshold as the use-side gate in
+    // cull() is used, so "reuse" and "usable" always agree: we only reuse a
+    // pyramid the tile test will actually consume this frame. Any scene
+    // mutation (setVisible / uploadSelection / pool swap / chunk reload /
+    // resize) sets _hizDirty or invalidates _hizReady, reopening the gate.
+    if (_hizReady && _hizBuildEyeValid && !_hizDirty)
+    {
+        const float dx = eye[0] - _hizBuildEye[0];
+        const float dy = eye[1] - _hizBuildEye[1];
+        const float dz = eye[2] - _hizBuildEye[2];
+        if (dx * dx + dy * dy + dz * dz <= 1e-8f)
+        {
+            ++_stats.hizReusedFrames;
+            return true;
+        }
+    }
+    ++_stats.hizBuildFrames;
     if (_hizTex[0] == 0 || _hizW != width || _hizH != height)
     {
         if (!createHiZ(g, width, height))
@@ -2715,6 +2745,7 @@ bool Pipeline::updateHiZ(osg::GLExtensions* g, int width, int height, const floa
     _hizBuildEye[2] = eye[2];
     _hizBuildEyeValid = true;
     _hizReady = true;
+    _hizDirty = false;
 
     // Debug: FVM_HIZ_DEBUG=1 prints the tile-visibility outcome once a
     // second (the readback stalls, so it never runs in normal operation).
@@ -2943,6 +2974,9 @@ void Pipeline::setInstancePoolSlots(uint32_t slots)
     if (newSlots == _instResidency.slotCount && _buffers.instanceSsbo != 0) return;
     const size_t oldPoolBytes = (size_t)_buffers.residentSlots * (size_t)_buffers.chunkSize * sizeof(InstanceRecord);
     const size_t poolBytes = (size_t)newSlots * cs * sizeof(InstanceRecord);
+    // Pool contents are about to be reset (page table -> -1): the cached
+    // pyramid described the old residency and must be rebuilt once refilled.
+    _hizDirty = true;
     // The old pool was made resident at init/rebuild; make it non-resident
     // before deletion so the driver drops the stale GPU address. The new pool
     // is re-made resident below.
@@ -3185,6 +3219,9 @@ bool Pipeline::ensureGeometryChunkResident(osg::GLExtensions* g, uint32_t chunkI
         if (_geomResidency.residentChunkCount>0) --_geomResidency.residentChunkCount;
         ++_geomResidency.evictions;
         ++_geomResidency.evictionsThisFrame;
+        // Geometry content changed: a static-camera cached Hi-Z pyramid can
+        // no longer be trusted (the evicted mesh may reappear elsewhere).
+        _hizDirty = true;
         // Invalidate the evicted chunk's geometries: the slot's data now
         // belongs to another chunk, so a stale GeometryRecord would draw the
         // wrong mesh. The cull shader skips geometries with count == 0, and a
@@ -3657,6 +3694,8 @@ uint32_t Pipeline::ensureChunksForActivation(osg::GLExtensions* g, const fvm::Mo
     } else {
         loaded += ensureInstanceChunksResident(g, 0, _instSrcCount);
     }
+    // A newly resident chunk adds geometry the cached pyramid never saw.
+    if (loaded > 0) _hizDirty = true;
     // upload page table once if needed
     return loaded;
 }
@@ -3682,6 +3721,8 @@ void Pipeline::flushDeferredUpload(osg::GLExtensions* g, bool* changed)
     if (_deferredUpload.chunk < _instResidency.slotOfChunk.size())
         applyVisibleOverrides(g, _deferredUpload.chunk,
                               _instResidency.slotOfChunk[_deferredUpload.chunk]);
+    // Chunk content changed on the GPU; mark the static-camera pyramid dirty.
+    _hizDirty = true;
     // Fence exactly this PBO slot: the next staging into it waits for the copy.
     using FenceProc = void*(APIENTRY*)(unsigned int, unsigned int);
     static auto fenceSync = reinterpret_cast<FenceProc>(wglGetProcAddress("glFenceSync"));

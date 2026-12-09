@@ -53,6 +53,11 @@ struct FrameStats
     // Hi-Z frames: pyramid used vs skipped because the camera moved.
     uint32_t hizUsedFrames = 0;
     uint32_t hizSkippedFrames = 0;
+    // Build-side gate: static viewpoints reuse the pyramid instead of
+    // rebuilding it every frame. hizBuildFrames counts real rebuilds,
+    // hizReusedFrames counts frames the gate skipped.
+    uint32_t hizBuildFrames = 0;
+    uint32_t hizReusedFrames = 0;
     // Interaction LOD proxy: instance count routed to the proxy list by the
     // most recent completed cull pass, and the peak over the run so far.
     // Read back through the same fence-gated ring as the visible counts.
@@ -438,6 +443,10 @@ private:
     // Camera position the current Hi-Z pyramid was built from.
     float _hizBuildEye[3] = {0.0f, 0.0f, 0.0f};
     bool _hizBuildEyeValid = false;
+    // Scene-content change: forces one pyramid rebuild even if the camera is
+    // still. Distinct from _hizReady so cull() keeps its existing "usable"
+    // semantics (a still camera may keep using the current pyramid this frame).
+    bool _hizDirty = false;
     float _lodPx = 0.0f;
     float _pixelScale = 0.0f;
     // Per-frame proxy decision from the viewer (see setLodProxy).

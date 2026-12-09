@@ -39,7 +39,8 @@ public:
              const ScheduleSnapshot& snapshot);
 };
 
-void reportHiz(std::uint32_t usedFrames, std::uint32_t skippedFrames);
+void reportHiz(std::uint32_t usedFrames, std::uint32_t skippedFrames,
+               std::uint32_t buildFrames, std::uint32_t reusedFrames);
 void reportLod(float lodPx, std::uint64_t candidates, std::uint64_t submitted);
 
 } // namespace viewer

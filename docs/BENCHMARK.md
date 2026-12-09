@@ -2632,3 +2632,41 @@ attachment 0 开 alpha 混合、1/2 用 `GL_ONE, GL_ZERO`；非 MRT 保持原全
 - **医院七专业**：单体三角形 0.13M–5.36M，联邦合计约 19M；MEP（plumb/mech）
   几何密度约为结构/电气专业的 10–40×，与 §MODEL_CATALOG 记录一致。
 - 全部 22 个 FVM 渲染 rc=0，无 FAIL/error；深度哈希在上一轮已逐个验证稳定。
+
+## 56. Hi-Z 构建侧门控（静态视角复用金字塔）
+
+### 56.1 问题
+§55 诊断发现：Hi-Z 金字塔的**构建**每帧无条件执行（captureDepth + hizInit +
+多级 max-reduce compute），即使相机静止、场景未变、深度缓冲逐字节相同。
+profile zone：pipe_network_1m 89.5%（3.26 ms/帧）、S1_Combined 44.5%。
+A/B 已证明 `--no-hiz` 对帧率与画面哈希无影响（当前视角零剔除收益），
+该构建是纯空转。原有的门控只控制**用不用**金字塔（相机移动时跳过 tile test），
+未控制**构不构建**。
+
+### 56.2 改动
+- `Pipeline::updateHiZ()` 入口新增构建侧门控：`_hizReady && _hizBuildEyeValid &&
+  !_hizDirty` 且 eye 平方距离 ≤1e-8（与 use-side 同阈值）→ 直接返回，跳过整段
+  构建并计 `hizReusedFrames`；真实构建计 `hizBuildFrames`。
+- 新增 `_hizDirty` 标志（区别于 `_hizReady`）：场景内容变更时置位，强制重建一次。
+  覆盖路径：setVisible / uploadSelection / setInstancePoolSlots / 几何 slab 驱逐 /
+  实例 chunk 换入 / deferred upload。成功构建后清 dirty。
+- **关键教训**：初版用 `_hizReady=false` 做失效，导致 validate 的 hide-instance
+  检查 FAIL（visible 300751 ≠ 299727）——因为 cull() 的 use-side 也读 `_hizReady`，
+  清它会在同一帧切换 cull 路径。改为独立 `_hizDirty` 后 8/8 恢复。
+- 遥测 `[hiz]` 行新增 `build=N reused(static)=M`。
+
+### 56.3 验证
+- Release 全目标编译 PASS。
+- `run_gates.py` **8/8 PASS**；frame-hash `0xbd2e4a53a1eed5a6`、TAA
+  `0xb30498aa1713d8fe` 逐位不变；Hospital_mech `0x8447676f2148d6f4` 与
+  `hospital/SOURCES.md` 记录一致；Holter_Tower `0xe01dee227b52a3b6` 不变。
+- 静态视角（S1_Combined / pipe_network_1m，6 s）：`build=1 reused=158/182`，
+  hiz zone 从 44.5%/89.5% → **0.4%/0.0%**；帧率 45.3/60.1 fps 不变（空转确认）。
+- 运动视角（`--motion-test` stress_310k）：`skipped(camera moved)=804 build=805
+  reused=412`——相机运动时门控正确放开重建，与 use-side 判定精确同步。
+
+### 56.4 结论
+构建侧门控消除了静态视角的 Hi-Z 空转，CPU zone 时间从主导降到近零，画面与
+深度哈希逐位不变。帧率未提升（原瓶颈本就不是 Hi-Z 构建，见 §55 Present 同步），
+收益在 CPU/驱动提交开销与后续高 draw-call 场景的余量。场景变更失效路径完整，
+运动场景无正确性回归。

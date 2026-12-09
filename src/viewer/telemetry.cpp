@@ -32,10 +32,12 @@ void ScheduleTelemetry::log(const FrameEvent& frame,
                 snapshot.costCap, snapshot.activeCost);
 }
 
-void reportHiz(std::uint32_t usedFrames, std::uint32_t skippedFrames)
+void reportHiz(std::uint32_t usedFrames, std::uint32_t skippedFrames,
+               std::uint32_t buildFrames, std::uint32_t reusedFrames)
 {
-    std::printf("[hiz] frames used=%u skipped(camera moved)=%u\n",
-                usedFrames, skippedFrames);
+    std::printf("[hiz] frames used=%u skipped(camera moved)=%u | "
+                "build=%u reused(static)=%u\n",
+                usedFrames, skippedFrames, buildFrames, reusedFrames);
 }
 
 void reportLod(float lodPx, std::uint64_t candidates, std::uint64_t submitted)
