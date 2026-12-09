@@ -2778,3 +2778,83 @@ The deduped build replaced the shipped `S1_Combined.fvm` (239.3 MB old asset,
 46.2 fps, hash `0xf6fbc1b0c26dad46`, kept in `build/verify/asset_backup/`); the
 new asset also carries the extra uv / edge / triColor sections.
 `run_gates.py` stays 8/8 PASS after the swap.
+
+## 58. Scheduling: cost-weighted budget as default + granularity study
+
+### 58.1 Trigger
+用户问"调度上还有哪些优化空间"。先纠正一个测量口径问题：此前 §55 的 22 模型
+表全部跑在 `--all-tiles` 下，该路径把 `setMaxActive(0)`、`costBudget=0`，**调度
+器的成本上限与 AIMD 全部旁路**。所以那张表体现的不是交互路径的行为。
+
+### 58.2 调度生效路径的基线（改动前，`--benchmark 7` offscreen）
+| model | fps | p50 ms | p95 ms | sd |
+|---|---|---|---|---|
+| S1_Combined | 55.4 | 19.53 | 21.71 | 10.0 |
+| stress_10m | 75.6 | 13.30 | 44.68 | 12.8 |
+| pipe_network_1m | 88.5 | 11.07 | 40.21 | 12.0 |
+| pipe_network_359k | 172.7 | 5.33 | 13.18 | 4.6 |
+| stress_310k | 282.0 | 3.20 | 8.96 | 2.4 |
+| Hospital_mech | 319.6 | 2.82 | 7.72 | 2.1 |
+
+### 58.3 发现：成本加权预算一直默认关闭
+`--cost-budget`（`_costWeightedBudget`，tile 成本=三角形数而非实例数）默认
+`false`。A/B 可复现（stress_10m 连跑两轮：75.6/75.7 vs 102.8/102.5）：
+
+| model | 关（实例口径） | 开（三角形口径） | 变化 |
+|---|---|---|---|
+| stress_10m | 75.6 | **102.7** | +36% |
+| pipe_network_1m | 88.5 | **103.0** | +16% |
+| S1_Combined | 55.4 | 58.7 | +6% |
+| pipe_network_359k | 172.7 | 179.5 | +4% |
+| stress_310k | 282.0 | 286.3 | +2% |
+| Hospital_mech | 319.6 | 319.9 | 0 |
+
+**质量校验（关键）**：两种口径下实际绘制量一致，因此更快不是少画东西——
+S1 `59912534` vs `59912534`、1M `32547672` vs `32547672`、10M 甚至略多
+（14,083,656 → 14,132,808）。
+
+### 58.4 改动
+`--cost-budget` 改为**默认开启**，新增 `--no-cost-budget` 回退。
+`run_gates.py` **8/8 PASS**，frame-hash `0xbd2e4a53a1eed5a6`、TAA
+`0xb30498aa1713d8fe` 不变。新默认实测：S1 58.7 / 10M 108.3 / 1M 103.2 /
+359k 181.1 / 310k 287.0 / Hospital_mech 321.2 fps。
+
+### 58.5 粒度研究：tile 大小是"激活受限"场景的第一杠杆
+调度器每帧按 `budgetFor()`（1024–8192 实例成本）激活，**tile 是原子单位**，
+所以 tile 越大、步进越粗。用同一 FBX 重转（`--tile-size`）：
+
+| stress_10m（激活受限） | tiles | fps | p50 ms | sd |
+|---|---|---|---|---|
+| 2048 | 4,883 | 101.9 | 6.50 | 11.3 |
+| 1024（默认） | 9,774 | 108.6 | 3.55 | 13.0 |
+| **512** | 19,532 | **139.1** | **2.61** | 10.8 |
+
+| S1_Combined（吞吐受限） | tiles | fps | p50 ms |
+|---|---|---|---|
+| 256（默认） | 137 | 58.8 | 19.55 |
+| 512 | 274 | 60.7 | 19.66 |
+| 256 | 548 | **61.3** | 19.73 |
+
+结论：**tile 粒度只在"激活受限"时有效**（10M +28%），对已经全部驻留、卡在
+GPU 三角形的模型（S1）只有 +4%。代价是 tile 数翻倍带来的 cull 循环与内存。
+
+### 58.6 仍未做的调度项（按性价比排序）
+1. **子 tile 激活**：允许按成本比例激活一个 tile 的一部分，拿到 §58.5 的平滑度
+   而不付 tile 数翻倍的代价。改动集中在 `ProgressiveScheduler::update()` 的
+   激活循环与逐 tile 实例范围记账。
+2. **成本上限 `break` → `continue`**：现在遇到放不下的高成本 tile 就 `break`，
+   后面更便宜的 tile 无法填入剩余预算（`capReached`）。改为跳过可减少预算浪费，
+   但可能激活远处便宜 tile，需 A/B。
+3. **单位统一**：`budgetFor()` 仍是实例成本（1024–8192），而成本上限是三角形数
+   （S1 140k / 10M 20M）。两种单位混用使"每帧可激活多少"与实际 GPU 成本脱节，
+   是当前调度器最不干净的地方。
+4. **收缩反应速度**：AIMD 用最近 8 个样本的中位数 + 8 帧冷却，相机快速转向后
+   最多滞后十余帧才收缩。可在"仅收缩方向"改用 p90 或 4 样本窗，用少量利用率
+   换更低的 p95。
+5. **预测性预取**：`prefetchedTiles` 长期为 0–8，预取几乎没被使用；对 mmap
+   命中页缓存的文件收益有限，优先级最低。
+
+### 58.7 尾部真相
+即使调度全开，10M/1M 的 p95 仍在 40–45 ms。zone 分解显示 `swap` 占 40–92%，
+即 pbuffer 的 `swapBuffers` 强制 GPU 同步（§55/§56 已确认）。**调度只能压
+CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾巴仍然存在。

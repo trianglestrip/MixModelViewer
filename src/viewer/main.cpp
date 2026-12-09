@@ -435,7 +435,7 @@ int main(int argc, char** argv)
     bool offscreenTargets = true; // unified render path (default on; MRT/SSAO/frame-hash friendly)
     bool depthPrepass = false;
     bool hardMaxActive = false;
-    bool costBudget = false;
+    bool costBudget = true; // cost-weighted budget: tile cost tracks GPU work (--no-cost-budget)
     bool costCap = true; // sustained active-set cap (default on; --no-cost-cap)
     bool mrtEnabled = false;
     int instancePoolSlots = 0; // 0=all
@@ -504,6 +504,7 @@ int main(int argc, char** argv)
         else if (arg == "--depth-prepass") depthPrepass = true;
         else if (arg == "--hard-max-active") hardMaxActive = true;
         else if (arg == "--cost-budget") costBudget = true;
+        else if (arg == "--no-cost-budget") costBudget = false;
         else if (arg == "--no-cost-cap") costCap = false;
         else if (arg == "--cost-cap") costCap = true;
         else if (arg == "--mrt") { mrtEnabled = true; offscreenTargets = true; }
