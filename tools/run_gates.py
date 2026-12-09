@@ -101,9 +101,14 @@ def main():
     else:
         proc = run([str(pick_model), "--pick-test", "--pick-xy", "640", "360",
                     "--benchmark", "2", "--no-hud"])
-        ok = proc.returncode == 0 and "eye-drift" in proc.stdout and \
+        hit = re.search(r"\[pick-test\] x=\d+ y=\d+ encoded=(\d+)", proc.stdout)
+        verdict = re.search(r"\[pick-test\] (hit|miss)[^\n]*eye-drift", proc.stdout)
+        encoded = int(hit.group(1)) if hit else 0
+        ok = proc.returncode == 0 and encoded != 0 and \
+            verdict is not None and verdict.group(1) == "hit" and \
             "PASS" in proc.stdout
-        report(f"pick-test {pick_model.name}", ok)
+        report(f"pick-test {pick_model.name}", ok,
+               f" (encoded={encoded}, {verdict.group(1) if verdict else 'no verdict'})")
 
     # 2b) Geometry slab LRU under a tight VRAM budget: the auto-slab must cap
     #     slots below the chunk count (real eviction pressure) and still pass

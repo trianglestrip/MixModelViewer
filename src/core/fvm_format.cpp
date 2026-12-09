@@ -169,7 +169,8 @@ std::string_view PropertyStore::name(uint32_t propertyId) const
     if (!_nameTable || propertyId >= _propertyCount) return {};
     const uint32_t offset = _nameTable[propertyId * 2 + 0];
     const uint32_t length = _nameTable[propertyId * 2 + 1];
-    if (!_strings || offset + length > _stringSize) return {};
+    // Subtraction form: uint32 offset+length wraps for malformed tables.
+    if (!_strings || offset > _stringSize || length > _stringSize - offset) return {};
     return std::string_view(_strings + offset, length);
 }
 
@@ -189,9 +190,9 @@ PropertyStore::Value PropertyStore::value(uint32_t propertyId, size_t index) con
     if (!_valueTable) return {};
     const uint32_t* entry = _valueTable + slot * 4;
     Value v;
-    if (_strings && entry[0] + entry[1] <= _stringSize)
+    if (_strings && entry[0] <= _stringSize && entry[1] <= _stringSize - entry[0])
         v.key = std::string_view(_strings + entry[0], entry[1]);
-    if (_strings && entry[2] + entry[3] <= _stringSize)
+    if (_strings && entry[2] <= _stringSize && entry[3] <= _stringSize - entry[2])
         v.value = std::string_view(_strings + entry[2], entry[3]);
     return v;
 }
@@ -531,7 +532,11 @@ bool Model::open(const std::string& path, std::string* error)
     }
 
     const uint64_t dirOffset = _header.sectionDirOffset;
-    if (dirOffset < kHeaderBytes || dirOffset + static_cast<uint64_t>(_header.sectionCount) * kSectionEntryBytes > size)
+    // Subtraction form: `dirOffset + count*bytes` can wrap in uint64 and
+    // masquerade as in-bounds. Check the lower bound first, then compare the
+    // remaining bytes against the directory size.
+    const uint64_t dirBytes = static_cast<uint64_t>(_header.sectionCount) * kSectionEntryBytes;
+    if (dirOffset < kHeaderBytes || dirOffset > size || dirBytes > size - dirOffset)
     {
         if (error) *error = "section directory out of bounds";
         close();
@@ -568,7 +573,9 @@ bool Model::open(const std::string& path, std::string* error)
     for (uint32_t i = 0; i < _header.sectionCount; ++i)
     {
         const SectionEntry& entry = directory[i];
-        if (entry.offset + entry.size > size)
+        // Subtraction form: `offset + size` wraps in uint64 for a crafted
+        // near-UINT64_MAX offset, letting a section map outside the file.
+        if (entry.offset > size || entry.size > size - entry.offset)
         {
             if (error) *error = "section out of bounds";
             close();
@@ -800,7 +807,8 @@ GeometryView Model::geometry(size_t index) const
 
     const GeometryEntry& entry = *reinterpret_cast<const GeometryEntry*>(
         _geometryTable + index * sizeof(GeometryEntry));
-    view.name = _properties._strings && entry.nameOffset + entry.nameLength <= _properties._stringSize
+    view.name = (_properties._strings && entry.nameOffset <= _properties._stringSize &&
+                 entry.nameLength <= _properties._stringSize - entry.nameOffset)
                     ? std::string_view(_properties._strings + entry.nameOffset, entry.nameLength)
                     : std::string_view();
     view.positions = _positions + static_cast<size_t>(entry.vertexOffset) * 3;

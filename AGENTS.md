@@ -142,9 +142,12 @@ use the Visual Studio generator.
 - 操作约定：
   - 构建命令见 §2；改 C++ 后必须真实编译 Release。
   - 一键门禁：`python tools/run_gates.py`（validate 三模型 + isolate-test +
-    ssao-test + pick-test 相机漂移 + frame-hash 确定性，任一失败退出码非 0）。
+    ssao-test + pick-test 命中且相机零漂移 + frame-hash 确定性，任一失败退出码
+    非 0）。pick-test 现要求 `encoded>0` 且 `hit`，miss 会 FAIL（§53.2）。
     `--validate` / `--pick-test` / `--isolate-test` / `--ssao-test` 也以退出码
     报告 PASS/FAIL，脚本可直接依赖。
+  - FVM 读取器改动后另跑 `python tools/fvm_bounds_test.py`：3 个 uint64/uint32
+    回绕畸形用例必须全部被 `Model::open()` 拒绝（§53.1）。
   - 剔除/复位/调度改动后跑
     `fvm_viewer.exe <model>.fvm --validate --benchmark 6 --all-tiles`
     （stress_310k 与 occlusion_walls_proxy），要求 cull-outputs + hide-instance

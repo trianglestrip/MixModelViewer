@@ -2446,8 +2446,17 @@ int main(int argc, char** argv)
                 if (ImGui::CollapsingHeader("SceneGraph (nodeId)"))
                 {
                     static SceneGraph sgHud;
-                    static size_t sgHudFor = 0;
-                    if (sgHudFor != model.instanceCount()) { sgHud = buildSceneGraph(nullptr); sgHudFor = model.instanceCount(); }
+                    static std::string sgHudForPath;
+                    static size_t sgHudForCount = 0;
+                    // Key on the model path AND instance count: two different
+                    // models can share an instance count, and keying only on
+                    // the count reused the previous model's scene graph.
+                    if (sgHudForPath != modelPath || sgHudForCount != model.instanceCount())
+                    {
+                        sgHud = buildSceneGraph(nullptr);
+                        sgHudForPath = modelPath;
+                        sgHudForCount = model.instanceCount();
+                    }
                     ImGui::Text("nodes=%zu (DFS ids)", sgHud.nodes.size());
                     ImGui::BeginChild("##sg", ImVec2(0, 160), true);
                     // Real path-tree: recurse through the children instead of
@@ -3028,9 +3037,13 @@ int main(int argc, char** argv)
         const float viewDriftDeg = glm::degrees(2.0f * std::asin(std::min(1.0f,
             0.5f * glm::length(dirAfter - dirNow))));
         // A pick may move the orbit centre but must never move the camera:
-        // clicking (or missing) leaves eye position and view direction as
-        // they were. Thresholds cover float round-off only.
-        const bool pickOk = eyeDrift <= 1e-3f && viewDriftDeg <= 0.01f;
+        // clicking leaves eye position and view direction as they were.
+        // A pick-test gate must actually HIT the model - a miss used to
+        // print PASS (eye never moves on a miss either), so a regression that
+        // silently disabled picking kept the gate green. Require a real hit
+        // with an encoded instance and a depth inside the far plane.
+        const bool pickOk = hit && encoded != 0 && dbgDepth < 1.0f &&
+                            eyeDrift <= 1e-3f && viewDriftDeg <= 0.01f;
         if (!pickOk) exitCode = 1;
         std::printf("[pick-test] x=%d y=%d encoded=%u instance=%u depth=%.6f\n",
                     pickX, pickY, encoded, encoded ? encoded - 1u : 0xffffffffu,

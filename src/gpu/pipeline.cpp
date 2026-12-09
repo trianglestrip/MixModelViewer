@@ -306,6 +306,7 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
 }
 
 static void makeBufferResidentIfSupported(bool supported, GLuint buffer, uint64_t* outAddr);
+static void makeBufferNonResidentIfSupported(bool supported, GLuint buffer);
 bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
 {
     if (_initialized) return true;
@@ -623,6 +624,13 @@ void Pipeline::release(osg::GLExtensions* g)
     _timerActive = false;
     destroyHiZ(g);
     destroyRenderTargets(g);
+    // Release bindless residency before UploadedBuffers::destroy() deletes
+    // the backing GL objects; leaving them resident can keep stale GPU
+    // addresses in the driver after deletion.
+    makeBufferNonResidentIfSupported(_bindlessBufferSupported, _buffers.instanceSsbo);
+    makeBufferNonResidentIfSupported(_bindlessBufferSupported, _buffers.pageTableSsbo);
+    _instanceBufferAddr = 0;
+    _pageTableBufferAddr = 0;
     // Programs are shared across Pipeline instances (see sharedPrograms())
     // and stay alive for the process lifetime - do not delete them here.
     _buffers.destroy(g);
@@ -1359,6 +1367,25 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     // the legacy single-draw path byte-identical (frame hashes included);
     // --no-alpha-blend forces that path too (glass renders opaque).
     const bool twoPassTransparent = _alphaBlend && _buffers.hasTransparency();
+    // MRT (TAA/normal) renders three color attachments: color, normal,
+    // velocity. A global glBlendFunc would alpha-blend the normal and velocity
+    // buffers too, corrupting TAA motion vectors for transparent surfaces.
+    // With indexed blending (GL 4.0+) blend only attachment 0 and leave 1/2
+    // unblended. Non-MRT keeps the original global blend byte-for-byte.
+    using BlendFunciProc = void (APIENTRY *)(GLuint, GLenum, GLenum);
+    static auto blendFunci = reinterpret_cast<BlendFunciProc>(
+        wglGetProcAddress("glBlendFunci"));
+    const bool mrtIndexedBlend = useOffscreen && _mrtEnabled && blendFunci != nullptr;
+    const auto sceneBlendFunc = [&](GLenum src, GLenum dst) {
+        if (mrtIndexedBlend)
+        {
+            blendFunci(0, src, dst);
+            blendFunci(1, GL_ONE, GL_ZERO);
+            blendFunci(2, GL_ONE, GL_ZERO);
+        }
+        else
+            ::glBlendFunc(src, dst);
+    };
     const uint32_t geomTotal = static_cast<uint32_t>(_buffers.geometryCount);
     bool rescueDrawn = false;
     const auto drawTriangleRuns = [&](uint32_t segmentBase) {
@@ -1391,7 +1418,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     if (_buffers.hasColors && _alphaBlend && !twoPassTransparent)
     {
         ::glEnable(GL_BLEND);
-        ::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        sceneBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
     if (_timerActive)
     {
@@ -1618,7 +1645,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         // texture units; restore the draw bindings before blending.
         bindDrawState();
         ::glEnable(GL_BLEND);
-        ::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        sceneBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         ::glDepthMask(GL_FALSE);
         if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
         const size_t rescueBase = _buffers.rescueTriangleCommandIndex();
@@ -2874,6 +2901,28 @@ static void makeBufferResidentIfSupported(bool supported, GLuint buffer, uint64_
     }
 }
 
+// A buffer made resident via glMakeBufferResidentNV must be made non-resident
+// before deletion; otherwise the driver can keep a stale GPU address and a
+// dangling residency entry across the delete/recreate in setInstancePoolSlots
+// and across Pipeline::release(). Mirror both the bind-based and DSA paths.
+static void makeBufferNonResidentIfSupported(bool supported, GLuint buffer)
+{
+    if (!supported || !buffer) return;
+    using BindBufProc = void (APIENTRY *)(GLenum, GLuint);
+    using MakeNonResidentProc = void (APIENTRY *)(GLenum);
+    static auto bindBuf = reinterpret_cast<BindBufProc>(wglGetProcAddress("glBindBuffer"));
+    static auto makeNonResident = reinterpret_cast<MakeNonResidentProc>(wglGetProcAddress("glMakeBufferNonResidentNV"));
+    if (bindBuf && makeNonResident) {
+        bindBuf(GL_SHADER_STORAGE_BUFFER, buffer);
+        makeNonResident(GL_SHADER_STORAGE_BUFFER);
+        bindBuf(GL_SHADER_STORAGE_BUFFER, 0);
+        return;
+    }
+    using MakeNamedNonResident = void (APIENTRY *)(GLuint);
+    static auto makeNamedNonResident = reinterpret_cast<MakeNamedNonResident>(wglGetProcAddress("glMakeNamedBufferNonResidentNV"));
+    if (makeNamedNonResident) makeNamedNonResident(buffer);
+}
+
 void Pipeline::configureInstanceResidency(uint32_t chunkSize, uint32_t maxSlots)
 {
     if (chunkSize == 0) chunkSize = 65536u;
@@ -2894,6 +2943,11 @@ void Pipeline::setInstancePoolSlots(uint32_t slots)
     if (newSlots == _instResidency.slotCount && _buffers.instanceSsbo != 0) return;
     const size_t oldPoolBytes = (size_t)_buffers.residentSlots * (size_t)_buffers.chunkSize * sizeof(InstanceRecord);
     const size_t poolBytes = (size_t)newSlots * cs * sizeof(InstanceRecord);
+    // The old pool was made resident at init/rebuild; make it non-resident
+    // before deletion so the driver drops the stale GPU address. The new pool
+    // is re-made resident below.
+    makeBufferNonResidentIfSupported(_bindlessBufferSupported, _buffers.instanceSsbo);
+    _instanceBufferAddr = 0;
     if (_buffers.instanceSsbo) g->glDeleteBuffers(1, &_buffers.instanceSsbo);
     _buffers.instanceSsbo = 0;
     g->glGenBuffers(1, &_buffers.instanceSsbo);

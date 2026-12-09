@@ -2459,3 +2459,80 @@ A/B（离屏 `--frame-hash --benchmark 1 --no-hud`，同机位）：
 ### 52.5 未修（明确延期，见 TODO_REMAINING）
 
 FVM 读取器计数/偏移溢出校验、HUD 缓存键只有实例数、拾取门禁不验命中、交互期代理盒对透明几何实心绘制、bindless 常驻删除前未解除常驻、逐帧 tile 排序不受全驻留短路、MRT 透明混合逐附件、validate 只查主段。
+
+**第 53 轮（2026-12-09）处理状态**：前 5 项已修（见 §53）；wireframe 代理实心绘制实际已在 §52.2 修复；MRT 逐附件混合已修；仅 tile 排序短路与 validate 主段范围保留为开放项（风险低、缺可验证判据，不引入回归）。
+
+## 53. 审核缺陷修复（第 53 轮，2026-12-09）
+
+`7d6d4a7` 拉取后重编译实测 8/8 PASS，针对 §52.5 的延期项做代码级修复。
+原则是每项先写能失败的 RED 验证，再实现，最后确认合法路径哈希不变。
+
+### 53.1 FVM 读取器溢出校验（P0）
+
+`fvm_format.cpp` 的边界检查原本用 `offset + size > fileSize`（uint64）与
+`offset + length > stringSize`（uint32），畸形值可使加法回绕成小数而通过
+检查，随后 `base + offset` 映射越界。`tools/fvm_bounds_test.py` 构造 3 个
+畸形用例（section 偏移回绕、目录偏移回绕、instances 段回绕）：
+
+| 版本 | section-wrap | directory-wrap | instances-wrap |
+|---|---|---|---|
+| 修复前 | exit=0 误判合法 | exit=0xC0000005 访问违例 | exit=0xC0000005 |
+| 修复后 | exit=2 拒绝 | exit=2 拒绝 | exit=2 拒绝 |
+
+所有边界检查改为减法形式（先验 `offset <= limit` 再验 `size <= limit - offset`），
+覆盖 section 目录、section 条目、属性名/值字符串视图、几何名视图。
+合法 stress_310k 深度哈希仍为 `0xbd2e4a53a1eed5a6`。
+
+### 53.2 pick-test 门禁补命中断言（P0）
+
+`run_gates.py` 原断言只看 `eye-drift` + `PASS`；viewer 的 `pickOk` 只验相机
+不动，而 miss 时相机同样不动，会打印 PASS。因此拾取被整体禁用时门禁仍绿。
+
+- viewer：`pickOk` 现要求 `hit && encoded != 0 && depth < 1.0` 且相机零漂移。
+- gate：解析 `encoded=N` 与 `[pick-test] hit|miss`，要求 encoded>0 且 hit。
+
+RED/GREEN：命中 `(640,360)` 为 `PASS` rc=0；必然 miss `(99999,99999)` 为
+`FAIL` rc=1。门禁 pick-test 项 `PASS (encoded=273534, hit)`，总 8/8。
+
+### 53.3 bindless 删除前解除常驻（P1）
+
+`makeBufferResidentIfSupported` 在 init 与 `setInstancePoolSlots` 重建时把
+instanceSsbo/pageTableSsbo 常驻，但删除路径（`setInstancePoolSlots` 换池、
+`release()` 到 `UploadedBuffers::destroy`）未调用 `glMakeBufferNonResidentNV`，
+驱动可保留悬空 GPU 地址。新增对称的 `makeBufferNonResidentIfSupported`
+（bind 与 DSA 两条路径），在两处删除前解驻并清零地址字段。
+`--vram-budget-mb 64` 触发换池路径，depth-hash `0xbd2e4a53a1eed5a6` 不变、无 GL 错误。
+
+### 53.4 HUD SceneGraph 缓存键（P1）
+
+HUD 的 `sgHudFor` 只按 `instanceCount()` 缓存，两个实例数相同的不同模型
+会复用旧场景图。改为 `modelPath + instanceCount` 双键，路径或计数变化即
+重建。`--scene-graph-test` 仍正常（nodes=16651）。
+
+### 53.5 MRT 透明混合逐附件（P2）
+
+MRT 有 3 个附件（color/normal/velocity），原 `glBlendFunc(SRC_ALPHA,
+ONE_MINUS_SRC_ALPHA)` 全局作用，透明几何会把 normal/velocity 一起 alpha
+混合，污染 TAA 运动向量。新增局部 `sceneBlendFunc`：仅当
+`useOffscreen && _mrtEnabled` 且 `glBlendFunci` 可用时，用索引混合只对
+attachment 0 开 alpha 混合、1/2 用 `GL_ONE, GL_ZERO`；非 MRT 保持原全局
+调用逐字节不变。TAA 门禁用例 depth-hash 仍为 `0xb30498aa1713d8fe`。
+
+### 53.6 保留开放项
+
+- **逐帧 tile 排序全驻留短路**：`_orderValid` 短路依赖眼位阈值与节流；
+  排序结果同时被几何 LRU 优先级消费，全激活时贸然短路会改变驻留策略，
+  缺可验证判据，本轮不改。
+- **validate 只查主段**：`validateVisibleCounts` 只读主绘制段的 count/
+  command，rescue/proxy 段未校验。属验证覆盖而非渲染正确性，默认路径
+  已由 frame-hash 与 isolate-test 覆盖，本轮不改。
+
+### 53.7 门禁与文档
+
+- 新增 `tools/fvm_bounds_test.py`（3/3 PASS），建议纳入发布前门禁。
+- `tools/run_gates.py` pick-test 断言加强，8/8 PASS。
+- `docs/TODO_REMAINING.md` 的 TAA 参考哈希由过时的值更新为实测
+  `0xb30498aa1713d8fe`，并注明门禁只验跨运行一致性。
+- 多场景 A/B：临时还原本轮 C++ 改动重建后，S1 motion 20s = `0xfca1e51ca2b5312c`、
+  10M all-tiles motion 20s = `0xbd0fbe1ce0228da4`；恢复本轮改动后逐位一致。
+  说明这两个值与 §31/§28 旧记录不同是 12-05 后 6 个合入提交所致，非本轮回归。
