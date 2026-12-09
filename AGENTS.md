@@ -342,6 +342,26 @@ use the Visual Studio generator.
   validate PASS，落 `assets/output/big/`，生成器 `tools/gen_big_models_fbx.py`。
   删 `bin/` 4 个 IFC 测试 FVM（46 MB）。延期项见 `TODO_REMAINING` 深审行。
 
+- 第 44 轮：索引去重（顶点吞吐）+ GL 4.6 审计（`BENCHMARK §57`）。
+  在 §56 的 Hi-Z 构建侧门控之后，纠正了"1452 draw call 是瓶颈"的误判——S1 的
+  `drawMs` 仅 0.048 ms。分辨率扫描证明 S1 是几何受限（720p/360p/180p 帧率
+  不变），吞吐恒定 2.0–2.5 Gtri/s ≈ 顶点上限。根因：FVM 角点流完全展开
+  （索引恒为 0..N-1，后变换顶点缓存零命中），实测去重空间 44–67%。
+  转换器新增 `dedupIndices()`，按量化后的 (int16 pos, oct-int8 normal,
+  float2 uv) 合并顶点并重映射索引与边索引；默认开启，`--no-index-dedup`
+  回退。因合并顶点持有与原展开顶点完全相同的值，光栅化结果逐位一致。
+  实测（同源双跑）：stress_310k 209.6→281.9 fps（hash 不变）、
+  pipe_network_1m 54.5→76.5 fps（hash 不变）、S1_Combined 同 FBX 双子
+  38.0→56.9 fps / p50 29.1→19.3 ms / 文件 448→331 MB（hash 不变）。
+  替换资产：`stress_310k`、`pipe_network_1m`、`S1_Combined`（原件备份在
+  `build/verify/asset_backup/`）。`run_gates.py` 8/8 PASS，frame-hash
+  `0xbd2e4a53a1eed5a6` 与 TAA `0xb30498aa1713d8fe` 未变。
+  GL 4.6 审计（`BENCHMARK §57.7`）：4.6 面已基本吃满（bindless、
+  MDI、compute、`gl_BaseInstance`、持久映射缓冲区、MRT 逐附件混合），
+  剩余未用项（`glMultiDrawElementsIndirectCount`、`gl_DrawID`、
+  `glClipControl`、DSA、`glTextureView`、`glInvalidateFramebuffer`）
+  均为个位数百分比或纯架构性，实测收益来自数据路径而非 API 版本。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

@@ -30,7 +30,7 @@ zip. Conversion used `tools/ifc2fvm.py --threads 16` on the 32 GB machine.
 | `S1_CurtainWall.fvm` | curtain wall / aluminium frames | E-S1-RWB-VPG-Aluminium kozijnen | 300 / 5,738 | 7.8 MB | 12.9 s | `0x4e6224a1fa4d0eb3` |
 | `S1_Structure.fvm` | structural engineering | O-S1-CON-Structural engineering | 1,508 / 2,647 | 4.9 MB | 6.8 s | `0xc23ef6e32a4a47a4` |
 | `S1_4DConstruction.fvm` | 4D construction sequencing | BIM 4D Blok S1_IFC (63 MB zip) | 3,821 / 16,316 | 18.7 MB | 71.0 s | `0x20d3ba5657d675f3` |
-| `S1_Combined.fvm` | full 42-discipline federation (max real scene) | S1_Combined.zip (1.59 GB IFC) | 25,376 / 140,105 | 229 MB | 630.8 s | `0xb76181ef704587fc` |
+| `S1_Combined.fvm` | full 42-discipline federation (max real scene) | S1_Combined.zip (1.59 GB IFC) | 25,376 / 140,105 | 331 MB | 443.7 s | `0x10d1194714192e30` |
 | `DigitalHub_HZG.fvm` | HVAC / heating system (RWTH) | DigitalHub_FM-HZG_v2.ifc | 937 / 1,795 | 9.0 MB | 11.1 s | `0xedd1209c7773e123` |
 | `DigitalHub_SAN.fvm` | sanitary / drainage system (RWTH) | DigitalHub_FM-SAN_v2.ifc | 669 / 1,034 | 13.6 MB | 42.3 s | `0xed77bfc440988389` |
 

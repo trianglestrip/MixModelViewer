@@ -2670,3 +2670,111 @@ A/B 已证明 `--no-hiz` 对帧率与画面哈希无影响（当前视角零剔�
 深度哈希逐位不变。帧率未提升（原瓶颈本就不是 Hi-Z 构建，见 §55 Present 同步），
 收益在 CPU/驱动提交开销与后续高 draw-call 场景的余量。场景变更失效路径完整，
 运动场景无正确性回归。
+
+## 57. Vertex index dedup (draw-call audit + geometry-bound proof)
+
+### 57.1 Trigger: correcting a wrong assumption
+§56 concluded "S1 draws 1452 per-tile draw calls, that is the next lever". The
+measurement refutes it: `drawMs` for S1_Combined is **0.048 ms** and `cullMs`
+0.091 ms across 377 frames. 1452 MDI calls with one command each cost nothing on
+the CPU. The 1452 calls are `twoPassTransparent` emitting one MDI per
+transparent geometry (1451 of them) - a correctness path for blending order,
+not a bottleneck.
+
+### 57.2 Bound type: geometry, not fill rate
+Resolution sweep on S1_Combined (`--benchmark 4`, offscreen):
+
+| resolution | fps | p50 ms |
+|---|---|---|
+| 1280x720 | 47.2 | 23.58 |
+| 640x360 | 48.8 | 23.56 |
+| 320x180 | 48.7 | 23.56 |
+
+A 16x pixel reduction changes nothing: the frame is **geometry-bound**, not
+fragment-bound. Across the 22-model sweep throughput is a near-constant
+2.0-2.5 Gtri/s (S1 2.49, 1m 2.01, 359k 2.02); at 3 vertices per triangle that is
+6-7.5 Gverts/s - the RTX 2060 SUPER vertex-shader ceiling.
+
+### 57.3 Root cause: the corner stream is fully expanded
+`build/verify/check_index_sharing.py` on the shipped assets: every geometry has
+`unique == indexCount` (ratio 1.00), i.e. indices are `0,1,2,...,N-1`. Each
+triangle shades three fresh vertices, so the post-transform vertex cache never
+hits. Measured dedup headroom (unique pos+normal+uv over references):
+
+| asset | refs | unique | save |
+|---|---|---|---|
+| Hospital_plumb | 109,143 | 42,916 | 60.7% |
+| Revit_Prefab_Concrete | 702,465 | 244,266 | 65.2% |
+| GNI_Model1 | 20,358 | 6,708 | 67.0% |
+| Holter_Tower | 184,746 | 78,600 | 57.5% |
+| City_3dBAG | 51,801 | 24,356 | 53.0% |
+| Hospital_mech | 57,114 | 31,900 | 44.1% |
+
+### 57.4 Change: `dedupIndices()` in the converter (`--index-dedup`, default on)
+Merges identical **quantized** corners (int16 position + oct-encoded int8
+normal + float2 uv) into one vertex and remaps the index buffer and the
+feature-edge pairs. Because the merged vertex holds exactly the values the
+expanded ones held, the rasterized result is **bit-identical** - no baseline
+hash moves. `--no-index-dedup` restores the old output.
+
+### 57.5 Measured effect (same source FBX, only this flag differs)
+
+| model | before | after | depth hash |
+|---|---|---|---|
+| stress_310k | 209.6 fps / p50 4.19 / p95 14.2 ms | **281.9 fps / p50 3.16 / p95 11.0 ms** | `0xbd2e4a53a1eed5a6` both |
+| pipe_network_1m | 54.5 fps / p50 18.10 / p95 55.1 ms | **76.5 fps / p50 12.31 / p95 39.7 ms** | `0x00ecd218e3e47319` both |
+
+stress_310k vertex count 36 -> 24 (1.5x sharing), pipe_network_1m 108 -> 60 per
+geometry (1.8x). Gains: **+34% / +40% fps**, p50 down **25% / 32%**, and the
+p95 spikes shrink because the vertex stage stops being the tail.
+
+### 57.6 Gates
+`assets/output/stress_310k.fvm` and `pipe_network_1m.fvm` were regenerated with
+dedup (originals kept in `build/verify/asset_backup/`). `run_gates.py` **8/8
+PASS**; frame-hash `0xbd2e4a53a1eed5a6` and TAA `0xb30498aa1713d8fe` unchanged;
+validate / isolate / ssao / pick all PASS on the deduped assets.
+
+### 57.7 OpenGL 4.6 audit (why "use more 4.6" is not the remaining lever)
+Already exploited: a true 4.6 core context; `#version 460 core` shaders;
+`glMultiDrawElementsIndirect`; bindless (`GL_ARB_bindless_texture` +
+`GL_NV_shader_buffer_load`, 8 bindless samplers, resident buffer addresses);
+`gl_BaseInstance` (ARB_shader_draw_parameters is core in 4.6); compute cull /
+gather / Hi-Z / SSAO; SSBO page tables; `glBufferStorage` + persistent
+`glMapBufferRange`; `GL_TIME_ELAPSED` timer queries; `glFenceSync` /
+`glClientWaitSync` async readback; MRT with `glBlendFunci` per-attachment
+blending; `glBlitFramebuffer` depth resolve.
+
+Not used, and what each would buy:
+
+| feature | status | expected value here |
+|---|---|---|
+| `glMultiDrawElementsIndirectCount` (4.6 core) | absent | marginal: opaque is already 1 MDI and the count is a fixed `geomTotal`, so the GPU walks a few empty commands |
+| `gl_DrawID` (4.6 core) | absent | marginal: per-draw specialization without a uniform rebind; 1-3 draws per frame |
+| `glClipControl` (4.5) | absent | zero-to-one depth precision only, no throughput |
+| DSA (`glCreateBuffers` / `glNamedBufferStorage`) | absent | CPU-side convenience; allocation happens at load, not per frame |
+| `glTextureView` / depth aliasing instead of the `captureDepth` blit | absent | worth ~1 blit/frame; §56 gating already reduced it to one per static period |
+| `glInvalidateFramebuffer` | absent | a few percent of resolve bandwidth on the offscreen path |
+| `EXT_mesh_shader` (not core 4.6) | absent | the only feature that attacks triangle setup directly, but a full pipeline rewrite |
+
+Conclusion: the 4.6 surface is already covered; the missing entries are
+single-digit-percent or purely architectural. The measured 34-40% came from the
+**data path** (indexed vs expanded geometry), not from a GL version feature.
+
+### 57.8 S1_Combined: same-FBX twin A/B (the headline result)
+The shipped S1 asset came from an older converter (no uv/edges/triColors
+sections), so comparing against it would confound converter drift with dedup.
+Instead the 1.59 GB IFC was tessellated once (`--keep-fbx`, 191.9 MB FBX) and
+converted twice from that identical FBX:
+
+| build | fps | p50 ms | p95 ms | FVM | depth-hash |
+|---|---|---|---|---|---|
+| `--no-index-dedup` | 38.0 | 29.09 | 30.53 | 448.4 MB | `0x10d1194714192e30` |
+| dedup (default) | **56.9** | **19.31** | **21.21** | 330.7 MB | `0x10d1194714192e30` |
+
+**+50% fps, p50 -34%, file -26%, depth hash bit-identical.** This is the first
+change that moves S1_Combined off the 45 fps plateau, and it confirms the 57.2
+diagnosis: the frame was vertex-throughput bound, not fill or draw-call bound.
+The deduped build replaced the shipped `S1_Combined.fvm` (239.3 MB old asset,
+46.2 fps, hash `0xf6fbc1b0c26dad46`, kept in `build/verify/asset_backup/`); the
+new asset also carries the extra uv / edge / triColor sections.
+`run_gates.py` stays 8/8 PASS after the swap.
