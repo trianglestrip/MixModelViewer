@@ -44,6 +44,16 @@ find_library(OPENGL32_LIBRARY opengl32
     HINTS "C:/Program Files (x86)/Windows Kits/10/Lib/10.0.26100.0/um/x64"
     REQUIRED)
 
+# zlib: the vcpkg OSG install already ships it (same zlib1.dll the viewer
+# loads), and the texture pipeline uses it to inflate optional compressed
+# texture sections. Hint the OSG_ROOT instead of find_package: this project is
+# configured without the vcpkg toolchain.
+find_path(ZLIB_INCLUDE_DIR zlib.h HINTS "${OSG_ROOT}/include")
+find_library(ZLIB_LIBRARY zlib HINTS "${OSG_ROOT}/lib")
+if (NOT ZLIB_INCLUDE_DIR OR NOT ZLIB_LIBRARY)
+    message(FATAL_ERROR "zlib not found under ${OSG_ROOT}; it is required for compressed texture sections")
+endif()
+
 add_library(osg_bundle INTERFACE)
 target_include_directories(osg_bundle INTERFACE "${OSG_INCLUDE_DIR}")
 target_link_libraries(osg_bundle INTERFACE ${OSG_LIBS} ${OPENGL32_LIBRARY})
@@ -104,7 +114,10 @@ target_include_directories(gpu_core PUBLIC
 # applied per executable (see below): $<TARGET_FILE_DIR:gpu_core> would
 # resolve to the static library's own directory (build/<config>) and leave
 # the viewers looking for shaders that were never copied there.
-target_link_libraries(gpu_core PUBLIC osg_bundle fvm_core)
+target_link_libraries(gpu_core PUBLIC osg_bundle fvm_core PRIVATE ${ZLIB_LIBRARY})
+if (ZLIB_INCLUDE_DIR)
+    target_include_directories(gpu_core PRIVATE "${ZLIB_INCLUDE_DIR}")
+endif()
 
 # -----------------------------------------------------------------------------
 # fvm_viewer: OSG viewer for .fvm with the ImGui HUD (font panel + UE-style

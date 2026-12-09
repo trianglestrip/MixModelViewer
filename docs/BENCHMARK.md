@@ -2307,3 +2307,58 @@ resolve，帧循环无需额外 pass；拾取仍走独立的 1x1 R32UI FBO。
   gpuMs 仍 15.4 ms，余量 ~1.3 ms）。cap 保留为超预算场景的安全网。
 - 下一步：纹理/材质管线、几何 chunk LRU/VRAM 预算、选择完整性；顶点吞吐
   仍有 ~1.3 ms 余量，可继续做 instance 属性压缩（如 q→mat3 预计算）。
+
+## 50. 2026-12-08：调度 / 驻留 / 纹理管线迭代 A/B 记录汇总（离屏）
+
+> 本节的原始日志（bench_*、gates_* 等数百个 txt）已在汇总后清理；数字取自
+> 当轮实测输出。除注明外均为单次运行，本机噪声较大。所有改动默认路径的
+> frame-hash 保持 `0xbd2e4a53a1eed5a6`。
+
+### 50.1 调度
+
+| 项 | 前 | 后 |
+|---|---|---|
+| 优先级 A/D 细化（stress_310k） | 56.6 fps，p95 17.250 ms | 55.6 fps，p95 17.092 ms |
+| 优先级 A/D 细化（stress_multigeom） | 57.0 fps，p99 32.159 ms | 55.3 fps，p99 26.865 ms |
+| 硬上限（`--max-active 100000`，stress_310k） | 软：active 310,000，drawn 3.61M tris，56.5 fps | 硬：active 99,056，evicted 207，drawn 1.14M tris，56.2 fps |
+| 成本模型面积项（`--cost-budget`，310k） | 43.8 fps，p95 25.0 ms | 52.0 / 52.8 fps，p95 19.3 / 19.8 ms |
+| 成本模型 IO 项（实例池 2 slots） | - | `ioPending=61`；不限池 `ioPending=0` |
+| 成本模型材质项 | - | ferrari `totalCost=126`（≈1.25×）；纹理资产 4（2.0×）；stress 619,852 不变 |
+| cost cap 校准增长 | 达 totalCost 约 47 帧（3%/帧） | 约 4 帧（第 2 个采样点即到位） |
+| `sched` 扫描（303 tiles） | - | 7.5 µs |
+| `sched` 扫描（77.5k tiles） | - | 1.01 ms（约 13 ns/tile） |
+| 实例驻留排序键（77.5k tiles） | `inst_sort` 4.31 ms | 3.40 ms（−21%） |
+| tile→chunk 预计算（stress_310k） | 扫描 288,496 实例/帧 | 282 chunk/帧 |
+| 纹理 touch 预计算（tiled fixture） | 上限 65k 实例扫描 | `scan=1` |
+
+### 50.2 驻留
+
+| 项 | 结果 |
+|---|---|
+| 几何 slab 自动尺寸（12 MB 预算） | 修复前 slab 100.3 MB → 修复后 11.36 MB |
+| 紧预算 LRU（ferrari_split_tiny） | `chunks=65 slots=6 loads=16 evictions=4`，PASS |
+| 驱逐后记录失效 | 1-slot：visible 7775（只画驻留 chunk）；参考模式 slots=8 双 PASS |
+| 优先级感知驱逐 / UV slab | `geom-residency-test` PASS；slab 下 `[tex] active=1` |
+| 实例池 1 slot | `residentChunks=[2]`（按调度优先级而非 chunk id） |
+| 延迟跨帧上传拷贝（`--defer-upload`） | 驻留与同步路径一致（`[2,3]`，uploads=2），`frameUploadMs=0.000`，无收益，默认关闭 |
+| 异步 worker staging | 尝试后回退：`staged=0`，无重叠窗口 |
+
+### 50.3 纹理管线
+
+| 项 | 证据 |
+|---|---|
+| UV / 材质 / 纹理段 + 采样 | 纹理 fixture 离屏可见（min depth 0.9785） |
+| sRGB + mipmap | 颜色哈希稳定；UV 变换 A/B：`0x2a2ebc87d838334a` vs 恒等 `0x4fba923a2124c71c`（同深度哈希） |
+| zlib / BC1 | 与 RGBA8 颜色哈希完全一致 `0x88932e0ba7daa442` |
+| BC7（bc7enc 编码） | 有损但确定 `0xcf80bd1884bf86b5` |
+| 混合格式双数组 | 混合资产与全 RGBA8 参考同为 `0x88932e0ba7daa442` |
+| 逐层纹理池 | 1 层预算：`layers=1/2 resident=[1,]`；512 MB：`2/2` |
+
+### 50.4 门禁与结论
+
+- `python tools/run_gates.py`（离屏，后台）：**14/14 PASS**，含本轮新增的
+  `geom-slab-lru`、`textured-triangle`、`-zlib`、`-bc1`、`-bc7`、
+  `textured-mixed-arrays`、`taa-fixed-frames`、`taa-color-fixed-frames`。
+- `frame-hash stress_310k.fvm` 全程 `0xbd2e4a53a1eed5a6`。
+- 结论：调度、驻留、纹理管线的本地可验证项均已完成并有数据；剩余项需要
+  外部资产（带内嵌纹理的 FBX、pipe_network 大资产）或硬件支持（ASTC）。

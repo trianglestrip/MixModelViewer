@@ -51,6 +51,18 @@ enum SectionKind : uint32_t
     // Optional explicit scene graph: SceneNode records + name blob +
     // per-instance node ids.
     kSectionSceneNodes = 17,
+    // Optional per-vertex texture coordinates (float32, 2 per vertex).
+    // Ranges parallel the geometry table ({first,count} in floats), like edges.
+    kSectionUvRanges = 18,
+    kSectionUvs = 19,
+    // Optional material table (MaterialRecord per material). The geometry ->
+    // material mapping lives in GeometryEntry (pad0).
+    kSectionMaterialTable = 20,
+    // Optional texture table (TextureRecord per texture) + embedded pixels
+    // (RGBA8 rows, tightly packed). MaterialRecord.textureId indexes it;
+    // textureId 0 means "no texture".
+    kSectionTextureTable = 21,
+    kSectionTextureData = 22,
 };
 
 // Header.flags bits. The converter writes them; the viewer reads them to
@@ -163,6 +175,40 @@ struct EdgeRange
 };
 static_assert(sizeof(EdgeRange) == 8, "edge range must stay 8 bytes");
 
+// Minimal material record (optional section kSectionMaterialTable): the first
+// step of the texture pipeline. No texture data is stored yet - textureId
+// indexes a future texture table, baseColor is the fallback shading color.
+struct MaterialRecord
+{
+    float baseColor[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    uint32_t textureId = 0; // index into the texture table; 0 = none
+    uint32_t uvSet = 0;     // which UV set the sampler uses
+    uint32_t flags = 0;
+    uint32_t reserved = 0;
+    // Per-texture UV transform: uv' = uv * uvScale + uvOffset (tiling /
+    // atlas sub-rect). Identity by default.
+    float uvOffset[2] = {0.0f, 0.0f};
+    float uvScale[2] = {1.0f, 1.0f};
+};
+static_assert(sizeof(MaterialRecord) == 48, "material record must stay 48 bytes");
+
+// Texture descriptor (optional section kSectionTextureTable). Pixels live in
+// kSectionTextureData as tightly packed RGBA8 rows (top-left origin). Entry 0
+// is reserved as "no texture" so MaterialRecord.textureId 0 stays meaningful.
+struct TextureRecord
+{
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t dataOffset = 0; // byte offset into the texture data section
+    uint32_t dataBytes = 0;  // stored bytes (RGBA8: w*h*4; zlib: compressed size)
+    // 0 = raw RGBA8 rows, 1 = zlib-compressed RGBA8 (inflates to w*h*4),
+    // 2 = BC1/S3TC sRGB blocks (8 B per 4x4), 3 = BC7/BPTC sRGB blocks
+    // (16 B per 4x4).
+    uint32_t format = 0;
+    uint32_t reserved[3] = {0, 0, 0};
+};
+static_assert(sizeof(TextureRecord) == 32, "texture record must stay 32 bytes");
+
 // Read-only view of one geometry, pointing straight into the mapped file.
 struct GeometryView
 {
@@ -177,6 +223,12 @@ struct GeometryView
     // geometry's vertex slice). Null when the file has no edge section.
     const uint32_t* edges = nullptr;
     size_t edgeCount = 0;
+    // Optional texture coordinates (2 float per vertex) and the material this
+    // geometry uses (index into Model::materialData; 0 = default material).
+    // Both absent/zero for files written before the UV/material sections.
+    const float* uvs = nullptr;
+    size_t uvCount = 0;
+    uint32_t materialId = 0;
     float min[3] = {0, 0, 0};
     float extent[3] = {1, 1, 1};
 };
@@ -272,6 +324,25 @@ public:
         return _triColorRanges && _triColors && _triColorRangeCount == _header.geometryCount;
     }
 
+    // Optional texture coordinates (texture pipeline, first step). Ranges
+    // parallel the geometry table and count floats (2 per vertex).
+    const EdgeRange* uvRanges() const { return _uvRanges; }
+    const float* uvData() const { return _uvs; }
+    size_t uvFloatCount() const { return _uvCount; }
+    bool hasUvs() const
+    {
+        return _uvRanges && _uvs && _uvRangeCount == _header.geometryCount;
+    }
+    // Optional material table (MaterialRecord per material).
+    const MaterialRecord* materialData() const { return _materials; }
+    size_t materialCount() const { return _materialCount; }
+    // Optional texture table + embedded RGBA8 pixels.
+    const TextureRecord* textureData() const { return _textures; }
+    size_t textureCount() const { return _textureCount; }
+    const uint8_t* texturePixels() const { return _texturePixels; }
+    size_t texturePixelBytes() const { return _texturePixelBytes; }
+    bool hasTextures() const { return _textures && _texturePixels && _textureCount > 0; }
+
     // Zero-copy views of the bulk arrays. The pointers point straight into
     // the mapped file; the byte counts describe the whole section.
     const int16_t* positionsBase() const { return _positions; }
@@ -315,6 +386,16 @@ private:
     size_t _triColorRangeCount = 0;
     const uint32_t* _triColors = nullptr;
     size_t _triColorCount = 0;
+    const EdgeRange* _uvRanges = nullptr;
+    size_t _uvRangeCount = 0;
+    const float* _uvs = nullptr;
+    size_t _uvCount = 0; // floats (2 per vertex)
+    const MaterialRecord* _materials = nullptr;
+    size_t _materialCount = 0;
+    const TextureRecord* _textures = nullptr;
+    size_t _textureCount = 0;
+    const uint8_t* _texturePixels = nullptr;
+    size_t _texturePixelBytes = 0;
     PropertyStore _properties;
 };
 
@@ -332,9 +413,13 @@ struct GeometryBuild
     // Feature-edge index pairs (2 local vertex indices per edge). Build-time
     // only: writeModel flattens this into ModelBuild::edgeRanges/edgeIndices.
     std::vector<uint32_t> edges;
+    // Optional texture coordinates, 2 floats per vertex. writeModel derives
+    // the on-disk UV ranges from these sizes.
+    std::vector<float> uvs;
     float min[3] = {0, 0, 0};
     float extent[3] = {1, 1, 1};
     int32_t materialIndex = -1; // source material index (converter only, not serialized)
+    uint32_t materialId = 0;    // serialized into GeometryEntry.pad0
 };
  
 struct PropertyBuild
@@ -367,6 +452,13 @@ struct ModelBuild
     std::vector<SceneNodeRecord> sceneNodes;
     std::string sceneNodeNames;
     std::vector<int32_t> instanceNodeIds;
+    // Optional material table (texture pipeline, first step).
+    std::vector<MaterialRecord> materials;
+    // Optional texture table + embedded RGBA8 pixels. Entry 0 should be a
+    // placeholder ("no texture"); texture data offsets are relative to the
+    // texture data section start.
+    std::vector<TextureRecord> textures;
+    std::vector<uint8_t> textureData;
 };
 
 // Streams the model to disk section by section (never builds a full copy of

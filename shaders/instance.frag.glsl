@@ -6,8 +6,25 @@ flat in uint vInstanceId;
 flat in vec4 vColor;
 flat in uint vTriColorFirst;
 flat in uint vTriColorCount;
+in vec2 vUv;
+flat in uint vTextureId;   // 0 = no texture
+flat in uint vTexturePool; // 0 = RGBA8 array, 1 = compressed array
 in vec4 vClip;
 in vec4 vPrevClip;
+
+// Two texture arrays (GL forbids mixing formats in one object) + one page
+// table each: entry -> resident layer (0xFFFFFFFF = evicted under the VRAM
+// budget). Sampling an evicted entry falls back to the flat color. The
+// material's flags bit 0 selects the pool.
+uniform sampler2DArray uTextures0;
+uniform sampler2DArray uTextures1;
+uniform bool uHasTextures;
+layout(std430, binding = 15) readonly buffer TexturePage0 {
+    uint texturePage0[];
+};
+layout(std430, binding = 16) readonly buffer TexturePage1 {
+    uint texturePage1[];
+};
 
 layout(std430, binding = 9) readonly buffer TriColors {
     uint triColors[];
@@ -137,6 +154,20 @@ void main()
             vec3 lower = srgb.rgb / 12.92;
             vec3 higher = pow((srgb.rgb + 0.055) / 1.055, vec3(2.4));
             baseColor = mix(higher, lower, vec3(cutoff));
+        }
+    }
+    // Texture overrides the flat color when the material references one.
+    // The texture array uses an sRGB internal format, so the hardware already
+    // returns linear values - no manual decode here.
+    if (uHasTextures && vTextureId != 0u) {
+        if (vTexturePool == 0u && vTextureId < texturePage0.length()) {
+            const uint layer = texturePage0[vTextureId];
+            if (layer != 0xFFFFFFFFu)
+                baseColor = texture(uTextures0, vec3(vUv, float(layer))).rgb;
+        } else if (vTexturePool == 1u && vTextureId < texturePage1.length()) {
+            const uint layer = texturePage1[vTextureId];
+            if (layer != 0xFFFFFFFFu)
+                baseColor = texture(uTextures1, vec3(vUv, float(layer))).rgb;
         }
     }
     vec3 albedo = max(baseColor, vec3(0.02));

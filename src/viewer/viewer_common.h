@@ -67,17 +67,27 @@ struct OrbitCamera
         // model ("view flickers while dragging").
         const vec3 dir = glm::normalize(eye() - focus);
         vec3 rightAxis = glm::cross(qyaw * dir, vec3(0.0f, 0.0f, 1.0f));
-        const float rightLen = glm::length(rightAxis);
-        const glm::quat q = (rightLen > 1e-6f)
-            ? glm::angleAxis(dpitch, rightAxis / rightLen) * qyaw
-            : qyaw;
+        float rightLen = glm::length(rightAxis);
+        if (rightLen <= 1e-6f)
+        {
+            // Near the pole cross(offset, up) vanishes. The stable limit is the
+            // azimuthal right vector of the current yaw - using it keeps the
+            // pitch rotation continuous instead of dropping it (which made the
+            // camera jump up/down around vertical).
+            rightAxis = vec3(std::cos(yaw), -std::sin(yaw), 0.0f);
+            rightLen = 1.0f;
+        }
+        const glm::quat q = glm::angleAxis(dpitch, rightAxis / rightLen) * qyaw;
         focus = pivot + q * (focus - pivot);
         const vec3 dirNew = glm::normalize(q * dir);
         // Clamp pitch to avoid pole singularity/gimbal jump.
         constexpr float kMaxPitch = 89.0f * 3.14159265358979323846f / 180.0f;
-        float newPitch = std::asin(std::max(-1.0f, std::min(1.0f, dirNew.z)));
-        newPitch = std::max(-kMaxPitch, std::min(kMaxPitch, newPitch));
-        const float newYaw = std::atan2(dirNew.x, dirNew.y);
+        const float rawPitch = std::asin(std::max(-1.0f, std::min(1.0f, dirNew.z)));
+        const bool pitchClamped = std::fabs(rawPitch) > kMaxPitch;
+        const float newPitch = std::max(-kMaxPitch, std::min(kMaxPitch, rawPitch));
+        // At the clamp, atan2(x, y) is ill-conditioned (both -> 0) and yaw spins:
+        // keep the previous yaw so the orbit stops smoothly at the pole.
+        const float newYaw = pitchClamped ? yaw : std::atan2(dirNew.x, dirNew.y);
         const float cp = std::cos(newPitch);
         const vec3 clampedDir(cp * std::sin(newYaw), cp * std::cos(newYaw), std::sin(newPitch));
         const float pivotDist = glm::length(focus - pivot);

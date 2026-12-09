@@ -118,6 +118,7 @@ flowchart TD
 - `--vram-budget-mb N` / `--vram-budget-auto` : VRAM budget (auto uses NVX 60% available); caps instance pool
 - `--chunk-load-budget N` : per-frame instance-chunk upload budget (defer missing chunks)
 - `--hiz-retest` / `--hiz-retest-max N` : Hi-Z rejected-tile second-pass retest (default off)
+- `--offscreen` : pbuffer 离屏上下文（不弹出窗口、无 HUD/输入），用于后台/CI 测试；深度哈希与窗口模式一致
 - `--taa` : minimal TAA resolve (default off; enables MRT/offscreen)
 - `--select-node-id N` / `--hide-node-id N` / `--isolate-node-id N` : scene-graph node ops
 - `--scene-graph-test --select-node-test --node-ops-test` : scene-graph gates

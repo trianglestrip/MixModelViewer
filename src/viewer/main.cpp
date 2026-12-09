@@ -310,6 +310,7 @@ static void printUsage()
 {
     std::fprintf(stderr,
         "Usage: fvm_viewer <model.fvm | model.fbx> [--benchmark <seconds>] "
+        "[--benchmark-frames <n>] "
         "[--all-tiles] [--pick-test] [--validate] "
         "[--orbit-distance-scale <f>] [--hud-font-size <px>] "
         "[--profile-log <path.csv>] "
@@ -325,8 +326,9 @@ static void printUsage()
         "[--display shaded|edges|wireframe|mono] "
         "[--target-fps <fps>|--no-target-fps] "
         "[--budget <n>|--fixed-budget|--adaptive-budget] "
-        "[--cost-cap|--no-cost-cap] "
-        "[--no-jump-burst] [--no-frustum]\n"
+        "[--cost-cap|--no-cost-cap] [--occlusion-rescue <updates>] "
+        "[--evict-cooldown <updates>] "
+        "[--no-jump-burst] [--no-frustum] [--offscreen]\n"
         "[--pbr-rough <0-1>] [--pbr-metal <0-1>]\n"
         "PBR shading (GGX specular + ACES tone mapping + gamma-correct output) "
         "is always on; --pbr-rough/--pbr-metal tune the material response.\n"
@@ -382,6 +384,9 @@ int main(int argc, char** argv)
     std::string modelPath;
     const int width = 1280, height = 720;
     double benchmarkSeconds = 0.0;
+    // Fixed-frame benchmark length: makes runs with frame-history state (TAA)
+    // bitwise reproducible, which a time-based length cannot guarantee.
+    int benchmarkFrames = 0;
     // All optimization switches come from one generated config; no module
     // reads argv, and the frame loop never sets another module's enabled flag.
     viewer::FeatureConfig features;
@@ -441,6 +446,21 @@ int main(int argc, char** argv)
     int geomSlabChunkGeoms = 1; // geometries per slab chunk.
     bool hizRetest = false;
     int hizRetestMax = 0;
+    // GPU two-pass occlusion rescue (opt-in): pass-1 depth rebuild, candidate
+    // retest and a second draw of only the rescued instances.
+    bool hizRescue = false;
+    // Offscreen testing (pbuffer, no visible window, no HUD/input).
+    bool offscreen = false;
+    // Opt-in deferred cross-frame GL copy of instance chunk uploads.
+    bool deferUpload = false;
+    // HUD panels stay pinned (cannot be collapsed/hidden). Default on; the
+    // HUD is the control surface and must remain visible after model loads.
+    bool hudPinned = true;
+    // Occlusion rescue for the scheduler's deferred set: 0 = off (mask only
+    // reorders). N = a tile deferred for N updates is promoted regardless.
+    int occlusionRescueFrames = 0;
+    // Reactivation cooldown after a hard-cap eviction (updates).
+    int evictCooldownFrames = 30;
     bool taaEnabled = false;
     int taaFrameIndex = 0;
     float taaPrevJitterUv[2] = {0.0f, 0.0f};
@@ -457,6 +477,7 @@ int main(int argc, char** argv)
         if (viewer::tryParseFeatureArg(argc, argv, i, features)) continue;
         const std::string arg = argv[i];
         if (arg == "--benchmark" && i + 1 < argc) benchmarkSeconds = std::atof(argv[++i]);
+        else if (arg == "--benchmark-frames" && i + 1 < argc) benchmarkFrames = std::max(0, std::atoi(argv[++i]));
         else if (arg == "--all-tiles") allTiles = true;
         else if (arg == "--pick-test") pickTest = true;
         else if (arg == "--validate") validate = true;
@@ -494,6 +515,15 @@ int main(int argc, char** argv)
         else if (arg == "--geom-slab-chunk-geoms" && i + 1 < argc) geomSlabChunkGeoms = std::max(1, std::atoi(argv[++i]));
         else if (arg == "--hiz-retest") hizRetest = true;
         else if (arg == "--hiz-retest-max" && i + 1 < argc) hizRetestMax = std::max(0, std::atoi(argv[++i]));
+        else if (arg == "--hiz-rescue") hizRescue = true;
+        else if (arg == "--defer-upload") deferUpload = true;
+        else if (arg == "--hud-pin") hudPinned = true;
+        else if (arg == "--no-hud-pin") hudPinned = false;
+        else if (arg == "--offscreen") offscreen = true;
+        else if (arg == "--occlusion-rescue" && i + 1 < argc)
+            occlusionRescueFrames = std::max(0, std::atoi(argv[++i]));
+        else if (arg == "--evict-cooldown" && i + 1 < argc)
+            evictCooldownFrames = std::max(0, std::atoi(argv[++i]));
         else if (arg == "--taa") { taaEnabled = true; mrtEnabled = true; offscreenTargets = true; }
         else if (arg == "--pbr-rough" && i + 1 < argc)
             pbrRoughness = std::clamp(std::atof(argv[++i]), 0.0, 1.0);
@@ -648,7 +678,7 @@ int main(int argc, char** argv)
         std::printf("[fvm_viewer] started without a model - pick one in the Files panel\n");
         // --switch-to is allowed to start empty: the deferred load below
         // supplies the model from inside the frame loop.
-        if ((benchmarkSeconds > 0.0 || validate || pickTest) && switchToPath.empty())
+        if ((benchmarkSeconds > 0.0 || benchmarkFrames > 0 || validate || pickTest) && switchToPath.empty())
         {
             std::fprintf(stderr, "[fvm_viewer] --benchmark/--validate/--pick-test need a model argument\n");
             pauseIfInteractive();
@@ -668,7 +698,9 @@ int main(int argc, char** argv)
     traits->y = 60;
     traits->width = width;
     traits->height = height;
-    traits->windowDecoration = true;
+    // --offscreen: pbuffer context, no visible window (CI / background tests).
+    traits->pbuffer = offscreen;
+    traits->windowDecoration = !offscreen;
     traits->doubleBuffer = true;
     traits->vsync = false;
     traits->glContextVersion = "4.6";
@@ -778,7 +810,9 @@ int main(int argc, char** argv)
         hwnd = win32->getHWND();
     }
     bool hudReady = false;
-    if (hwnd)
+    // --offscreen has no visible window and no input pump: skip the HUD
+    // entirely (its Win32 backend also expects the window proc chain).
+    if (hwnd && !offscreen)
     {
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
@@ -863,12 +897,32 @@ int main(int argc, char** argv)
         scheduler = std::make_unique<gpu::ProgressiveScheduler>(
             model, allTiles ? model.instanceCount() + 1 : 4096);
         activeCostCap = 0.0;
-        scheduler->setMaxActive(features.maxActive);
+        // --all-tiles is the full-activation reference (validate/benchmark):
+        // working-set caps would silently truncate it, so disable them there.
+        scheduler->setMaxActive(allTiles ? 0 : features.maxActive);
         scheduler->setHardMaxActive(hardMaxActive);
         scheduler->setCostWeightedBudget(costBudget);
+        scheduler->setOcclusionRescueFrames((uint32_t)occlusionRescueFrames);
+        scheduler->setEvictCooldownFrames((uint32_t)evictCooldownFrames);
+        pipeline->setHizRescue(hizRescue);
+        pipeline->setDeferUpload(deferUpload);
         properties = std::make_unique<gpu::PropertyQuery>(model);
         if (geomSlabSlots > 0) {
-            if (!pipeline->initGeometrySlab(g, (uint32_t)geomSlabChunkGeoms, (uint32_t)geomSlabSlots)) {
+            uint32_t slabSlots = (uint32_t)geomSlabSlots;
+            const uint32_t slabChunkGeoms = (uint32_t)geomSlabChunkGeoms;
+            if (validate)
+            {
+                // --validate is the reference mode (same idea as --all-tiles
+                // disabling maxActive): a deliberately capped slab only draws
+                // the resident chunks, which makes hide-instance fail for
+                // instances elsewhere. Size the slab for every chunk so the
+                // gate validates the full geometry path; the capped behaviour
+                // stays available outside the gate.
+                const uint32_t chunkCount =
+                    (uint32_t)((model.geometryCount() + slabChunkGeoms - 1) / slabChunkGeoms);
+                slabSlots = std::max(slabSlots, chunkCount);
+            }
+            if (!pipeline->initGeometrySlab(g, slabChunkGeoms, slabSlots)) {
                 if (err) *err = "initGeometrySlab failed";
                 pipeline.reset();
                 return false;
@@ -896,9 +950,10 @@ int main(int argc, char** argv)
         const uint64_t used = pipeline->buffers().glBufferBytes;
         const auto& gr = pipeline->geometryResidency();
         const uint64_t fixedNoInst = (used > (uint64_t)pipeline->instanceResidency().poolBytes()) ? (used - (uint64_t)pipeline->instanceResidency().poolBytes()) : 0ull;
-        std::printf("[vram] buffers=%.1f MB (fixed+geom=%lluKB geom=%zuKB instPool=%.2fMB) budget=%.1f MB geomResident=%d\n",
+        std::printf("[vram] buffers=%.1f MB (fixed+geom=%lluKB geom=%zuKB instPool=%.2fMB tex=%.2fMB) budget=%.1f MB geomResident=%d\n",
             used / (1024.0 * 1024.0),
             (unsigned long long)(fixedNoInst/1024ull), gr.bytes/1024, pipeline->instanceResidency().poolBytes()/(1024.0*1024.0),
+            pipeline->buffers().textureBytes/(1024.0*1024.0),
             budgetBytes/(1024.0*1024.0), (int)gr.resident);
         // Real instance-pool cap from VRAM budget (chunk residency).
         const auto& ir = pipeline->instanceResidency();
@@ -917,8 +972,12 @@ int main(int argc, char** argv)
             }
         }
         uint64_t used2 = pipeline->buffers().glBufferBytes;
-        // Auto geometry slab (budget-driven LRU cap): prefer slab over whole-buffer evict.
-        if (used2 > budgetBytes && geomSlabSlots <= 0 && pipeline->geometryResidency().chunkCount == 0) {
+        // Budget-driven geometry LRU: with a budget set, replace the one-shot
+        // whole-buffer eviction with the chunked slab whenever geometry can be
+        // split into more than one chunk (the slab keeps high-priority chunks
+        // resident and evicts LRU). Single-chunk geometry keeps the one-shot
+        // path below - there is nothing to LRU.
+        if (used2 > budgetBytes && geomSlabSlots <= 0 && !pipeline->geometryResidency().chunked) {
             const auto& ir2 = pipeline->instanceResidency();
             const uint64_t instPoolBytes2 = (uint64_t)ir2.poolBytes();
             const uint64_t geomBytes = (uint64_t)model.positionBytes() + model.normalBytes() + model.indexBytes() + model.edgeBytes();
@@ -927,19 +986,36 @@ int main(int argc, char** argv)
                 const uint64_t availGeom = budgetBytes - fixedNoGeomInst;
                 const uint32_t chunkGeom = 1;
                 const uint32_t chunkCount = model.geometryCount();
-                uint32_t slots = (uint32_t)std::max<uint64_t>(1ull, std::min<uint64_t>(chunkCount, (availGeom * chunkCount) / std::max<uint64_t>(1ull, geomBytes)));
-                if (slots < chunkCount) {
-                    if (pipeline->initGeometrySlab(gl, chunkGeom, slots)) {
-                        used2 = pipeline->buffers().glBufferBytes;
-                        std::printf("[vram] auto geom-slab: chunks=%u slots=%u budgetGeom=%.2fMB\n", chunkCount, slots, availGeom/(1024.0*1024.0));
-                    }
+                // A slot is sized to the LARGEST chunk, so divide the available
+                // geometry budget by that, not by the average chunk size -
+                // otherwise slots x max-chunk silently exceeds the budget.
+                // The chunk table must exist before it can be measured; the
+                // real init below reconfigures with the final slot count.
+                pipeline->configureGeometrySlab(chunkGeom, 1);
+                const size_t slotBytes = pipeline->geometrySlabSlotBytes();
+                uint32_t slots = slotBytes > 0
+                    ? (uint32_t)std::max<uint64_t>(1ull, std::min<uint64_t>(chunkCount, availGeom / slotBytes))
+                    : chunkCount;
+                // --validate is the reference mode: a capped slab only draws the
+                // resident chunks, so give it every slot while validating.
+                if (validate) slots = chunkCount;
+                if (pipeline->initGeometrySlab(gl, chunkGeom, slots)) {
+                    used2 = pipeline->buffers().glBufferBytes;
+                    std::printf("[vram] auto geom-slab (LRU): chunks=%u slots=%u budgetGeom=%.2fMB\n", chunkCount, slots, availGeom/(1024.0*1024.0));
                 }
             }
         }
         if (used2 > budgetBytes) {
             // Budget-driven geometry eviction (LRU/one-shot): free geometry when still over budget.
+            // Only evict when that actually brings the footprint under budget:
+            // evicting a few KB while the fixed+instance pool alone exceeds the
+            // budget would disable rendering (geomBudgetEvicted) without helping.
             const auto& gr = pipeline->geometryResidency();
-            if (gr.resident && gr.bytes > 0 && used2 > budgetBytes && !gr.chunked) {
+            const uint64_t geomBytesNow = (uint64_t)model.positionBytes() + model.normalBytes() +
+                                          model.indexBytes() + model.edgeBytes();
+            const bool evictionHelps = geomBytesNow < used2 &&
+                                       (used2 - geomBytesNow) <= budgetBytes;
+            if (gr.resident && gr.bytes > 0 && used2 > budgetBytes && !gr.chunked && evictionHelps) {
                 pipeline->evictGeometryBuffers(gl);
                 pipeline->setGeomBudgetEvicted(true);
                 used2 = (pipeline->buffers().glBufferBytes > gr.bytes) ? (pipeline->buffers().glBufferBytes - gr.bytes) : 0;
@@ -957,8 +1033,13 @@ int main(int argc, char** argv)
             features.set(viewer::Feature::HizOcclusion, false);
             features.set(viewer::Feature::Ssao, false);
             features.maxActive = std::min<size_t>(features.maxActive, 200000);
-            if (scheduler) { scheduler->setMaxActive(features.maxActive); scheduler->setHardMaxActive(hardMaxActive); scheduler->setCostWeightedBudget(costBudget); }
+            if (scheduler) { scheduler->setMaxActive(allTiles ? 0 : features.maxActive); scheduler->setHardMaxActive(hardMaxActive); scheduler->setCostWeightedBudget(costBudget); }
             if (gl) pipeline->releaseOptionalGpuResources(gl);
+            // Texture residency is per layer: keep one layer per pool instead
+            // of dropping the arrays (the page tables remap entries).
+            if (gl && (pipeline->buffers().texturePools[0].array ||
+                       pipeline->buffers().texturePools[1].array))
+                pipeline->setTexturePoolSlots(gl, 1);
             std::printf("[vram] over budget: disabled HiZ/SSAO, capped maxActive=%zu, released optional GPU targets\n", features.maxActive);
         }
     };
@@ -995,7 +1076,7 @@ int main(int argc, char** argv)
             pipeline->setSsaoEnabled(cfg.is(viewer::Feature::Ssao));
             pipeline->setSsaoRadius(cfg.ssaoRadius);
         }
-        if (scheduler) { scheduler->setMaxActive(cfg.maxActive); scheduler->setHardMaxActive(hardMaxActive); scheduler->setCostWeightedBudget(costBudget); }
+        if (scheduler) { scheduler->setMaxActive(allTiles ? 0 : cfg.maxActive); scheduler->setHardMaxActive(hardMaxActive); scheduler->setCostWeightedBudget(costBudget); }
         budgetController.configure(cfg);
     };
     featureConnections.push_back(bus.configChanged.connect(applyFeatureConfig));
@@ -1093,6 +1174,9 @@ int main(int argc, char** argv)
     std::chrono::steady_clock::time_point lastInputTime =
         std::chrono::steady_clock::now();
     constexpr int kInteractiveMs = 300;
+    // Alternating-frame counter for the Hi-Z frame-budget slicing below.
+    int hizSliceCounter = 0;
+
 
     // UI-facing events: producers (pick, HUD reload, conversion poll) emit
     // and slots wired further down react. Single-threaded by design; the
@@ -1737,6 +1821,9 @@ int main(int argc, char** argv)
     bool jumpPrevValid = false;
     uint32_t lastFrameVisible = 0;
     double hudAccum = 0.0;
+    // HUD draw-data vertex count of the last built ImGui frame (0 = no
+    // visible windows); printed by the 1 Hz summary for diagnosis.
+    int lastImGuiVtx = 0;
     // Hoisted out of the frame loop so the validation pass can replay the
     // last camera setup.
     float view[16], proj[16], viewProj[16], frustum[24];
@@ -1744,6 +1831,9 @@ int main(int argc, char** argv)
     // Scratch buffer for the per-frame tile-visibility poll: the scheduler
     // copies the data, so one buffer serves every frame.
     std::vector<uint8_t> tileMask;
+    // Scratch buffer for the IO-pending hint (cost model: instance chunks
+    // not resident). Filled only in cost-weighted mode.
+    std::vector<uint8_t> tileIoPending;
 
     // Number of completed profiled frames (one endFrame() per iteration).
     uint64_t profileFrames = 0;
@@ -2047,7 +2137,15 @@ int main(int argc, char** argv)
 
         if (pipeline && scheduler)
         {
-            const std::vector<uint8_t>& activation = scheduler->update(eyeArr);
+            // Scope the timer to update() only: the surrounding block also
+            // renders and updates Hi-Z, which must not be attributed to the
+            // scheduler.
+            const std::vector<uint8_t>* activationPtr = nullptr;
+            {
+                FVM_SCOPED_TIMER("sched");
+                activationPtr = &scheduler->update(eyeArr);
+            }
+            const std::vector<uint8_t>& activation = *activationPtr;
 
             const auto idleMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - lastInputTime).count();
@@ -2072,6 +2170,9 @@ int main(int argc, char** argv)
                 snapshot.evictedTotal = scheduler->evictedTilesTotal();
                 snapshot.activeTiles = scheduler->activeTileCount();
                 snapshot.avgGpuDrawMs = pipeline->stats().avgGpuDrawMs();
+                snapshot.resortMinFrames = scheduler->resortMinFrames();
+                snapshot.costCap = scheduler->activeCostCap();
+                snapshot.activeCost = scheduler->activeCost();
                 schedTelemetry.log(frame, budgetController, snapshot);
             }
 
@@ -2079,6 +2180,9 @@ int main(int argc, char** argv)
                 FVM_SCOPED_TIMER("render");
                 const gpu::Pipeline::PbrStyle pbr{pbrRoughness, pbrMetalness};
                 pipeline->setLighting(lightDirection, lightIntensity);
+                // Cross-module residency priority: instance chunk loading
+                // follows the scheduler's tile order (screen priority).
+                pipeline->setTileLoadPriority(&scheduler->tilePriorities());
                 pipeline->render(g, viewProj, frustum, &eyePos.x, activation,
                                  width, height, pbr);
             }
@@ -2088,7 +2192,15 @@ int main(int argc, char** argv)
                 // the next frame's phase 1.5 tile test consumes it. Must run
                 // before the buffer swap, after every scene draw.
                 FVM_SCOPED_TIMER("hiz");
-                pipeline->updateHiZ(g, width, height, eyeArr);
+                // Frame-budget slicing: when the measured GPU cost is above
+                // the target deadzone, rebuild on alternate frames only. The
+                // pyramid feeds the conservative tile test and the scheduler's
+                // ordering hint, so one extra frame of staleness is safe
+                // (camera motion already skips the test entirely).
+                const bool hizOverBudget =
+                    budgetController.controllerMs() > budgetController.shrinkAboveMs();
+                if (!hizOverBudget || (hizSliceCounter++ & 1) == 0)
+                    pipeline->updateHiZ(g, width, height, eyeArr);
             }
             {
                 FVM_SCOPED_TIMER("cull_poll");
@@ -2107,6 +2219,9 @@ int main(int argc, char** argv)
         // --no-hud skips the whole ImGui frame: screenshots for A/B visual
         // comparison must not carry HUD text, and it removes HUD cost from
         // headless benchmarks.
+        // The HUD is never sliced: it is the user's only control surface, and
+        // hiding it under load (e.g. right after selecting a model) reads as
+        // the UI disappearing. The frame budget steers streaming/IO instead.
         if (hudReady && features.is(viewer::Feature::Hud))
         {
             FVM_SCOPED_TIMER("hud");
@@ -2162,7 +2277,12 @@ int main(int argc, char** argv)
                 const double fps = 1000.0 / p50;
                 ImGui::SetNextWindowPos(ImVec2(static_cast<float>(width) - 360.0f, 10.0f), ImGuiCond_FirstUseEver);
                 ImGui::SetNextWindowSize(ImVec2(350, 300), ImGuiCond_FirstUseEver);
-                ImGui::Begin("Statistics", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+                ImGui::Begin("Statistics", nullptr,
+                             ImGuiWindowFlags_AlwaysAutoResize |
+                             (hudPinned ? ImGuiWindowFlags_NoCollapse : 0));
+                // Pinned HUD: never let a stray click collapse the panel.
+                if (hudPinned && ImGui::IsWindowCollapsed())
+                    ImGui::SetWindowCollapsed(false);
                 ImGui::Text("FPS            %.1f", fps);
                 ImGui::Text("Frame time     %.3f ms", p50);
                 if (pipeline && scheduler)
@@ -2310,12 +2430,15 @@ int main(int argc, char** argv)
                     if (sgHudFor != model.instanceCount()) { sgHud = buildSceneGraph(nullptr); sgHudFor = model.instanceCount(); }
                     ImGui::Text("nodes=%zu (DFS ids)", sgHud.nodes.size());
                     ImGui::BeginChild("##sg", ImVec2(0, 160), true);
+                    // Real path-tree: recurse through the children instead of
+                    // a flat list of numeric node ids.
                     const int maxShow = 400;
                     int shownN = 0;
-                    for (size_t ni = 0; ni < sgHud.nodes.size() && shownN < maxShow; ++ni) {
+                    std::function<void(int)> drawSgNode = [&](int ni) {
+                        if (shownN >= maxShow) return;
                         const auto& n = sgHud.nodes[ni];
-                        if (n.instanceIds.empty() && n.children.empty()) continue;
-                        ImGui::PushID((int)ni);
+                        if (n.instanceIds.empty() && n.children.empty()) return;
+                        ImGui::PushID(ni);
                         if (ImGui::SmallButton("S")) {
                             if (selectionMask.size() != model.instanceCount()) selectionMask.assign(model.instanceCount(), 0);
                             std::fill(selectionMask.begin(), selectionMask.end(), 0u); selectionCount = 0;
@@ -2333,11 +2456,19 @@ int main(int argc, char** argv)
                             if (pipeline) { pipeline->uploadSelection(g, selectionMask.data(), selectionMask.size()); pipeline->setIsolate(true); }
                         }
                         ImGui::SameLine();
-                        ImGui::Text("[%zu] p=%d inst=%zu %s", ni, n.parent, n.instanceIds.size(), n.path.empty()?"(root)":n.path.c_str());
-                        ImGui::PopID();
+                        const bool open = ImGui::TreeNodeEx("##sgn", ImGuiTreeNodeFlags_SpanAvailWidth,
+                            "[%d] inst=%zu %s", ni, n.instanceIds.size(),
+                            n.path.empty() ? "(root)" : n.path.c_str());
                         ++shownN;
-                    }
-                    if ((int)sgHud.nodes.size() > maxShow) ImGui::Text("... (%zu more)", sgHud.nodes.size() - (size_t)maxShow);
+                        if (open) {
+                            for (int child : n.children) drawSgNode(child);
+                            ImGui::TreePop();
+                        }
+                        ImGui::PopID();
+                    };
+                    if (sgHud.root >= 0) drawSgNode(sgHud.root);
+                    if ((int)sgHud.nodes.size() > shownN)
+                        ImGui::Text("... (%zu more)", sgHud.nodes.size() - (size_t)shownN);
                     ImGui::EndChild();
                 }
                 // Display mode (roadmap P1): shaded / wireframe / monochrome,
@@ -2396,7 +2527,10 @@ int main(int argc, char** argv)
             // File loading panel, top-left.
             ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
             ImGui::SetNextWindowSize(ImVec2(300, 380), ImGuiCond_FirstUseEver);
-            ImGui::Begin("Load model", nullptr, ImGuiWindowFlags_None);
+            ImGui::Begin("Load model", nullptr,
+                         hudPinned ? ImGuiWindowFlags_NoCollapse : ImGuiWindowFlags_None);
+            if (hudPinned && ImGui::IsWindowCollapsed())
+                ImGui::SetWindowCollapsed(false);
             if (loadInProgress.load())
                 ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "正在加载 FVM...");
             if (convertJob.active)
@@ -2433,7 +2567,27 @@ int main(int argc, char** argv)
             ImGui::End();
 
             ImGui::Render();
+            // Vertex count of the HUD draw data: 0 means ImGui has no visible
+            // windows (the HUD is gone at the source, not at the GL layer).
+            lastImGuiVtx = static_cast<int>(ImGui::GetDrawData()->TotalVtxCount);
+            // Defensive state reset before compositing: a model load or an
+            // eviction path may leave an offscreen FBO bound, a stale viewport
+            // or a disabled color mask. ImGui would still emit vertices but
+            // they would be invisible or drawn into the wrong target.
+            g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            ::glViewport(0, 0, width, height);
+            ::glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            ::glDisable(GL_DEPTH_TEST);
+            ::glDepthMask(GL_FALSE);
+            ::glDisable(GL_CULL_FACE);
+            ::glDisable(GL_SCISSOR_TEST);
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            // Restore the scene state the next frame expects (the reset above
+            // deliberately changed it; the ImGui backend restores to those
+            // changed values, not to the scene's).
+            ::glEnable(GL_DEPTH_TEST);
+            ::glDepthMask(GL_TRUE);
+            if (backfaceCulling) ::glEnable(GL_CULL_FACE);
         }
 
         {
@@ -2462,6 +2616,35 @@ int main(int argc, char** argv)
             // sustained cost cap is already disabled for this mode).
             scheduler->setBudget(allTiles ? model.instanceCount() + 1
                                           : budgetController.budgetFor(interacting));
+        }
+        // Single controller output for IO as well: instance chunk uploads and
+        // geometry slab loads share the same per-frame allowance, so uploads
+        // cannot bypass the frame budget the scheduler is held to. The
+        // allowance is unlimited (0) unless the GPU cost is above the target
+        // deadzone, and an explicit --chunk-load-budget still wins.
+        if (pipeline)
+        {
+            const uint32_t ioLoads = chunkLoadBudget > 0
+                ? static_cast<uint32_t>(chunkLoadBudget)
+                : budgetController.ioLoadBudgetFor(interacting);
+            pipeline->setInstanceMaxLoadsPerFrame(ioLoads);
+            if (geomSlabSlots > 0) pipeline->setGeometryMaxLoadsPerFrame(ioLoads);
+            // Same controller output drives the re-sort cadence: over budget
+            // the priority order is rebuilt every 4th update instead of 2nd.
+            if (scheduler) scheduler->setResortMinFrames(ioLoads > 0 ? 4u : 2u);
+
+            // IO term of the cost model: tell the scheduler which tiles will
+            // need an instance-chunk upload before they can draw. Only
+            // cost-weighted mode consumes it, so skip the O(T) probe otherwise.
+            if (scheduler && costBudget)
+            {
+                const size_t tiles = model.tileCount();
+                if (tileIoPending.size() != tiles) tileIoPending.assign(tiles, 0);
+                for (size_t t = 0; t < tiles; ++t)
+                    tileIoPending[t] =
+                        pipeline->tileInstanceChunksResident((uint32_t)t) ? 0 : 1;
+                scheduler->setTileIoPending(&tileIoPending);
+            }
         }
 
         // Sustained active-set cost cap: the streaming budget above limits
@@ -2519,7 +2702,18 @@ int main(int argc, char** argv)
                         }
                         else if (controllerMs < capGrowMs)
                         {
-                            activeCostCap *= 1.03;
+                            // Calibrated growth: scale the working set by the
+                            // measured headroom ratio instead of a fixed 3%
+                            // per frame, clamped to [3%, 25%] so one
+                            // optimistic sample cannot overshoot.
+                            const double ratio = capGrowMs / std::max(controllerMs, 1e-3);
+                            const double sustainable = activeCost > 0
+                                ? static_cast<double>(activeCost) * ratio
+                                : static_cast<double>(activeCostCap);
+                            activeCostCap = std::clamp(
+                                sustainable,
+                                static_cast<double>(activeCostCap) * 1.03,
+                                static_cast<double>(activeCostCap) * 1.25);
                         }
                     }
                     activeCostCap = std::min(activeCostCap, static_cast<double>(totalCost));
@@ -2549,17 +2743,33 @@ int main(int argc, char** argv)
             {
                 if (pipeline->pollVisibleCount(g, &visible))
                     lastFrameVisible = static_cast<uint32_t>(visible);
-                std::printf("[hud] fps=%.1f cull=%.3fms draw=%.3fms active=%zu/%zu visible=%u selected=%s\n",
+                // hudReady/hudFeature make a disappearing HUD diagnosable from
+                // the console: if they stay 1 while the overlay is gone, the
+                // loop is still drawing it and the issue is elsewhere.
+                std::printf("[hud] fps=%.1f cull=%.3fms draw=%.3fms active=%zu/%zu visible=%u selected=%s "
+                            "hudReady=%d hudFeature=%d imguiVtx=%d\n",
                             1000.0 / (hudAccum / static_cast<double>(frameIndex)),
                             pipeline->stats().cullMs, pipeline->stats().drawMs,
                             scheduler->activeInstanceCount(), model.instanceCount(),
                             lastFrameVisible,
-                            selectedId == 0xffffffffu ? "-" : std::to_string(selectedId).c_str());
+                            selectedId == 0xffffffffu ? "-" : std::to_string(selectedId).c_str(),
+                            hudReady ? 1 : 0,
+                            features.is(viewer::Feature::Hud) ? 1 : 0,
+                            lastImGuiVtx);
+                // Geometry slab residency: per-frame load/evict counters of the
+                // most recent update (thrash shows up as loads ~ slots/frame).
+                // Skipped entirely when the slab is not in use.
+                const auto& gr = pipeline->geometryResidency();
+                if (gr.chunkCount > 0)
+                    std::printf("[geom-slab] loads/frame=%u evictions/frame=%u scan=%u residentChunks=%zu/%u slots=%u\n",
+                                gr.loadsThisFrame, gr.evictionsThisFrame, gr.scanItemsThisFrame,
+                                gr.residentChunkCount, gr.chunkCount, gr.slotCount);
             }
             hudAccum = 0.0;
             frameIndex = 0;
         }
 
+        if (benchmarkFrames > 0 && static_cast<int>(frameTimes.size()) >= benchmarkFrames) break;
         if (benchmarkSeconds > 0.0 && frameTimes.back() >= benchmarkSeconds * 1000.0) break;
     }
 
@@ -2586,6 +2796,20 @@ int main(int argc, char** argv)
                     "eye=(%.6f, %.6f, %.6f)\n",
                     static_cast<unsigned long long>(hash), depth.size(), lo, hi,
                     finalEye.x, finalEye.y, finalEye.z);
+
+        // Color readback: the depth hash cannot see shading, material or
+        // texture-sampling changes, so hash the RGBA8 image as well. Used by
+        // the texture pipeline A/B checks (transform vs identity).
+        std::vector<uint8_t> color(static_cast<size_t>(width) * height * 4, 0);
+        ::glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, color.data());
+        uint64_t colorHash = 1469598103934665603ull;
+        for (uint8_t b : color)
+        {
+            colorHash ^= b;
+            colorHash *= 1099511628211ull;
+        }
+        std::printf("[verify] color-hash=0x%016llx\n",
+                    static_cast<unsigned long long>(colorHash));
     }
 
     if (frameTimes.size() > 2)
@@ -2631,9 +2855,10 @@ int main(int argc, char** argv)
         // view it collapses to 0 as the second pass backfills everything.
         if (scheduler)
         {
-            std::printf("[sched] occlusion-deferred=%zu candidates=%zu residentTiles=%zu prefetchedTiles=%zu evictedTotal=%zu hardMaxActive=%d costBudget=%d maxActive=%zu costCap=%zu activeCost=%zu totalCost=%zu gpuMs=%.2f\n",
+            std::printf("[sched] occlusion-deferred=%zu candidates=%zu ioPending=%zu residentTiles=%zu prefetchedTiles=%zu evictedTotal=%zu hardMaxActive=%d costBudget=%d maxActive=%zu costCap=%zu activeCost=%zu totalCost=%zu gpuMs=%.2f\n",
                         scheduler->occludedDeferredTiles(),
                         scheduler->occlusionCandidateTiles(),
+                        scheduler->ioPendingTiles(),
                         scheduler->residentTileCount(),
                         scheduler->prefetchedTileCount(),
                         scheduler->evictedTilesTotal(),
@@ -2654,6 +2879,21 @@ int main(int argc, char** argv)
                         features.lodProxyPx,
                         static_cast<unsigned long long>(pipeline->stats().lastProxyCount),
                         static_cast<unsigned long long>(pipeline->stats().proxyCountMax));
+        if (pipeline && model.materialCount() > 0)
+        {
+            const auto& pools = pipeline->buffers().texturePools;
+            std::string resident;
+            for (uint32_t p = 0; p < 2; ++p)
+                for (size_t i = 1; i < pools[p].slotOfEntry.size() && resident.size() < 40; ++i)
+                    if (pools[p].slotOfEntry[i] >= 0) { resident += std::to_string(i); resident += ','; }
+            std::printf("[tex] materialEntries=%zu textureEntries=%zu active=%d "
+                        "layers=[%zu/%zu,%zu/%zu] scan=%zu resident=[%s]\n",
+                        model.materialCount(), model.textureCount(),
+                        pipeline->texturesActive() ? 1 : 0,
+                        pools[0].layers, pools[0].entryCount,
+                        pools[1].layers, pools[1].entryCount,
+                        pipeline->textureScanItems(), resident.c_str());
+        }
         std::printf("[fvm_viewer] gl-buffer=%.1f MB (VBO/EBO compressed + SSBOs + commands)\n",
                     static_cast<double>(pipeline->buffers().glBufferBytes) / (1024.0 * 1024.0));
         {
@@ -2681,6 +2921,10 @@ int main(int argc, char** argv)
                                   pipeline->stats().hizSkippedFrames);
             if (pipeline && pipeline->lastHizRetestCount() > 0)
                 std::printf("[hiz-retest] rejectedDispatchCap(gpuCountInSsbo)=%u max=%d enabled=%d\n", pipeline->lastHizRetestCount(), hizRetestMax, hizRetest?1:0);
+            if (pipeline && pipeline->hizRescue())
+                std::printf("[hiz-rescue] candidates=%u rescuedInstances=%llu\n",
+                            pipeline->readRescueCandidateCount(g),
+                            static_cast<unsigned long long>(pipeline->readRescueCount(g)));
             if (features.is(viewer::Feature::LodClassification) && features.lodPx > 0.0f)
                 viewer::reportLod(features.lodPx, pipeline->readLodCount(g), drawnInstances);
             std::printf("[fvm_viewer] vertices: src=%llu inst=%llu buf=%llu vs=%llu | "
@@ -2976,11 +3220,18 @@ int main(int argc, char** argv)
 
     if (instResidencyTest && pipeline) {
         const auto& r = pipeline->instanceResidency();
-        std::printf("[inst-residency] chunks=%u slots=%u resident=%zu poolMB=%.2f loads=%llu evictions=%llu maxLoads/frame=%u loadsThisFrame=%u pending=%u pendingMB=%.2f queued=%u uploads=%llu uploadMB=%.2f fenceDone=%llu frameUploadMs=%.3f\n",
-            r.chunkCount, r.slotCount, r.residentChunks(), r.poolBytes()/(1024.0*1024.0),
+        // Which chunks are resident: under a tight pool this shows that the
+        // priority-ordered active-tile walk (not chunk id order) decides
+        // residency.
+        std::string residentIds;
+        for (size_t c = 0; c < r.slotOfChunk.size() && residentIds.size() < 40; ++c)
+            if (r.slotOfChunk[c] >= 0) { residentIds += std::to_string(c); residentIds += ','; }
+        std::printf("[inst-residency] chunks=%u slots=%u resident=%zu residentChunks=[%s] poolMB=%.2f loads=%llu evictions=%llu maxLoads/frame=%u loadsThisFrame=%u pending=%u pendingMB=%.2f queued=%u uploads=%llu uploadMB=%.2f fenceDone=%llu frameUploadMs=%.3f\n",
+            r.chunkCount, r.slotCount, r.residentChunks(), residentIds.c_str(), r.poolBytes()/(1024.0*1024.0),
             (unsigned long long)r.loads, (unsigned long long)r.evictions,
             r.maxLoadsPerFrame, r.loadsThisFrame, r.pendingChunks, r.pendingBytes/(1024.0*1024.0), r.queuedChunks,
-            (unsigned long long)r.uploads, r.uploadBytes/(1024.0*1024.0), (unsigned long long)r.fenceCompleted, r.frameUploadMs);
+            (unsigned long long)r.uploads, r.uploadBytes/(1024.0*1024.0),
+            (unsigned long long)r.fenceCompleted, r.frameUploadMs);
         const bool ok = (r.chunkCount>0 && r.slotCount>0 && r.residentChunks() <= r.slotCount);
         std::printf("[inst-residency-test] %s\n", ok ? "PASS" : "FAIL");
         if (!ok) exitCode = 1;

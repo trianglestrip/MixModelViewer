@@ -61,6 +61,12 @@ public:
     // Effective scheduler budget, including interaction clamp and burst ramp.
     std::size_t budgetFor(bool interacting) const;
 
+    // Per-frame chunk load allowance shared by the residency pools (instance
+    // chunks, geometry slab chunks). 0 = no limit. Only tightens when the GPU
+    // cost is above the target deadzone, so normal operation keeps the old
+    // unlimited behaviour and IO is sliced only when the frame needs it.
+    std::uint32_t ioLoadBudgetFor(bool interacting) const;
+
     // Telemetry accessors.
     std::size_t rawBudget() const { return _schedBudget; }
     std::size_t interactiveBudget() const { return _interactiveBudget; }
@@ -68,6 +74,13 @@ public:
     double lastSampleMs() const { return _lastSampleMs; }
     int burstFrames() const { return _burstFrames; }
     bool adaptiveEnabled() const { return _adaptive; }
+    // True when the measured GPU cost is above the shrink threshold, i.e. the
+    // frame is over the target deadzone. Subsystems that can be sliced (IO,
+    // Hi-Z, re-sort, HUD) key their reduced cadence off this one signal.
+    bool overDeadzone() const { return _controllerMs > 0.0 && _controllerMs > _shrinkAboveMs; }
+    // Note: HUD frame slicing was tried and removed - the HUD is the user's
+    // control surface and must stay visible under load. The budget steers
+    // streaming/IO instead.
     // True when the AIMD deadzone is scaled from the target fps.
     bool targetFpsEnabled() const { return _targetFpsScaling && _targetFps > 0.0; }
     double targetFps() const { return _targetFps; }

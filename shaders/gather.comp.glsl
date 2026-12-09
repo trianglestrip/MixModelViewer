@@ -56,6 +56,10 @@ uniform uint  uUseBindlessBuffers;
 uniform uint uChunkSize;
 uniform uint uChunkCount;
 uniform uint uInstanceCount; // total compact-list capacity (slots)
+// Rescue count segment (GPU two-pass rescue): the rescue cull appends slots
+// after the pass-1 entries, so the effective per-geometry count is the rescue
+// one (seeded from the pass-1 count). 0xFFFFFFFFu = no rescue segment.
+uniform uint uRescueCountBase;
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -87,7 +91,9 @@ void main() {
     if (slot >= uInstanceCount) return;
     const uint g = slotToGeom[slot];
     const uint base = geomOffset[g];
-    const uint count = counts[g];
+    const uint count = (uRescueCountBase != 0xFFFFFFFFu)
+        ? counts[uRescueCountBase + g]
+        : counts[g];
     if (slot < base || slot >= base + count) return;
 
     const uint idx = visibleIndex[slot];

@@ -16,6 +16,9 @@
 
 layout(location = 0) in vec3 aPositionQ; // int16 quantized, xyz
 layout(location = 1) in vec2 aNormalQ;   // int8 oct encoded, xy
+// Per-vertex texture coordinates (texture pipeline). The attribute is absent
+// on VAOs without a UV buffer (proxy/pick), where it reads as (0,0).
+layout(location = 9) in vec2 aUv;
 // Per-instance gather attributes (divisor 1). Only read when
 // uUseInstanceAttributes != 0; the proxy and pick VAOs do not provide them.
 layout(location = 2) in vec4 iQ;
@@ -40,9 +43,21 @@ struct GeometryRecord {
     uint firstIndex;
     uint count;
     uint baseVertex;
-    uint padding;
+    uint materialId; // was padding: material table index (0 = default)
     vec3 min;
     vec3 extent;
+};
+
+// Optional material table (texture pipeline, first step). baseColor is
+// authored sRGB like the instance colors. Always bound (one default entry).
+struct MaterialRecord {
+    vec4 baseColor;
+    uint textureId;
+    uint uvSet;
+    uint flags;
+    uint reserved;
+    vec2 uvOffset;
+    vec2 uvScale;
 };
 
 layout(std430, binding = 0) readonly buffer Instances {
@@ -81,6 +96,10 @@ layout(std430, binding = 10) readonly buffer ProxyList {
 layout(std430, binding = 12) readonly buffer PageTable {
     int chunkSlot[];
 };
+// Material table, indexed by GeometryRecord.materialId (0 = default).
+layout(std430, binding = 14) readonly buffer Materials {
+    MaterialRecord materials[];
+};
 // Bindless buffer pointers (NV_shader_buffer_load).
 uniform uint* uInstancePtr;
 uniform int*  uPageTablePtr;
@@ -91,6 +110,7 @@ uniform vec2 uJitterNdc; // TAA subpixel jitter (NDC)
 uniform mat4 uPrevViewProj;
 uniform bool uHasColors;
 uniform bool uHasTriColors;
+uniform bool uHasMaterials; // material table has real entries (not just default)
 // 0 = proxy pass: resolve instances through the shared below-threshold
 // list (the proxy command carries baseInstance = 0, so gl_BaseInstance and
 // the compact-list path are meaningless there). -1 = full-geometry pass.
@@ -107,6 +127,9 @@ flat out uint vInstanceId;
 flat out vec4 vColor;
 flat out uint vTriColorFirst;
 flat out uint vTriColorCount;
+out vec2 vUv;
+flat out uint vTextureId;   // 0 = no texture (material default)
+flat out uint vTexturePool; // which texture array: 0 = RGBA8, 1 = compressed
 out vec4 vClip;
 out vec4 vPrevClip;
 
@@ -196,6 +219,7 @@ void main()
             if (slot < 0) {
                 gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // culled/missing chunk fallback
                 vNormal = vec3(0.0,0.0,1.0); vWorldPos = vec3(0.0); vInstanceId = instanceIndex; vColor = vec4(0.0); vClip = vec4(0.0); vPrevClip = vec4(0.0);
+                vUv = vec2(0.0); vTextureId = 0u; vTexturePool = 0u;
                 return;
             }
             fetchIndex = uint(slot) * uChunkSize + local;
@@ -223,6 +247,22 @@ void main()
             float((c >> 24u) & 0xffu)) / 255.0;
         color = vec4(srgbToLinear(srgb.rgb), srgb.a);
     }
+    // Material base color overrides the instance color when the geometry
+    // references a real material (id 0 is the default => instance color).
+    vTextureId = 0u;
+    vTexturePool = 0u;
+    vUv = aUv;
+    if (uHasMaterials && geom.materialId > 0u && geom.materialId < materials.length()) {
+        MaterialRecord mat = materials[geom.materialId];
+        color = vec4(srgbToLinear(mat.baseColor.rgb), mat.baseColor.a);
+        vTextureId = mat.textureId;
+        // flags bit 0 selects the texture array (0 = RGBA8, 1 = compressed).
+        vTexturePool = mat.flags & 1u;
+        // Per-texture UV transform (tiling / atlas sub-rect).
+        vUv = aUv * mat.uvScale + mat.uvOffset;
+    }
+    // Proxy boxes have no UV attribute; keep them on their flat color.
+    if (uProxyDraw >= 0) { vTextureId = 0u; vTexturePool = 0u; }
     vColor = color;
     vTriColorFirst = 0u;
     vTriColorCount = 0u;

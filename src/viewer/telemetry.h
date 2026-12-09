@@ -22,7 +22,12 @@ struct ScheduleSnapshot
     std::size_t evictedLast = 0;
     std::size_t evictedTotal = 0;
     std::size_t activeTiles = 0;
+    // Sustained cost cap state (cost-weighted units) for the cap trajectory.
+    std::size_t costCap = 0;
+    std::size_t activeCost = 0;
     double avgGpuDrawMs = 0.0;
+    // Current minimum updates between scheduler re-sorts (build budget).
+    std::uint32_t resortMinFrames = 0;
 };
 
 class ScheduleTelemetry

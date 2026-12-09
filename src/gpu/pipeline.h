@@ -230,6 +230,17 @@ public:
     void setHiZEnabled(bool enabled) { _hizEnabled = enabled; }
     void setHizRetest(bool enabled, uint32_t maxCount = 0) { _hizRetest = enabled; _hizRetestMax = maxCount; }
     uint32_t lastHizRetestCount() const { return _lastHizRetestCount; }
+    // GPU two-pass occlusion rescue (opt-in): after the pass-1 draw the depth
+    // is reduced into a fresh pyramid, the Hi-Z-rejected candidates are
+    // re-tested and the rescued instances are drawn through the rescue
+    // command segment. Costs one extra pyramid build and a small second draw.
+    void setHizRescue(bool enabled) { _hizRescue = enabled; }
+    bool hizRescue() const { return _hizRescue; }
+    // Sum of the rescue count segment (blocking readback; benchmark/validate
+    // only). > 0 proves the rescue pass actually appended instances.
+    uint64_t readRescueCount(osg::GLExtensions* g);
+    // Number of tiles in the rejected-candidate list (blocking readback).
+    uint32_t readRescueCandidateCount(osg::GLExtensions* g);
     // Approximate per-instance alpha blending (unsorted, depth writes on).
     // Off by default: unsorted glass over a dark background reads as
     // missing geometry, and true sorted transparency is a roadmap item.
@@ -255,6 +266,11 @@ public:
     // uploaded for this to have any effect (all-zero = empty frame).
     void setIsolate(bool enabled) { _isolate = enabled; }
     bool isolate() const { return _isolate; }
+    // True when the last draw sampled textures (texture array + UV buffer
+    // available). Reported by the viewer summary; false for texture-less files.
+    bool texturesActive() const { return _texturesActive; }
+    // Items visited by the texture-LRU touch pass in the last frame.
+    size_t textureScanItems() const { return _texScanItems; }
 
     // Screen-space ambient occlusion (roadmap P1). Depth-only: reconstructs
     // normals from the depth gradient and multiplies the finished frame by
@@ -334,6 +350,7 @@ private:
         unsigned int gather = 0;
         int uGatherChunkSize = -1, uGatherChunkCount = -1, uGatherInstanceCount = -1;
         int uGatherInstancesRef = -1, uGatherPageTableRef = -1, uGatherUseBindless = -1;
+        int uGatherRescueCountBase = -1;
         int uUseInstanceAttributesDraw = -1, uUseInstanceAttributesPick = -1;
         // Hi-Z programs: depth->R32F, max reduction, tile test.
         unsigned int hizInit = 0, hizReduce = 0, hizTest = 0;
@@ -348,6 +365,7 @@ private:
         int uViewProjCull = -1, uFrustum = -1, uDisableFrustum = -1;
         int uFrustumTile = -1, uDisableFrustumTile = -1;
         int uHasTiles = -1, uAllVisible = -1, uRetestOccluded = -1, uGroupsPerTile = -1;
+        int uCommandBase = -1, uCountBase = -1, uRescuePass = -1;
         int uTileCount = -1, uTileSize = -1, uInstanceCount = -1;
         int uActiveTiles = -1;
         int uViewProjDraw = -1, uPrevViewProjDraw = -1, uViewProjPick = -1, uCameraPos = -1;
@@ -356,6 +374,8 @@ private:
         int uInstancesRefCull = -1, uPageTableRefCull = -1, uUseBindlessCull = -1;
         int uInstancesRefDraw = -1, uPageTableRefDraw = -1, uUseBindlessDraw = -1;
         int uHasColors = -1, uHasColorsPick = -1;
+        int uHasMaterials = -1, uHasMaterialsPick = -1;
+        int uTextures0 = -1, uTextures1 = -1, uHasTextures = -1;
         int uRoughness = -1, uMetalness = -1;
         int uLodPx = -1, uPixelScale = -1, uCameraPosCull = -1;
         int uProxyCmdIndex = -1;   // cull: proxy command slot, 0xFFFFFFFFu = off
@@ -397,7 +417,7 @@ private:
     void cull(osg::GLExtensions* g, const float viewProj[16],
               const float frustum[24], const std::vector<uint8_t>& tileActivation,
               unsigned int countBuffer, unsigned int commandBuffer,
-              bool allowProxy);
+              bool allowProxy, bool rescue = false);
 
     const fvm::Model& _model;
     UploadedBuffers _buffers;
@@ -417,6 +437,10 @@ private:
     float _lightIntensity = 2.6f;
     bool _hizEnabled = false;
     bool _hizRetest = false;
+    bool _hizRescue = false;
+    // Set when the rescue pass already rebuilt the pyramid inside render(),
+    // so the viewer's post-render updateHiZ call can skip the duplicate build.
+    bool _hizFreshForFrame = false;
     uint32_t _hizRetestMax = 0; // 0 = unlimited
     uint32_t _lastHizRetestCount = 0;
     bool _cullRetestPass = false;
@@ -473,10 +497,17 @@ private:
     unsigned int _pickProgram = 0;
     int _uGatherChunkSize = -1, _uGatherChunkCount = -1, _uGatherInstanceCount = -1;
     int _uGatherInstancesRef = -1, _uGatherPageTableRef = -1, _uGatherUseBindless = -1;
+    int _uGatherRescueCountBase = -1;
     int _uUseInstanceAttributesDraw = -1, _uUseInstanceAttributesPick = -1;
     // Copies the visible compact-list instances into the attribute gather
     // buffer for the current ring slot. Runs after the cull dispatch.
-    void gatherVisible(osg::GLExtensions* g, unsigned int countBuffer);
+    // rescueCountBase != 0xFFFFFFFF: the rescue segment (index G) is the
+    // authoritative per-geometry count, covering pass-1 and appended slots.
+    void gatherVisible(osg::GLExtensions* g, unsigned int countBuffer,
+                       uint32_t rescueCountBase = 0xFFFFFFFFu);
+    // Uploads/evicts texture layers so every entry referenced by a material is
+    // resident (LRU within the pool's layer count).
+    void ensureTexturesResident(osg::GLExtensions* g);
     int _uViewProjCull = -1;
     int _uFrustum = -1;
     int _uDisableFrustum = -1;
@@ -485,6 +516,9 @@ private:
     int _uHasTiles = -1;
     int _uAllVisible = -1;
     int _uRetestOccluded = -1;
+    int _uCommandBase = -1;
+    int _uCountBase = -1;
+    int _uRescuePass = -1;
     int _uGroupsPerTile = -1;
     int _uTileCount = -1;
     int _uTileSize = -1;
@@ -509,6 +543,11 @@ private:
     int _uRoughness = -1;
     int _uMetalness = -1;
     int _uHasColorsPick = -1;
+    int _uHasMaterials = -1;
+    int _uHasMaterialsPick = -1;
+    int _uTextures = -1;
+    int _uTextures1 = -1;
+    int _uHasTextures = -1;
     // Proxy pass selector of the draw / pick programs (both link the shared
     // instance vertex shader, so each program has its own location).
     int _uProxyDraw = -1;
@@ -520,6 +559,7 @@ private:
     int _uLightIntensity = -1;
     int _uIsolate = -1;
     bool _isolate = false;
+    bool _texturesActive = false;
     FrameStats _stats;
     bool _initialized = false;
     bool _frustumCulling = true;
@@ -607,9 +647,22 @@ public:
     const InstanceResidencyManager& instanceResidency() const { return _instResidency; }
     uint32_t ensureInstanceChunksResident(osg::GLExtensions* g, uint32_t begin, uint32_t end);
     uint32_t ensureChunksForActivation(osg::GLExtensions* g, const fvm::Model& model, const std::vector<uint8_t>& activation);
+    // Cross-module residency priority: the scheduler's per-tile screen
+    // priority. When set (non-empty), the active-tile load order in render()
+    // follows it (higher first, 0 = off-frustum last) instead of the local
+    // HiZ-visible/eye-distance heuristic. Copied; the caller may reuse its
+    // buffer.
+    void setTileLoadPriority(const std::vector<float>* priorities);
     void setInstancePoolSlots(uint32_t slots); // 0 = all
     void configureInstanceResidency(uint32_t chunkSize, uint32_t maxSlots);
+    // Residency fact for the scheduler's IO cost term: true when every
+    // instance chunk covering this tile's range is resident (or the pool is
+    // unchunked). A false means activating the tile must upload first.
+    bool tileInstanceChunksResident(uint32_t tile) const;
     void setInstanceMaxLoadsPerFrame(uint32_t n) { _instResidency.maxLoadsPerFrame = n; }
+    // Opt-in deferred cross-frame GL copy of instance chunk uploads.
+    void setDeferUpload(bool enabled) { _deferUpload = enabled; }
+    bool deferUpload() const { return _deferUpload; }
 private:
     InstanceResidencyManager _instResidency;
     const fvm::Instance* _instSrc = nullptr;
@@ -623,17 +676,51 @@ private:
     int _uploadPboSlot = 0;
     std::vector<uint32_t> _instUploadQueue; // explicit chunk queue
 
+    // Deferred cross-frame copy (opt-in, --defer-upload): a chunk is staged
+    // into a persistent PBO in one call and the PBO -> instance SSBO copy is
+    // issued in the NEXT call, once its fence is ready, so the copy overlaps
+    // the frame work in between.
+    struct DeferredUpload
+    {
+        bool active = false;
+        uint32_t chunk = 0;
+        int pboSlot = -1;
+        uint32_t dstBytes = 0;
+        uint32_t srcBytes = 0;
+    };
+    DeferredUpload _deferredUpload;
+    bool _deferUpload = false;
+    void flushDeferredUpload(osg::GLExtensions* g, bool* changed);
+    // External tile load priority (see setTileLoadPriority).
+    std::vector<float> _tileLoadPriority;
+
 public:
     struct GeometryResidencyManager {
         bool resident = true;
         size_t bytes = 0;
         uint64_t loads = 0;
         uint64_t evictions = 0;
+        // Per-frame counters (reset by ensureGeometryForActive): the viewer
+        // reports them once a second so slab thrash is visible.
+        uint32_t loadsThisFrame = 0;
+        uint32_t evictionsThisFrame = 0;
+        // Items visited by the activation scan this frame: geometry chunks
+        // (precomputed tile mapping) or instances (legacy fallback).
+        uint32_t scanItemsThisFrame = 0;
         // Chunked slab residency (real VRAM-bounded when enabled).
         bool chunked = false;
         uint32_t chunkGeom = 64; // geometries per chunk
         uint32_t chunkCount = 0;
         uint32_t slotCount = 0;
+        // Per-frame chunk load cap (0 = unlimited). Set from the shared
+        // BudgetController IO allowance; unloaded chunks fall back to the
+        // shader's missing-chunk path until a later frame loads them.
+        uint32_t maxLoadsPerFrame = 0;
+        // Scheduler priority per chunk (max over the active tiles referencing
+        // it), refreshed by ensureGeometryForActive. The LRU victim search
+        // evicts the lowest-priority chunk first, so a capped slab keeps the
+        // geometry the user is looking at.
+        std::vector<float> chunkPriority;
         std::vector<int32_t> slotOfChunk;
         std::vector<int32_t> chunkOfSlot;
         std::vector<uint64_t> lastUse;
@@ -645,14 +732,34 @@ public:
     struct GeomChunkInfo { uint32_t firstGeom=0; uint32_t geomCount=0; uint32_t vertexStart=0; uint32_t vertexCount=0; uint32_t indexStart=0; uint32_t indexCount=0; uint32_t edgeStart=0; uint32_t edgeCount=0; };
     std::vector<GeomChunkInfo> _geomChunks;
     std::vector<GeometryRecord> _geomRecordsOrig;
+    // Per-tile unique geometry chunk ids, precomputed once by
+    // configureGeometrySlab. ensureGeometryForActive then costs
+    // O(active tiles x chunks per tile) instead of O(active instances).
+    std::vector<std::vector<uint32_t>> _tileChunks;
+    // Per-tile unique texture table entries, built lazily once. The texture
+    // LRU touch pass then visits O(active tiles x textures per tile) instead
+    // of scanning instances (bounded at 65k before).
+    std::vector<std::vector<uint32_t>> _tileTextures;
+    size_t _texScanItems = 0;
     const GeometryResidencyManager& geometryResidency() const { return _geomResidency; }
     bool ensureGeometryResident(osg::GLExtensions* g);
     void evictGeometryBuffers(osg::GLExtensions* g);
     void setGeometryBudgetMb(int mb) { _geomBudgetMb = mb; }
+    // Shared IO allowance from BudgetController: per-frame geometry chunk
+    // loads (0 = unlimited; only used when the geometry slab is enabled).
+    void setGeometryMaxLoadsPerFrame(uint32_t n) { _geomResidency.maxLoadsPerFrame = n; }
+    // Texture pool residency: cap the resident array layers (per-layer LRU
+    // through the page table). 0 or >= textureCount = all resident. Driven by
+    // the VRAM budget; clamped to at least one layer when textures exist.
+    void setTexturePoolSlots(osg::GLExtensions* g, uint32_t slots);
     void configureGeometrySlab(uint32_t chunkGeomCount, uint32_t maxSlots);
     bool initGeometrySlab(osg::GLExtensions* g, uint32_t chunkGeomCount, uint32_t maxSlots);
     bool ensureGeometryChunkResident(osg::GLExtensions* g, uint32_t chunkIdx);
     uint32_t ensureGeometryForActive(osg::GLExtensions* g, const std::vector<uint8_t>& tileActivation);
+    // Bytes one slab slot occupies (sized to the largest chunk). Budget-driven
+    // slot counts must divide by this, not by the average chunk size, or the
+    // slab allocates slots x max-chunk bytes and blows past the budget.
+    size_t geometrySlabSlotBytes() const;
 private:
     GeometryResidencyManager _geomResidency;
     int _geomBudgetMb = 0;
@@ -764,10 +871,14 @@ public:
     void setMaxActive(size_t maxActive) { _maxActive = maxActive; }
     void setEvictGraceSeconds(double s) { _evictGraceSeconds = s; }
     // Hard cap mode: when over cap, evict off-frustum tiles immediately (no
-    // 3s grace) so the cap is meaningful under camera motion. On-screen tiles
-    // are still protected to avoid popping.
+    // 3s grace) and, if that is not enough, evict the lowest-priority
+    // on-screen tiles too (controlled pop) so the cap is strict under camera
+    // motion. Evicted tiles get a reactivation cooldown (`setEvictCooldownFrames`)
+    // so the hard cap cannot turn into per-frame evict/activate churn.
     void setHardMaxActive(bool enabled) { _hardMaxActive = enabled; }
     bool hardMaxActive() const { return _hardMaxActive; }
+    void setEvictCooldownFrames(uint32_t frames) { _evictCooldownFrames = frames; }
+    uint32_t evictCooldownFrames() const { return _evictCooldownFrames; }
     size_t evictedTilesLastUpdate() const { return _evictedLastUpdate; }
     size_t evictedTilesTotal() const { return _evictedTotal; }
 
@@ -792,6 +903,20 @@ public:
     // data, so the caller may reuse its buffer; entries beyond the mask
     // default to visible (never defer a tile without information).
     void setTileOcclusionMask(const std::vector<uint8_t>* mask);
+    // IO-pending hint from the renderer: a non-zero entry means the tile's
+    // instance chunks are not resident, so activating it costs an upload.
+    // The cost model adds a penalty for those tiles (cost-weighted mode).
+    // Null or empty clears the hint. Copied; entries beyond the mask are
+    // treated as resident (no penalty without evidence).
+    void setTileIoPending(const std::vector<uint8_t>* pending);
+    size_t ioPendingTiles() const { return _ioPendingTiles; }
+    // Occlusion rescue (2-phase HZB scheduling, optional): a tile that stays in
+    // the deferred set (mask==0 and not active) for more than `frames`
+    // consecutive update() calls is promoted to the visible-first pass, so a
+    // stale mask (Hi-Z is skipped while the camera moves) can never starve it.
+    // 0 = off: the mask only reorders within the current frame (default).
+    void setOcclusionRescueFrames(uint32_t frames) { _occlusionRescueFrames = frames; }
+    uint32_t occlusionRescueFrames() const { return _occlusionRescueFrames; }
     // Not-yet-active tiles currently carrying mask==0: the deferred backlog
     // the second pass still has to activate. 0 when no hint is set.
     size_t occludedDeferredTiles() const { return _occludedDeferred; }
@@ -803,6 +928,11 @@ public:
     // (triangle-weighted) instead of raw instance count.
     void setCostWeightedBudget(bool enabled) { _costWeightedBudget = enabled; }
     bool costWeightedBudget() const { return _costWeightedBudget; }
+    // Minimum updates between two re-sorts during motion (default 2). The
+    // viewer raises it while the GPU frame cost is above the target
+    // deadzone, trading a little ordering staleness for less CPU work.
+    void setResortMinFrames(uint32_t frames) { _resortMinFrames = frames > 0 ? frames : 1; }
+    uint32_t resortMinFrames() const { return _resortMinFrames; }
     // Sustained active-set cost cap (0 = unlimited). Unlike the per-frame
     // streaming budget, this bounds how much geometry may stay active at
     // once: the scheduler stops activating new tiles when the cap would be
@@ -825,6 +955,10 @@ public:
     size_t activeInstanceCount() const { return _activeInstances; }
     size_t activeTileCount() const { return _activeTiles; }
     bool complete() const { return _activeInstances >= _model.instanceCount(); }
+    // Per-tile screen priority from the last re-sort (0 = outside the
+    // frustum). Shared with the renderer so instance chunk loading can follow
+    // the same order the scheduler used to pick tiles.
+    const std::vector<float>& tilePriorities() const { return _tilePriority; }
 
 private:
     const fvm::Model& _model;
@@ -836,6 +970,9 @@ private:
     size_t _evictedLastUpdate = 0;
     size_t _evictedTotal = 0;
     bool _hardMaxActive = false;
+    // Frames a hard-cap eviction keeps a tile out before it may reactivate.
+    uint32_t _evictCooldownFrames = 30;
+    std::vector<uint32_t> _evictCooldown;
     bool _costWeightedBudget = false;
     size_t _activeCost = 0;
     size_t _activeCostCap = 0;
@@ -864,6 +1001,11 @@ private:
     // when backfilling. This is the priority the budget follows - the user
     // sees pixels, so the tile covering the most pixels loads first.
     std::vector<float> _tilePriority;
+    // Precomputed sort keys for one re-sort: the comparator must stay cheap
+    // (O(T log T) calls), so per-tile math (eye distance, angular size) is
+    // done once in O(T) instead of inside every comparison.
+    std::vector<float> _sortKeyA; // primary: projected area (or 0 without view)
+    std::vector<float> _sortKeyB; // secondary: angular size, or -distance^2
     // Ordering-only occlusion hint (PARITY_ROADMAP 8.2 P0, round 26): one
     // byte per bucket, straight from the Hi-Z tileVisible readback. The
     // budget walk runs two passes - mask!=0 first, mask==0 second - so the
@@ -874,9 +1016,30 @@ private:
     bool _hasOcclusionMask = false;
     size_t _occludedDeferred = 0;
     size_t _occlusionCandidates = 0;
+    // Consecutive updates each tile has spent deferred (mask==0, inactive).
+    // Bounded by _occlusionRescueFrames when rescue is enabled.
+    uint32_t _occlusionRescueFrames = 0;
+    std::vector<uint32_t> _tileDeferAge;
+    // IO-pending mask (1 = instance chunks not resident) and its live count.
+    std::vector<uint8_t> _tileIoPending;
+    bool _hasTileIoPending = false;
+    size_t _ioPendingTiles = 0;
+    // Number of tiles with a non-zero eviction cooldown, so the per-update
+    // decrement can be skipped entirely when nothing is cooling down.
+    size_t _evictCooldownPending = 0;
+    // Prefetch cadence: PrefetchVirtualMemory is a syscall and touched pages
+    // are resident after the first call, so re-issue at most every N updates.
+    uint32_t _prefetchCountdown = 0;
     // Per-tile estimated render cost (triangle-weighted units). Used when
     // cost-weighted budget is enabled; falls back to instance count.
+    // _tileBaseCost is the view-independent part (triangles + instances);
+    // _tileCost is the effective cost, adding a screen-coverage term after a
+    // re-sort (fragment work grows with projected pixels). Eviction subtracts
+    // _tileActivatedCost, the value recorded when the tile was activated, so
+    // a later re-weight never corrupts the running _activeCost.
     std::vector<uint32_t> _tileCost;
+    std::vector<uint32_t> _tileBaseCost;
+    std::vector<uint32_t> _tileActivatedCost;
     // Residency state machine per tile (Unloaded/Prefetched/Resident/Evictable).
     std::vector<uint8_t> _tileResidency;
     size_t _residentTiles = 0;
@@ -891,6 +1054,12 @@ private:
     float _lastEye[3] = {0, 0, 0};
     float _resortRadiusSq = 0.0f;
     bool _orderValid = false;
+    // Frame of the last re-sort: during continuous motion the eye moves past
+    // the radius threshold every frame, so cap the O(T log T) sort to every
+    // other update. One frame of ordering staleness is harmless (activation
+    // is monotonic and the walk restarts from the top every frame).
+    uint64_t _lastResortFrame = 0;
+    uint32_t _resortMinFrames = 2;
 };
 
 } // namespace gpu

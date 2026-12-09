@@ -59,7 +59,8 @@ namespace detail
     inline std::vector<std::pair<const char*, double>> g_lastFrame;
 
     // Caller must hold g_mutex. Linear search is fine - zone count is tiny.
-    ZoneEntry* findOrRegister(const char* key)
+    // inline: the header is included by several translation units of one exe.
+    inline ZoneEntry* findOrRegister(const char* key)
     {
         for (ZoneEntry& e : g_zones)
         {
@@ -71,7 +72,7 @@ namespace detail
     }
 
     // Caller must hold g_mutex.
-    const char* zoneDisplayName(const char* key)
+    inline const char* zoneDisplayName(const char* key)
     {
         for (const ZoneEntry& e : g_zones)
         {
@@ -146,17 +147,24 @@ inline void dumpToStdout(const char* label)
             return a.stats.totalMs > b.stats.totalMs;
         });
 
+    // Share of the summed zone time. Zones are not necessarily disjoint
+    // (nested or overlapping scopes double count), so this is a budget
+    // overview, not an exact frame decomposition.
+    double sumTotal = 0.0;
+    for (const detail::ZoneEntry& e : entries) sumTotal += e.stats.totalMs;
+
     std::printf("[profile] %s\n", label);
-    std::printf("%-32s %10s %12s %10s %10s %10s\n",
-        "zone", "count", "total ms", "avg ms", "min ms", "max ms");
+    std::printf("%-32s %10s %12s %10s %10s %10s %8s\n",
+        "zone", "count", "total ms", "avg ms", "min ms", "max ms", "share%");
     for (const detail::ZoneEntry& e : entries)
     {
         const Stats& s = e.stats;
         const double avg = s.count > 0 ? s.totalMs / static_cast<double>(s.count) : 0.0;
-        std::printf("%-32s %10llu %12.4f %10.4f %10.4f %10.4f\n",
+        const double share = sumTotal > 0.0 ? 100.0 * s.totalMs / sumTotal : 0.0;
+        std::printf("%-32s %10llu %12.4f %10.4f %10.4f %10.4f %7.1f%%\n",
             e.name.c_str(),
             static_cast<unsigned long long>(s.count),
-            s.totalMs, avg, s.minMs, s.maxMs);
+            s.totalMs, avg, s.minMs, s.maxMs, share);
     }
 }
 

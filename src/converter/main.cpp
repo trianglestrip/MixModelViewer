@@ -48,6 +48,7 @@ struct RawMesh
     std::string name;
     std::vector<float> positions; // xyz per corner
     std::vector<float> normals;   // xyz per corner
+    std::vector<float> uvs;       // uv per corner (optional, texture pipeline)
     std::vector<uint32_t> indices;
     std::vector<uint32_t> triColors; // RGBA8 per triangle (per-face material)
     std::vector<uint32_t> edges;  // feature edges: 2 local vertex indices per edge
@@ -123,6 +124,16 @@ std::vector<RawMesh> splitRawMesh(RawMesh src, size_t maxTris)
             b.normals.push_back(src.normals[idx*3+0]);
             b.normals.push_back(src.normals[idx*3+1]);
             b.normals.push_back(src.normals[idx*3+2]);
+            if (idx * 2 + 1 < src.uvs.size())
+            {
+                b.uvs.push_back(src.uvs[idx*2+0]);
+                b.uvs.push_back(src.uvs[idx*2+1]);
+            }
+            else
+            {
+                b.uvs.push_back(0.0f);
+                b.uvs.push_back(0.0f);
+            }
             for (int k=0;k<3;++k){ b.min[k]=std::min(b.min[k], b.positions[ni*3+k]); b.max[k]=std::max(b.max[k], b.positions[ni*3+k]); }
             return ni;
         };
@@ -182,6 +193,16 @@ std::vector<RawMesh> splitByMaterial(RawMesh src)
             b.normals.push_back(src.normals[idx*3+0]);
             b.normals.push_back(src.normals[idx*3+1]);
             b.normals.push_back(src.normals[idx*3+2]);
+            if (idx * 2 + 1 < src.uvs.size())
+            {
+                b.uvs.push_back(src.uvs[idx*2+0]);
+                b.uvs.push_back(src.uvs[idx*2+1]);
+            }
+            else
+            {
+                b.uvs.push_back(0.0f);
+                b.uvs.push_back(0.0f);
+            }
             for (int k=0;k<3;++k){ b.min[k]=std::min(b.min[k], b.positions[ni*3+k]); b.max[k]=std::max(b.max[k], b.positions[ni*3+k]); }
             return ni;
         };
@@ -269,6 +290,8 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
             // against their shading normals make culling cull the front.
             float p[3][3];
             float n[3][3];
+            float uv[3][2];
+            const bool hasUv = src->vertex_uv.exists;
             for (int k = 0; k < 3; ++k)
             {
                 const uint32_t corner = triangles[t + k];
@@ -280,6 +303,13 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
                 n[k][0] = static_cast<float>(nor.x);
                 n[k][1] = static_cast<float>(nor.y);
                 n[k][2] = static_cast<float>(nor.z);
+                // UVs are per corner (same index space as positions).
+                const ufbx_vec2 tuv =
+                    (hasUv && src->vertex_uv.indices.count > corner)
+                        ? src->vertex_uv.values[src->vertex_uv.indices[corner]]
+                        : ufbx_vec2{0.0f, 0.0f};
+                uv[k][0] = static_cast<float>(tuv.x);
+                uv[k][1] = static_cast<float>(tuv.y);
             }
 
             const float e1x = p[1][0] - p[0][0], e1y = p[1][1] - p[0][1], e1z = p[1][2] - p[0][2];
@@ -312,6 +342,7 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
             {
                 std::swap(p[1], p[2]);
                 std::swap(n[1], n[2]);
+                std::swap(uv[1], uv[2]);
                 ++dst->flipped;
             }
 
@@ -323,6 +354,8 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
                 dst->normals.push_back(n[k][0]);
                 dst->normals.push_back(n[k][1]);
                 dst->normals.push_back(n[k][2]);
+                dst->uvs.push_back(uv[k][0]);
+                dst->uvs.push_back(uv[k][1]);
                 dst->indices.push_back(static_cast<uint32_t>(dst->positions.size() / 3 - 1));
                 dst->min[0] = std::min(dst->min[0], p[k][0]);
                 dst->min[1] = std::min(dst->min[1], p[k][1]);
@@ -626,6 +659,8 @@ void quantizeMesh(const RawMesh& raw, fvm::GeometryBuild* out)
     out->indices = raw.indices;
     out->edges = raw.edges;
     out->triColors = raw.triColors;
+    // Texture coordinates ride along unquantized (2 floats per vertex).
+    out->uvs = raw.uvs;
 }
 
 struct InstanceSource
@@ -648,6 +683,10 @@ struct InstanceSource
     uint32_t color = 0xffffffffu;
     std::string name;      // node name (property name / subtree selector)
     std::string nodePath;  // "Root/Child/..." path for hierarchy selection
+    // Explicit source hierarchy chain (root -> leaf) from the ufbx parent
+    // pointers. Unlike nodePath it is unambiguous even when a node name
+    // contains the path separator, so the FVM scene graph is built from it.
+    std::vector<std::string> nodeChain;
 };
 
 // Extract a unit quaternion from a column-major 3x3 rotation matrix
@@ -777,6 +816,15 @@ int main(int argc, char** argv)
     }
     std::printf("[fbx2fvm] scene: meshes=%zu nodes=%zu threads=%u ufbx_threads=%d\n",
                 scene->meshes.count, scene->nodes.count, threadCount, ufbxThreads);
+    {
+        // Embedded texture payloads (raw PNG/JPEG bytes) ufbx exposes. They are
+        // not converted yet: no image decoder is vendored in this project.
+        size_t embeddedBytes = 0;
+        for (size_t i = 0; i < scene->texture_files.count; ++i)
+            embeddedBytes += scene->texture_files[i].content.size;
+        std::printf("[fbx2fvm] textures: files=%zu embedded=%.1f KB\n",
+                    scene->texture_files.count, embeddedBytes / 1024.0);
+    }
     const auto t1 = std::chrono::high_resolution_clock::now();
 
     tf::Executor executor(threadCount);
@@ -870,13 +918,16 @@ int main(int argc, char** argv)
                 h = mix(h, gb.normals.data(), gb.normals.size() * sizeof(int8_t));
                 h = mix(h, gb.indices.data(), gb.indices.size() * sizeof(uint32_t));
                 h = mix(h, gb.triColors.data(), gb.triColors.size() * sizeof(uint32_t));
+                // UV seams: same position/normal can carry different UVs.
+                h = mix(h, gb.uvs.data(), gb.uvs.size() * sizeof(float));
                 return h;
             };
             const auto contentEqual = [](const fvm::GeometryBuild& a, const fvm::GeometryBuild& b) {
                 return std::memcmp(a.min, b.min, sizeof(a.min)) == 0 &&
                        std::memcmp(a.extent, b.extent, sizeof(a.extent)) == 0 &&
                        a.positions == b.positions && a.normals == b.normals &&
-                       a.indices == b.indices && a.triColors == b.triColors;
+                       a.indices == b.indices && a.triColors == b.triColors &&
+                       a.uvs == b.uvs;
             };
             size_t savedVertices = 0;
             for (uint32_t g = 0; g < meshTotal; ++g)
@@ -1014,16 +1065,27 @@ int main(int argc, char** argv)
                     src.name = std::string(node->name.data, node->name.length);
                     if (src.name.empty()) src.name = "node_" + std::to_string(n);
                     {
-                        std::string path = src.name;
+                        // Walk the source parents once: the chain feeds both
+                        // the display path and the explicit scene-graph ids.
+                        std::vector<std::string> chain;
+                        chain.push_back(src.name);
                         const ufbx_node* p = node->parent;
                         int depth = 0;
                         while (p && p->name.length > 0 && depth < 32)
                         {
-                            path = std::string(p->name.data, p->name.length) + "/" + path;
+                            chain.push_back(std::string(p->name.data, p->name.length));
                             p = p->parent;
                             ++depth;
                         }
+                        std::reverse(chain.begin(), chain.end());
+                        std::string path;
+                        for (const std::string& seg : chain)
+                        {
+                            if (!path.empty()) path.push_back('/');
+                            path += seg;
+                        }
                         src.nodePath = path;
+                        src.nodeChain = std::move(chain);
                     }
                     src.t[0] = static_cast<float>(node->geometry_to_world.cols[3].x);
                     src.t[1] = static_cast<float>(node->geometry_to_world.cols[3].y);
@@ -1201,7 +1263,7 @@ int main(int argc, char** argv)
                     const std::string propName = src.name.empty() ? ("instance_" + std::to_string(i)) : src.name;
                     chunk.propertyNameOffset.push_back(pack(propName));
                     chunk.propertyNameLength.push_back(static_cast<uint32_t>(propName.size()));
-                    chunk.propertyValueCount.push_back(4);
+                    chunk.propertyValueCount.push_back(5);
                     chunk.propertyValueOffset.push_back(static_cast<uint32_t>(chunk.valueTable.size() / 4));
 
                     const uint32_t keyOffset = pack("source_mesh");
@@ -1247,6 +1309,25 @@ int main(int argc, char** argv)
                     chunk.valueTable.push_back(key4Length);
                     chunk.valueTable.push_back(value4Offset);
                     chunk.valueTable.push_back(value4Length);
+
+                    // Fifth pair: the explicit hierarchy chain, unit-separator
+                    // joined so names containing '/' stay unambiguous. The
+                    // scene-graph section is built from this.
+                    std::string chainText;
+                    for (const std::string& seg : src.nodeChain)
+                    {
+                        if (!chainText.empty()) chainText.push_back('\x1f');
+                        chainText += seg;
+                    }
+                    if (chainText.empty()) chainText = nodePath;
+                    const uint32_t key5Offset = pack("node_chain");
+                    const uint32_t key5Length = 10;
+                    const uint32_t value5Offset = pack(chainText);
+                    const uint32_t value5Length = static_cast<uint32_t>(chainText.size());
+                    chunk.valueTable.push_back(key5Offset);
+                    chunk.valueTable.push_back(key5Length);
+                    chunk.valueTable.push_back(value5Offset);
+                    chunk.valueTable.push_back(value5Length);
 
                     expandInstanceAabb(srcGeom, inst, chunk.min, chunk.max);
                 }
@@ -1305,6 +1386,33 @@ int main(int argc, char** argv)
             std::printf("[fbx2fvm] tri-colors: %zu triangles across %zu geometries\n",
                         model.triColors.size(), model.geometries.size());
         }
+    }
+
+    // Material table (texture pipeline, first step): one record per distinct
+    // face color already carried by the triangles (the converter's stand-in
+    // for a source material), referenced from GeometryBuild.materialId.
+    // Entry 0 is the default material. No texture data yet - textureId 0.
+    {
+        std::map<uint32_t, uint32_t> colorToMaterial;
+        colorToMaterial[0xffffffffu] = 0; // default (white)
+        model.materials.push_back(fvm::MaterialRecord{});
+        for (auto& g : model.geometries)
+        {
+            const uint32_t c = g.triColors.empty() ? 0xffffffffu : g.triColors[0];
+            auto it = colorToMaterial.find(c);
+            if (it == colorToMaterial.end())
+            {
+                fvm::MaterialRecord m;
+                m.baseColor[0] = static_cast<float>((c >> 0) & 0xffu) / 255.0f;
+                m.baseColor[1] = static_cast<float>((c >> 8) & 0xffu) / 255.0f;
+                m.baseColor[2] = static_cast<float>((c >> 16) & 0xffu) / 255.0f;
+                m.baseColor[3] = static_cast<float>((c >> 24) & 0xffu) / 255.0f;
+                it = colorToMaterial.emplace(c, static_cast<uint32_t>(model.materials.size())).first;
+                model.materials.push_back(m);
+            }
+            g.materialId = it->second;
+        }
+        std::printf("[fbx2fvm] materials: %zu (from face colors)\n", model.materials.size());
     }
 
     // Chunk c owns the disjoint range [c*kChunkSize, min(end, instanceTotal)),
@@ -1755,10 +1863,10 @@ int main(int argc, char** argv)
         // Split from the old "write" bucket, which also contained the chunk
         // merge (now "merge") and Morton tiling (now "tile").
         FVM_SCOPED_TIMER("write");
-        // Explicit scene graph section (nodeId/parentId) derived from source node_path.
+        // Explicit scene graph section (nodeId/parentId) derived from the
+        // source hierarchy chain (node_chain; node_path for older files).
         {
-            std::map<std::string, int32_t> pathToId;
-            pathToId[""] = 0;
+            std::map<std::pair<int32_t, std::string>, int32_t> childToId;
             model.sceneNodes.clear();
             model.sceneNodeNames.clear();
             model.instanceNodeIds.assign(model.instances.size(), -1);
@@ -1773,21 +1881,39 @@ int main(int argc, char** argv)
             };
             addNode("(root)", -1);
             for (size_t i = 0; i < model.properties.size(); ++i) {
-                std::string full;
-                for (const auto& kv : model.properties[i].values) { if (kv.first == "node_path") { full = kv.second; break; } }
+                // Prefer the explicit source chain (unit-separator joined):
+                // it cannot be confused by '/' inside node names. Fall back
+                // to splitting node_path for files from older converters.
+                std::string full; std::string chainText;
+                for (const auto& kv : model.properties[i].values) {
+                    if (kv.first == "node_chain") { chainText = kv.second; }
+                    else if (kv.first == "node_path") { full = kv.second; }
+                }
                 if (full.empty() && !model.properties[i].name.empty()) full = model.properties[i].name;
-                std::string cur; std::string seg; int32_t parent = 0;
-                for (size_t k = 0; k <= full.size(); ++k) {
-                    const bool end = (k == full.size() || full[k] == '/' || full[k] == '\\');
-                    if (!end) { seg.push_back(full[k]); continue; }
-                    if (!seg.empty()) {
-                        if (!cur.empty()) cur.push_back('/');
-                        cur += seg;
-                        auto it = pathToId.find(cur);
-                        if (it == pathToId.end()) { int32_t id = addNode(seg, parent); pathToId[cur] = id; parent = id; }
-                        else parent = it->second;
+                std::vector<std::string> chain;
+                if (!chainText.empty()) {
+                    std::string seg;
+                    for (char ch : chainText) {
+                        if (ch == '\x1f') { if (!seg.empty()) chain.push_back(seg); seg.clear(); }
+                        else seg.push_back(ch);
                     }
-                    seg.clear();
+                    if (!seg.empty()) chain.push_back(seg);
+                }
+                if (chain.empty()) {
+                    std::string seg;
+                    for (size_t k = 0; k <= full.size(); ++k) {
+                        const bool end = (k == full.size() || full[k] == '/' || full[k] == '\\');
+                        if (!end) { seg.push_back(full[k]); continue; }
+                        if (!seg.empty()) chain.push_back(seg);
+                        seg.clear();
+                    }
+                }
+                int32_t parent = 0;
+                for (const std::string& seg : chain) {
+                    const auto key = std::make_pair(parent, seg);
+                    auto it = childToId.find(key);
+                    if (it == childToId.end()) { int32_t id = addNode(seg, parent); childToId[key] = id; parent = id; }
+                    else parent = it->second;
                 }
                 model.instanceNodeIds[i] = parent;
             }

@@ -16,7 +16,8 @@ void ScheduleTelemetry::log(const FrameEvent& frame,
 
     std::printf("[sched] t=%.2f phase=%s active=%zu visible=%llu total=%zu "
                 "budget=%zu eff=%zu burst=%d draw=%.2f evict=%zu evtotal=%zu atiles=%zu "
-                "interacting=%d actual=%zu gpu=%.2f ctrl=%.2f\n",
+                "interacting=%d actual=%zu gpu=%.2f ctrl=%.2f io=%u rs=%u "
+                "cap=%zu acost=%zu\n",
                 frame.motionT, frame.phase,
                 snapshot.active,
                 static_cast<unsigned long long>(snapshot.visible),
@@ -25,7 +26,10 @@ void ScheduleTelemetry::log(const FrameEvent& frame,
                 snapshot.avgGpuDrawMs,
                 snapshot.evictedLast, snapshot.evictedTotal, snapshot.activeTiles,
                 frame.interacting ? 1 : 0,
-                actual, controller.lastSampleMs(), controller.controllerMs());
+                actual, controller.lastSampleMs(), controller.controllerMs(),
+                controller.ioLoadBudgetFor(frame.interacting),
+                snapshot.resortMinFrames,
+                snapshot.costCap, snapshot.activeCost);
 }
 
 void reportHiz(std::uint32_t usedFrames, std::uint32_t skippedFrames)

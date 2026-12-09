@@ -77,6 +77,44 @@ struct UploadedBuffers
     // reads on the uHasColors uniform, but keeping a buffer bound mirrors
     // the tile-table convention above.
     unsigned int colorSsbo = 0;
+    // Optional material table (texture pipeline, first step). Always bound:
+    // one default entry when the file carries no material section.
+    unsigned int materialSsbo = 0;
+    size_t materialCount = 0;
+    // Optional per-vertex UV buffer (location 9) and the texture array built
+    // from the embedded texture section. Texture layer = textureId - 1.
+    unsigned int uvVbo = 0;
+    // Texture pools: GL forbids mixing internal formats in one texture
+    // object, so there are two arrays - pool 0 for uncompressed RGBA8 and
+    // pool 1 for compressed layers (BC1 or BC7; a file mixing both keeps only
+    // one compressed family resident). Each pool has a page table mapping a
+    // texture-table entry to its resident layer (0xFFFFFFFF = evicted) so a
+    // VRAM budget can keep fewer layers than entries (per-layer LRU).
+    struct TexturePool
+    {
+        unsigned int array = 0;
+        unsigned int pageSsbo = 0;
+        size_t layers = 0;      // allocated layers (resident capacity)
+        size_t entryCount = 0;  // texture-table entries assigned to this pool
+        uint32_t format = 0;    // 0 = RGBA8, 2 = BC1, 3 = BC7
+        std::vector<int32_t> slotOfEntry;
+        std::vector<int32_t> entryOfSlot;
+        std::vector<uint64_t> lastUse;
+    };
+    TexturePool texturePools[2];
+    // Pool a material's texture lives in (also written to MaterialRecord.flags
+    // bit 0 so the shader can select the sampler).
+    static uint32_t texturePoolForFormat(uint32_t format)
+    {
+        return (format == 2 || format == 3) ? 1u : 0u;
+    }
+    size_t textureCount = 0; // entries in the texture table
+    uint32_t textureMaxW = 0;
+    uint32_t textureMaxH = 0;
+    uint64_t textureTick = 0;
+    // Approximate device bytes of both arrays (base level; the mip chain adds
+    // ~33%). Counted in glBufferBytes so the VRAM budget sees it.
+    size_t textureBytes = 0;
     bool hasColors = false;
 
     // Per-frame cull outputs, in a ring of independent buffers.
@@ -179,7 +217,16 @@ struct UploadedBuffers
     // The proxy slot moved from G to 2G when edges landed; every consumer
     // goes through these helpers so the layout lives in one place.
     size_t proxyCommandIndex() const { return 2 * geometryCount; }
-    size_t commandCount() const { return 2 * geometryCount + 1; }
+    // Rescue segment (GPU two-pass occlusion rescue, opt-in): pass 2 writes
+    // here so the pass-1 commands stay intact for the first draw. Triangles
+    // only; edges and the proxy have no rescue segment.
+    size_t rescueTriangleCommandIndex() const { return 2 * geometryCount + 1; }
+    size_t commandCount() const { return 3 * geometryCount + 2; }
+    // Count buffer: [0..G) pass-1 visible counts, [G..2G) rescue counts
+    // (initialised from the pass-1 counts before the rescue cull so both use
+    // the same compact-list slots without overwriting).
+    size_t rescueCountIndex() const { return geometryCount; }
+    size_t countEntryCount() const { return 2 * geometryCount; }
 
     // Exact byte count of every GL buffer this pipeline owns: the VBO/EBO
     // attribute backing, all SSBOs (instances, compact lists, cull-output
@@ -196,6 +243,12 @@ struct UploadedBuffers
 // deferGeometry=true: allocate geometry/instance buffers but defer data upload;
 // Pipeline::ensureResidency() uploads on demand (LRU eviction supported).
 bool uploadGeometryBuffers(osg::GLExtensions* g, const fvm::Model& model, UploadedBuffers* out);
+// Upload texture-table entry `entry` into array layer `layer` (raw or zlib
+// RGBA8). Shared by the initial pool fill and the per-layer LRU reload.
+// arrayFormat: 0 = RGBA8, 2 = BC1/S3TC, 3 = BC7/BPTC storage.
+bool uploadTextureLayer(osg::GLExtensions* g, const fvm::Model& model,
+                        unsigned int textureArray, uint32_t entry, uint32_t layer,
+                        uint32_t arrayFormat);
 void destroyGeometryBuffers(osg::GLExtensions* g, UploadedBuffers* out);
 bool upload(osg::GLExtensions* g, const fvm::Model& model,
             UploadedBuffers* out, std::string* error,

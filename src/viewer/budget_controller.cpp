@@ -111,6 +111,16 @@ std::size_t BudgetController::budgetFor(bool interacting) const
             static_cast<size_t>(_cfg.burstTailFrames));
 }
 
+std::uint32_t BudgetController::ioLoadBudgetFor(bool interacting) const
+{
+    // Under the deadzone there is headroom: keep the historical unlimited
+    // behaviour (0). Once the measured GPU cost exceeds the shrink threshold,
+    // slice uploads to one chunk while interacting and two when idle.
+    if (_controllerMs <= 0.0 || _controllerMs < _shrinkAboveMs)
+        return 0;
+    return interacting ? 1u : 2u;
+}
+
 void BudgetController::refreshMedian()
 {
     std::array<double, 8> sorted{};

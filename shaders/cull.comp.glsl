@@ -117,6 +117,15 @@ uniform uint uProxyCmdIndex;
 // edge command of geometry g. 0xFFFFFFFFu = feature edges are not drawn this
 // frame, so the cull pass skips the extra atomic.
 uniform uint uEdgeCmdBase;
+// GPU two-pass occlusion rescue (opt-in). Pass 2 writes into the rescue
+// segments: uCommandBase offsets the triangle command, uCountBase offsets the
+// visible count (seeded from the pass-1 count so compact-list slots are only
+// appended). uRescuePass = 1 makes the command continue after the pass-1
+// entries (baseInstance) so the second MDI draws only rescued instances.
+// All zero by default, which is exactly the pass-1 behaviour.
+uniform uint uCommandBase;
+uniform uint uCountBase;
+uniform uint uRescuePass;
 // Isolate mode (roadmap P1 multi-select): 1 = only selected instances are
 // culled in, 0 = selection is highlight-only. The selection mask lives in
 // binding 11 and is uploaded on change, never per frame.
@@ -162,6 +171,9 @@ void appendVisible(const InstanceRecord inst, uint i)
     // use the transformed AABB centre; a translation-only point test culled
     // instances whose visible geometry was still inside the view.
     const GeometryRecord geom = geometryRecords[inst.geometryId];
+    // Geometry slab residency: an evicted chunk has its record count zeroed
+    // (the slot was reused), so skip instead of drawing another chunk's mesh.
+    if (geom.count == 0u) return;
     const mat3 R = quatToMat3(inst.q);
     const vec3 localCenter = geom.min + geom.extent * 0.5;
     const vec3 worldCenter = R * (localCenter * inst.scale) + inst.t;
@@ -204,9 +216,22 @@ void appendVisible(const InstanceRecord inst, uint i)
             }
         }
     }
-    uint slot = atomicAdd(counts[g], 1u);
+    uint slot = atomicAdd(counts[uCountBase + g], 1u);
     visibleIndex[geomOffset[g] + slot] = i;
 
+    if (uRescuePass != 0u) {
+        // Rescue: the count segment was seeded with the pass-1 counts, so
+        // slot continues after them. Point the rescue command at exactly the
+        // appended range so the second MDI never redraws pass-1 instances.
+        // Guard the subtraction: if the seed copy is missing, slot < pass1
+        // and the unsigned difference would explode the instance count.
+        uint pass1 = counts[g];
+        if (slot >= pass1) {
+            commands[uCommandBase + g].baseInstance = geomOffset[g] + pass1;
+            atomicMax(commands[uCommandBase + g].instanceCount, slot - pass1 + 1u);
+        }
+        return;
+    }
     // atomicMax avoids the write-after-write race that a plain assignment
     // would have when several workgroups finish at different times.
     atomicMax(commands[g].instanceCount, slot + 1u);
@@ -263,6 +288,8 @@ void main()
             if (tile >= retestCount) return;
             tile = retestTileIds[tile];
             if (tile >= uTileCount) return;
+            // Rescue pass: only tiles the fresh pyramid now marks visible.
+            if (uRescuePass != 0u && tileVisible[tile] == 0u) return;
         } else {
             if (tile >= uTileCount) return;
             // Skipped entirely when the CPU proved the whole scene box is inside

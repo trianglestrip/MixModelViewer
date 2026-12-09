@@ -261,6 +261,8 @@ bool writeModel(const std::string& path, const ModelBuild& build, std::string* e
         entry.vertexCount = static_cast<uint32_t>(geom.positions.size() / 3);
         entry.indexOffset = runningIndices;
         entry.indexCount = static_cast<uint32_t>(geom.indices.size());
+        // pad0 carries the material id (0 = default material); pad1 reserved.
+        entry.pad0 = geom.materialId;
         for (int c = 0; c < 3; ++c)
         {
             entry.min[c] = geom.min[c];
@@ -282,6 +284,28 @@ bool writeModel(const std::string& path, const ModelBuild& build, std::string* e
         positions.insert(positions.end(), geom.positions.begin(), geom.positions.end());
         normals.insert(normals.end(), geom.normals.begin(), geom.normals.end());
         indices.insert(indices.end(), geom.indices.begin(), geom.indices.end());
+    }
+
+    // --- optional UV pool ----------------------------------------------------
+    // Ranges parallel the geometry table and count floats (2 per vertex), the
+    // same {first,count} pattern as edges. Empty geometries get count 0.
+    std::vector<EdgeRange> uvRanges;
+    std::vector<float> uvPool;
+    bool hasUvs = false;
+    for (const GeometryBuild& geom : build.geometries)
+        if (!geom.uvs.empty()) { hasUvs = true; break; }
+    if (hasUvs)
+    {
+        uvRanges.resize(build.geometries.size());
+        uint32_t runningUvs = 0;
+        for (size_t i = 0; i < build.geometries.size(); ++i)
+        {
+            const GeometryBuild& geom = build.geometries[i];
+            uvRanges[i].first = runningUvs;
+            uvRanges[i].count = static_cast<uint32_t>(geom.uvs.size());
+            runningUvs += uvRanges[i].count;
+            uvPool.insert(uvPool.end(), geom.uvs.begin(), geom.uvs.end());
+        }
     }
 
     // --- section directory ---------------------------------------------------
@@ -350,6 +374,27 @@ bool writeModel(const std::string& path, const ModelBuild& build, std::string* e
         if (sh.namesBytes) { std::memcpy(p, build.sceneNodeNames.data(), sh.namesBytes); p += sh.namesBytes; }
         std::memcpy(p, build.instanceNodeIds.data(), (size_t)sh.instanceCount * sizeof(int32_t));
         plans.push_back({kSectionSceneNodes, 1, sceneNodeBlob.size(), sceneNodeBlob.size()});
+    }
+    // Optional UV / material sections (texture pipeline, first step). Absent
+    // for every existing asset, so old files stay byte-identical.
+    if (hasUvs)
+    {
+        plans.push_back({kSectionUvRanges, sizeof(EdgeRange), uvRanges.size(),
+                         uvRanges.size() * sizeof(EdgeRange)});
+        plans.push_back({kSectionUvs, sizeof(float), uvPool.size(),
+                         uvPool.size() * sizeof(float)});
+    }
+    if (!build.materials.empty())
+        plans.push_back({kSectionMaterialTable, sizeof(MaterialRecord),
+                         build.materials.size(),
+                         build.materials.size() * sizeof(MaterialRecord)});
+    if (!build.textures.empty())
+    {
+        plans.push_back({kSectionTextureTable, sizeof(TextureRecord),
+                         build.textures.size(),
+                         build.textures.size() * sizeof(TextureRecord)});
+        plans.push_back({kSectionTextureData, 1, build.textureData.size(),
+                         build.textureData.size()});
     }
     const size_t kSectionCount = plans.size();
 
@@ -431,6 +476,18 @@ bool writeModel(const std::string& path, const ModelBuild& build, std::string* e
     }
     if (!sceneNodeBlob.empty())
         writeBlob(sceneNodeBlob.data(), sceneNodeBlob.size());
+    if (hasUvs)
+    {
+        writeBlob(uvRanges.data(), uvRanges.size() * sizeof(EdgeRange));
+        writeBlob(uvPool.data(), uvPool.size() * sizeof(float));
+    }
+    if (!build.materials.empty())
+        writeBlob(build.materials.data(), build.materials.size() * sizeof(MaterialRecord));
+    if (!build.textures.empty())
+    {
+        writeBlob(build.textures.data(), build.textures.size() * sizeof(TextureRecord));
+        writeBlob(build.textureData.data(), build.textureData.size());
+    }
 
     file.flush();
     if (!file)
@@ -502,6 +559,11 @@ bool Model::open(const std::string& path, std::string* error)
     const SectionEntry* triColorRangesSec = nullptr;
     const SectionEntry* triColorsSec = nullptr;
     const SectionEntry* sceneNodesSec = nullptr;
+    const SectionEntry* uvRangesSec = nullptr;
+    const SectionEntry* uvsSec = nullptr;
+    const SectionEntry* materialsSec = nullptr;
+    const SectionEntry* textureTableSec = nullptr;
+    const SectionEntry* textureDataSec = nullptr;
 
     for (uint32_t i = 0; i < _header.sectionCount; ++i)
     {
@@ -531,6 +593,11 @@ bool Model::open(const std::string& path, std::string* error)
         case kSectionTriColorRanges: triColorRangesSec = &entry; break;
         case kSectionTriColors: triColorsSec = &entry; break;
         case kSectionSceneNodes: sceneNodesSec = &entry; break;
+        case kSectionUvRanges: uvRangesSec = &entry; break;
+        case kSectionUvs: uvsSec = &entry; break;
+        case kSectionMaterialTable: materialsSec = &entry; break;
+        case kSectionTextureTable: textureTableSec = &entry; break;
+        case kSectionTextureData: textureDataSec = &entry; break;
         default: break;
         }
     }
@@ -617,6 +684,34 @@ bool Model::open(const std::string& path, std::string* error)
         }
     }
 
+    // Optional UV pool: ranges parallel the geometry table, counted in floats.
+    if (uvRangesSec && uvsSec)
+    {
+        const bool rangesOk = uvRangesSec->size == _header.geometryCount * sizeof(EdgeRange);
+        const bool uvsOk = (uvsSec->size % (2 * sizeof(float))) == 0;
+        if (rangesOk && uvsOk)
+        {
+            _uvRanges = reinterpret_cast<const EdgeRange*>(base + uvRangesSec->offset);
+            _uvRangeCount = _header.geometryCount;
+            _uvs = reinterpret_cast<const float*>(base + uvsSec->offset);
+            _uvCount = uvsSec->size / sizeof(float);
+        }
+    }
+    if (materialsSec && (materialsSec->size % sizeof(MaterialRecord)) == 0)
+    {
+        _materials = reinterpret_cast<const MaterialRecord*>(base + materialsSec->offset);
+        _materialCount = materialsSec->size / sizeof(MaterialRecord);
+    }
+    // Optional texture table + embedded pixels. Both sections must agree.
+    if (textureTableSec && textureDataSec &&
+        (textureTableSec->size % sizeof(TextureRecord)) == 0)
+    {
+        _textures = reinterpret_cast<const TextureRecord*>(base + textureTableSec->offset);
+        _textureCount = textureTableSec->size / sizeof(TextureRecord);
+        _texturePixels = base + textureDataSec->offset;
+        _texturePixelBytes = textureDataSec->size;
+    }
+
     _properties._strings = strings ? reinterpret_cast<const char*>(base + strings->offset) : nullptr;
     _properties._stringSize = strings ? strings->size : 0;
     _properties._nameTable = propertyNames
@@ -679,6 +774,16 @@ void Model::close()
     _triColorRangeCount = 0;
     _triColors = nullptr;
     _triColorCount = 0;
+    _uvRanges = nullptr;
+    _uvRangeCount = 0;
+    _uvs = nullptr;
+    _uvCount = 0;
+    _materials = nullptr;
+    _materialCount = 0;
+    _textures = nullptr;
+    _textureCount = 0;
+    _texturePixels = nullptr;
+    _texturePixelBytes = 0;
     _header = Header();
     _file.close();
 }
@@ -707,6 +812,13 @@ GeometryView Model::geometry(size_t index) const
         // GeometryView::edgeCount as an edge count and multiply by two.
         view.edgeCount = er.count / 2;
     }
+    if (_uvRanges && index < _uvRangeCount && _uvs)
+    {
+        const EdgeRange& ur = _uvRanges[index];
+        view.uvs = _uvs + ur.first;
+        view.uvCount = ur.count; // floats (2 per vertex)
+    }
+    view.materialId = entry.pad0;
     for (int c = 0; c < 3; ++c)
     {
         view.min[c] = entry.min[c];

@@ -1,5 +1,7 @@
 #include "gpu_resources.h"
 
+#include <zlib.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -11,8 +13,15 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
     if (vao) g->glDeleteVertexArrays(1, &vao);
     if (cubeVao) g->glDeleteVertexArrays(1, &cubeVao);
     if (edgeVao) g->glDeleteVertexArrays(1, &edgeVao);
+    for (TexturePool& pool : texturePools)
+    {
+        if (pool.array) ::glDeleteTextures(1, &pool.array);
+        pool.array = 0;
+    }
     const unsigned int buffers[] = {positionVbo, normalVbo, ebo, edgeEbo, instanceSsbo, compactSsbo,
-                                    colorSsbo, selectionSsbo,
+                                    colorSsbo, materialSsbo, uvVbo,
+                                    texturePools[0].pageSsbo, texturePools[1].pageSsbo,
+                                    selectionSsbo,
                                     pickCountSsbo, pickCommandSsbo,
                                     geometrySsbo, geomOffsetSsbo,
                                     tileSsbo, tileVisibleSsbo, tileActivationSsbo,
@@ -38,6 +47,15 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
     hasEdges = false;
     selectionSsbo = 0;
     colorSsbo = 0;
+    materialSsbo = 0;
+    materialCount = 0;
+    uvVbo = 0;
+    for (TexturePool& pool : texturePools)
+        pool = TexturePool{};
+    textureCount = 0;
+    textureMaxW = textureMaxH = 0;
+    textureTick = 0;
+    textureBytes = 0;
     hasColors = false;
     pickCountSsbo = pickCommandSsbo = geometrySsbo = geomOffsetSsbo = 0;
     tileSsbo = tileVisibleSsbo = tileActivationSsbo = proxySsbo = lodCountSsbo = 0;
@@ -110,6 +128,57 @@ void destroyGeometryBuffers(osg::GLExtensions* g, UploadedBuffers* out)
     out->gatherSsbo = out->slotToGeomSsbo = 0;
 }
 
+bool uploadTextureLayer(osg::GLExtensions* g, const fvm::Model& model,
+                        unsigned int textureArray, uint32_t entry, uint32_t layer,
+                        uint32_t arrayFormat)
+{
+    if (!g || textureArray == 0 || entry >= model.textureCount()) return false;
+    const fvm::TextureRecord& tex = model.textureData()[entry];
+    if (tex.width == 0 || tex.height == 0) return false;
+    if (static_cast<size_t>(tex.dataOffset) + tex.dataBytes > model.texturePixelBytes())
+        return false;
+    const uint8_t* pixels = model.texturePixels() + tex.dataOffset;
+
+    if (tex.format == 2 || tex.format == 3)
+    {
+        // Pre-compressed sRGB blocks: upload verbatim, but only into an array
+        // whose storage format matches (GL forbids mixing).
+        if (tex.format != arrayFormat) return false;
+        const uint32_t internal = (tex.format == 2)
+            ? 0x8C4D /* GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT */
+            : 0x8E8D /* GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM */;
+        ::glBindTexture(GL_TEXTURE_2D_ARRAY, textureArray);
+        g->glCompressedTexSubImage3D(
+            GL_TEXTURE_2D_ARRAY, 0, 0, 0, static_cast<GLint>(layer),
+            static_cast<GLsizei>(tex.width), static_cast<GLsizei>(tex.height), 1,
+            internal, static_cast<GLsizei>(tex.dataBytes), pixels);
+        return true;
+    }
+
+    std::vector<uint8_t> inflated;
+    if (tex.format == 1)
+    {
+        // zlib-compressed RGBA8: inflate to w*h*4 before upload.
+        const size_t raw = static_cast<size_t>(tex.width) * tex.height * 4;
+        inflated.resize(raw);
+        uLongf dstLen = static_cast<uLongf>(raw);
+        const int rc = ::uncompress(inflated.data(), &dstLen, pixels,
+                                   static_cast<uLong>(tex.dataBytes));
+        if (rc != Z_OK || dstLen != raw) return false;
+        pixels = inflated.data();
+    }
+    else if (tex.format != 0)
+    {
+        return false; // unknown format
+    }
+    if (arrayFormat != 0) return false; // mixed formats cannot share an array
+    ::glBindTexture(GL_TEXTURE_2D_ARRAY, textureArray);
+    g->glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, static_cast<GLint>(layer),
+                       static_cast<GLsizei>(tex.width), static_cast<GLsizei>(tex.height), 1,
+                       GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    return true;
+}
+
 bool upload(osg::GLExtensions* g, const fvm::Model& model,
             UploadedBuffers* out, std::string* error,
             bool deferGeometry)
@@ -124,9 +193,10 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     geomRecords.reserve(model.geometryCount());
     std::vector<uint32_t> geomOffsets(model.geometryCount(), 0);
     std::vector<DrawElementsIndirectCommand> commands;
-    // [0..G) triangles, [G..2G) edges, [2G] proxy. Always the full layout so
-    // the command offsets never depend on whether the file carries edges.
-    commands.reserve(model.geometryCount() * 2 + 1);
+    // [0..G) triangles, [G..2G) edges, [2G] proxy, [2G+1..3G+1) rescue
+    // triangles. Always the full layout so the command offsets never depend
+    // on whether the file carries edges.
+    commands.reserve(model.geometryCount() * 3 + 2);
     std::vector<DrawElementsIndirectCommand> edgeCommands;
     edgeCommands.reserve(model.geometryCount());
     uint32_t totalEdgeIndices = 0;
@@ -158,6 +228,8 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
         record.firstIndex = static_cast<uint32_t>(geom.indices - model.indicesBase());
         record.count = static_cast<uint32_t>(geom.indexCount);
         record.baseVertex = static_cast<uint32_t>(geom.positions - model.positionsBase()) / 3;
+        // The record's padding field carries the material id (0 = default).
+        record.padding = geom.materialId;
         for (int c = 0; c < 3; ++c)
         {
             record.min[c] = geom.min[c];
@@ -221,6 +293,17 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     proxyCmd.baseInstance = 0;
     commands.push_back(proxyCmd);
 
+    // Rescue triangle segment (GPU two-pass occlusion rescue, opt-in): same
+    // immutable fields as the pass-1 triangles, instanceCount starts at 0 and
+    // is cleared by the reset pass like every other command, so the segment
+    // costs only memory while the rescue is disabled.
+    for (size_t gi = 0; gi < model.geometryCount(); ++gi)
+    {
+        DrawElementsIndirectCommand rescue = commands[gi];
+        rescue.instanceCount = 0;
+        commands.push_back(rescue);
+    }
+
     const void* posData = deferGeometry ? nullptr : static_cast<const void*>(model.positionsBase());
     const void* normData = deferGeometry ? nullptr : static_cast<const void*>(model.normalsBase());
     const void* idxData = deferGeometry ? nullptr : static_cast<const void*>(model.indicesBase());
@@ -231,6 +314,12 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
                                  model.normalBytes(), normData, geomUsage);
     out->ebo = makeBuffer(g, GL_ELEMENT_ARRAY_BUFFER,
                            model.indexBytes(), idxData, geomUsage);
+    // Optional per-vertex UVs (location 9, 2 floats per vertex). Only files
+    // written by the UV-aware converter carry them.
+    if (model.hasUvs() && model.uvData() && model.uvFloatCount() > 0)
+        out->uvVbo = makeBuffer(g, GL_ARRAY_BUFFER,
+                                model.uvFloatCount() * sizeof(float),
+                                model.uvData(), GL_STATIC_DRAW);
 
     // OpenGL 4.6 core profile requires a bound VAO for vertex attribute setup.
     g->glGenVertexArrays(1, &out->vao);
@@ -244,6 +333,12 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     g->glBindBuffer(GL_ARRAY_BUFFER, out->normalVbo);
     g->glEnableVertexAttribArray(1);
     g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
+    if (out->uvVbo)
+    {
+        g->glBindBuffer(GL_ARRAY_BUFFER, out->uvVbo);
+        g->glEnableVertexAttribArray(9);
+        g->glVertexAttribPointer(9, 2, GL_FLOAT, GL_FALSE, 8, reinterpret_cast<void*>(0));
+    }
 
     g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out->ebo);
     g->glBindVertexArray(0);
@@ -293,6 +388,12 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
         g->glBindBuffer(GL_ARRAY_BUFFER, out->normalVbo);
         g->glEnableVertexAttribArray(1);
         g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
+        if (out->uvVbo)
+        {
+            g->glBindBuffer(GL_ARRAY_BUFFER, out->uvVbo);
+            g->glEnableVertexAttribArray(9);
+            g->glVertexAttribPointer(9, 2, GL_FLOAT, GL_FALSE, 8, reinterpret_cast<void*>(0));
+        }
         g->glBindBuffer(GL_ARRAY_BUFFER, out->gatherSsbo);
         const GLsizei stride = static_cast<GLsizei>(kGatherStride);
         g->glEnableVertexAttribArray(2);
@@ -448,6 +549,146 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
                                     deferGeometry ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
     }
 
+    // Optional texture pools (texture pipeline): GL forbids mixing internal
+    // formats in one texture object, so entries are grouped into pool 0
+    // (uncompressed RGBA8) and pool 1 (compressed, BC1 or BC7). Each pool is a
+    // GL_TEXTURE_2D_ARRAY sized to the largest texture; the material table
+    // below records each material's pool in flags bit 0.
+    std::vector<uint32_t> poolOfEntry;
+    if (model.hasTextures())
+    {
+        uint32_t maxW = 0, maxH = 0;
+        for (size_t i = 0; i < model.textureCount(); ++i)
+        {
+            maxW = std::max(maxW, model.textureData()[i].width);
+            maxH = std::max(maxH, model.textureData()[i].height);
+        }
+        GLint glMax = 0;
+        ::glGetIntegerv(GL_MAX_TEXTURE_SIZE, &glMax);
+        if (maxW > 0 && maxH > 0 && maxW <= static_cast<uint32_t>(glMax) &&
+            maxH <= static_cast<uint32_t>(glMax))
+        {
+            // Initial pools: every texture-table entry resident (one layer
+            // each) in the pool matching its storage family. The VRAM budget
+            // can shrink these later via Pipeline::setTexturePoolSlots, which
+            // remaps through each pool's page table.
+            const size_t entries = model.textureCount();
+            out->textureCount = entries;
+            out->textureMaxW = maxW;
+            out->textureMaxH = maxH;
+            poolOfEntry.assign(entries, 0xFFFFFFFFu);
+            for (size_t i = 0; i < entries; ++i)
+            {
+                const fvm::TextureRecord& t = model.textureData()[i];
+                if (t.width == 0 || t.height == 0) continue;
+                poolOfEntry[i] = UploadedBuffers::texturePoolForFormat(t.format);
+            }
+            for (uint32_t p = 0; p < 2; ++p)
+            {
+                UploadedBuffers::TexturePool& pool = out->texturePools[p];
+                pool = UploadedBuffers::TexturePool{};
+                size_t poolLayers = 0;
+                for (size_t i = 0; i < entries; ++i)
+                    if (poolOfEntry[i] == p) ++poolLayers;
+                if (poolLayers == 0) continue;
+                pool.format = 0;
+                if (p == 1)
+                {
+                    // Compressed pool: one family (BC1 or BC7). Entries of the
+                    // other compressed format cannot share the array and stay
+                    // non-resident (their materials fall back to flat color).
+                    pool.format = 2;
+                    for (size_t i = 0; i < entries; ++i)
+                        if (poolOfEntry[i] == 1) { pool.format = model.textureData()[i].format; break; }
+                }
+                pool.layers = poolLayers;
+                pool.entryCount = poolLayers;
+                pool.slotOfEntry.assign(entries, -1);
+                pool.entryOfSlot.assign(poolLayers, -1);
+                pool.lastUse.assign(entries, 0);
+                std::vector<uint32_t> page(entries, 0xFFFFFFFFu);
+                uint32_t layer = 0;
+                for (size_t i = 0; i < entries; ++i)
+                {
+                    if (poolOfEntry[i] != p) continue;
+                    if (pool.format != 0 && model.textureData()[i].format != pool.format) continue;
+                    pool.slotOfEntry[i] = static_cast<int32_t>(layer);
+                    pool.entryOfSlot[layer] = static_cast<int32_t>(i);
+                    page[i] = layer;
+                    ++layer;
+                }
+
+                ::glGenTextures(1, &pool.array);
+                ::glBindTexture(GL_TEXTURE_2D_ARRAY, pool.array);
+                if (pool.format != 0)
+                {
+                    const size_t blockBytes = pool.format == 2 ? 8 : 16;
+                    const size_t layerBytes = ((maxW + 3) / 4) * ((maxH + 3) / 4) * blockBytes;
+                    g->glCompressedTexImage3D(
+                        GL_TEXTURE_2D_ARRAY, 0,
+                        pool.format == 2
+                            ? 0x8C4D /* GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT */
+                            : 0x8E8D /* GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM */,
+                        static_cast<GLsizei>(maxW), static_cast<GLsizei>(maxH),
+                        static_cast<GLsizei>(poolLayers), 0,
+                        static_cast<GLsizei>(layerBytes * poolLayers), nullptr);
+                    out->textureBytes += layerBytes * poolLayers;
+                }
+                else
+                {
+                    // sRGB internal format: the hardware converts to linear on
+                    // sampling, so the shader must NOT decode again.
+                    g->glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_SRGB8_ALPHA8,
+                                    static_cast<GLsizei>(maxW), static_cast<GLsizei>(maxH),
+                                    static_cast<GLsizei>(poolLayers), 0,
+                                    GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+                    out->textureBytes += static_cast<size_t>(maxW) * maxH * 4 * poolLayers;
+                }
+                ::glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+                ::glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                ::glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
+                ::glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
+                ::glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                for (size_t i = 0; i < entries; ++i)
+                {
+                    if (pool.slotOfEntry[i] < 0) continue;
+                    uploadTextureLayer(g, model, pool.array, static_cast<uint32_t>(i),
+                                       static_cast<uint32_t>(pool.slotOfEntry[i]), pool.format);
+                }
+                // Mip chain for minified sampling (filters are mipmap-based).
+                g->glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+                ::glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+                pool.pageSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                           std::max<size_t>(1, entries) * sizeof(uint32_t),
+                                           page.data(), GL_DYNAMIC_DRAW);
+            }
+        }
+    }
+
+    // Optional material table (texture pipeline). Always bound: one default
+    // entry when the file carries no material section, so the shader can read
+    // it unconditionally under a uniform gate. flags bit 0 selects the texture
+    // pool (0 = RGBA8 array, 1 = compressed array).
+    {
+        const size_t matCount = model.materialCount();
+        std::vector<fvm::MaterialRecord> materials(std::max<size_t>(1, matCount));
+        if (matCount > 0 && model.materialData())
+            std::memcpy(materials.data(), model.materialData(),
+                        matCount * sizeof(fvm::MaterialRecord));
+        for (size_t mi = 1; mi < materials.size(); ++mi)
+        {
+            const uint32_t tid = materials[mi].textureId;
+            if (tid == 0 || tid >= poolOfEntry.size() || poolOfEntry[tid] == 0xFFFFFFFFu)
+                continue;
+            materials[mi].flags = (materials[mi].flags & ~1u) |
+                                  (poolOfEntry[tid] == 1 ? 1u : 0u);
+        }
+        out->materialCount = matCount;
+        out->materialSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                       materials.size() * sizeof(fvm::MaterialRecord),
+                                       materials.data(), GL_STATIC_DRAW);
+    }
+
     // Selection mask: one uint per instance, zero-initialised. Uploaded on
     // selection changes only (see Pipeline::uploadSelection); the cull pass
     // reads it for isolate mode and the fragment shader for the tint.
@@ -459,7 +700,7 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     // so that the CPU can read back an older frame while the GPU is still
     // working on a newer one. Only `instanceCount` is mutated at runtime and
     // it is zeroed by the reset shader before every cull dispatch.
-    out->countSlotBytes = std::max<size_t>(1, model.geometryCount()) * sizeof(uint32_t);
+    out->countSlotBytes = std::max<size_t>(1, out->countEntryCount()) * sizeof(uint32_t);
     for (int s = 0; s < UploadedBuffers::kFrameRingSlots; ++s)
     {
         out->countSsbo[s] = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
@@ -556,6 +797,7 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
         static_cast<uint64_t>(running) * kGatherStride +
         static_cast<uint64_t>(running) * sizeof(uint32_t) +
         (out->hasColors ? model.instanceCount() : 1) * sizeof(uint32_t) +
+        std::max<size_t>(1, model.materialCount()) * sizeof(fvm::MaterialRecord) +
         std::max<size_t>(1, model.instanceCount()) * sizeof(uint32_t) +
         static_cast<uint64_t>(running) * sizeof(uint32_t) +
         (model.instanceCount() + 1) * sizeof(uint32_t) +
@@ -567,6 +809,7 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
         std::max<size_t>(1, out->tileCount) * (sizeof(fvm::TileRecord) + sizeof(uint32_t)) +
         activationEntries * sizeof(uint32_t) +
         std::max<size_t>(1, out->proxyCount) * sizeof(fvm::ProxyBox) +
+        out->textureBytes +
         std::max<size_t>(1, out->geometryCount) * sizeof(uint32_t);
 
     if (error) error->clear();
