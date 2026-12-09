@@ -151,3 +151,29 @@ outward at conversion (manifold check: every edge exactly twice, then signed
 volume). Synthetic pipe networks were regenerated: their cap triangulation
 had a broken FBX index encoding (8 degenerate triangles per cap, open
 pipes); now 0 degenerate triangles and 5/5 closed meshes.
+
+## City-scale / infrastructure additions (2026-12-09)
+
+Downloaded real-world city/civil/industrial IFCs to cover gaps — see
+`city_scale/SOURCES.md` for URLs, SHA-256 and license. Provenance: ThatOpen
+`engine_web-ifc` public test set + flinker-app `ifc-sample-files` s1-v1
+(CC BY 4.0). Four converted to FVM and verified (`--all-tiles --benchmark 3
+--frame-hash --no-hud --offscreen`, exit 0):
+
+| FVM | Style category | Source | Geom / Inst | FVM | depth-hash |
+|---|---|---|---:|---:|---|
+| `Holter_Tower.fvm` | dense high-rise tower (IFC4) | Holter Tower 10, IFC4, 61,474 products | 517 / 60,899 | 37.6 MB | `0xe01dee227b52a3b6` |
+| `Viadotto_Acerno.fvm` | motorway viaduct / civil infra (IFC4X3_ADD2) | ACCA/MINnD, CC BY 4.0 | 732 / 6,534 | 36.6 MB | `0x3527084c95136f8a` |
+| `City_3dBAG.fvm` | city building footprints | S1-49 OMG_KS_3dBAG | 821 / 821 | 5.0 MB | `0xbae8aa971759a83f` |
+| `City_BGT.fvm` | city terrain / roads / water | S1-53 OMG_KS_BGT | 3,779 / 3,780 | 19.1 MB | `0xd8baab58b2dc8282` |
+
+Also downloaded but **not converted** (format coverage / need a newer parser):
+`advanced_model.ifc` (IFC2X3, 14.4k products), `ifcbridge-model01.ifc`
+(IFC4X2 — ifcopenshell 0.9 unsupported), and the S1 Revit-2018-exported
+prefab-concrete IFC (164.5 MB) plus BAG/cadastre/zoning city IFCs in
+`city_scale/extracted/`.
+
+Coverage note: no single large "city-scale IFC" exists — IFC is per-asset;
+the volume-level city data (3DBAG 10M buildings, Dutch GWSW sewer) is
+CityGML/GeoPackage and needs a separate converter. The only open real 3D KLIC
+underground-utility delivery remains Dordrecht (already in the set).
