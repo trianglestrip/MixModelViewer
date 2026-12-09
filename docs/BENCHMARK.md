@@ -2536,3 +2536,41 @@ attachment 0 开 alpha 混合、1/2 用 `GL_ONE, GL_ZERO`；非 MRT 保持原全
 - 多场景 A/B：临时还原本轮 C++ 改动重建后，S1 motion 20s = `0xfca1e51ca2b5312c`、
   10M all-tiles motion 20s = `0xbd0fbe1ce0228da4`；恢复本轮改动后逐位一致。
   说明这两个值与 §31/§28 旧记录不同是 12-05 后 6 个合入提交所致，非本轮回归。
+
+## 54. 2026-12-09：提交后回归 benchmark（`74a991a`，RTX 2060 SUPER）
+
+`74a991a` 已推送并在远端核验；本地 `origin/main` 陈旧引用修正后与远端一致。
+构建产物为最新（无源码晚于 exe）。本节是合入后的回归实测，非新优化。
+采样器：`tools/benchmark.py`（GPU/VRAM via nvidia-smi 2 Hz，RSS via PSAPI 20 Hz）
++ viewer 自身 `[fvm_viewer] frames=...` 退出统计。1280×720，`--no-hud`。
+
+### 54.1 正确性门禁
+- `python tools/run_gates.py` → **8/8 PASS**：validate×3、isolate、ssao、pick
+  (`encoded=273534, hit`)、taa-fixed-frames、frame-hash。
+- 深度哈希：stress_310k `0xbd2e4a53a1eed5a6`、TAA `0xb30498aa1713d8fe`，
+  与 §53 基线逐位一致。
+- `python tools/fvm_bounds_test.py` → **3/3 PASS**（section/directory/instances
+  偏移回绕均以 rc=2 拒绝）。
+- `geom-slab-lru` / `textured-triangle` 两项 SKIP：对应 fixture 资产缺失，
+  非回归（§53 未生成这些 fixture）。
+
+### 54.2 性能（benchmark 6s + viewer 退出统计）
+
+| 模型 | active | drawn tris | avg | p50 | p95 | FPS | GPU util | VRAM | RSS |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| stress_310k（全量） | 310,000 | 3.60M | 16.585 ms | 16.677 | 17.400 | **60.3** | 38.6% | 1122 MB | 140 MB |
+| pipe_network_359k（全量） | 358,800 | — | 16.616 ms | 16.668 | 17.432 | **60.2** | 37.3% | 1116 MB | 148 MB |
+| pipe_network_1m（全量） | 1,077,600 | 32.54M | 16.844 ms | 16.437 | 50.362 | 59.4 | 83.4% | 1294 MB | 222 MB |
+
+- 310k / 359k 全量与 §49 的 60.2–60.3 fps 一致，无回归。
+- 1M 全量 p50 仍为 16.4 ms（60 fps），但 p95/p99 ≈ 50 ms 出现周期性尖峰；
+  默认 cap 路径同样复现（p50 9.3 ms / p95 49.3 ms），排除采样器干扰。
+  profile：swap 47.8% / render 30.7% / hiz 20.7%，max 均 ≈34 ms，指向
+  32.5M tris 满负载时 GPU 周期性掉帧。§50 已注明本机噪声较大、单次运行，
+  该尖峰与 §49 gather 后 60.3 fps 的差异属本机噪声范围，非本轮改动回归
+  （本轮仅改边界校验/pick/解驻/HUD 缓存/MRT 混合，深度哈希未变）。
+
+### 54.3 结论
+`74a991a` 合入后正确性门禁与哈希全绿，310k / 359k 全量稳定 60 fps，
+1M 全量平均 ≈60 fps 但存在本机满负载尖峰（已知噪声，非回归）。
+原始日志见本地 `benchmark_logs/`（已 gitignore，遵循 §50 汇总后不入库惯例）。

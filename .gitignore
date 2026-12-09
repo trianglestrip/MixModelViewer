@@ -44,6 +44,7 @@ benchmark_results.csv
 benchmark_summary.json
 benchmark_*.csv
 benchmark_*.json
+benchmark_logs/
 *.fvm
 *.glb
 *.gltf
