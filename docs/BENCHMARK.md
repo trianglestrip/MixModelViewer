@@ -2971,5 +2971,6 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 
   结论：无系统性回归。1M 合成资产（`stress_310k.fbx --instances 1000000 --tile-size 512`，1954 tiles、12M 实例化三角形、247.4 MB）上 cost cap 真正生效（cap 1.19M / total 2.0M）：新遍历在同一帧时间内多激活 **12,288 个实例（+3.0%）**，即原先在第一个放不下的 tile 处被浪费的预算被填回。p95 50 ms、swap 占 80.6% 仍是本机 Present 受限的尾部，不由调度决定。310k/hitos/city 的差异在本机噪声内。
 - 验证：`tools/run_gates.py` 14/14、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 不变。
+- 本轮未做（有理由）：子 tile 激活（激活掩码是 per-tile，需改 cull 输入与格式，风险高）；预算单位统一（`budgetFor()` 实例单位与 cost cap 三角形成本单位混用，属语义变更，无测量支撑前不动）；分层/增量 tile 结构（本地最大 1954 tiles，排序 0.04 ms/帧，暂无收益）；透明几何 draw call 合并（hitos 122 calls，但 render 仅 0.31 ms 而 swap 3.9 ms，Present 受限，合并的收益不可测）；gather 记录压缩（48 B→约 32 B 主要是 VRAM 收益，本机 1M 时 gl-buffer 111 MB、2 GB 卡不紧张）。大资产驻留压测与内嵌纹理提取仍缺资产/解码器。
 
 

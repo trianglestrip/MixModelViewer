@@ -488,7 +488,8 @@ use the Visual Studio generator.
 
 - 第 56 轮：调度小步优化（2026-12-10，`BENCHMARK §70`）。cost cap 遍历由
   `break` 改 `continue`（放不下的 tile 跳过，继续填满预算）；收缩判定改用
-  最近 4 个 GPU 样本的 p90（生长仍用 8 样本中位数）。离屏 A/B
+  最近 4 个 GPU 样本的 p90（生长仍用 8 样本中位数）。1M 合成资产 A/B：
+  active 416,320 → 428,608（+3.0%），fps 持平；离屏
   （stress_310k/hitos/city）无系统性回归，门禁 14/14、帧哈希不变。
 
 ## 7. Git workflow
