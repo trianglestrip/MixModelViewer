@@ -323,7 +323,7 @@ flowchart TD
     hud --> swap["swapBuffers<br/>CPU 等待合成器"]
 ```
 
-当前顺序（`src/viewer/main.cpp`）：
+当前顺序（`ViewerApp::initialize()` 之后的 `ViewerApp::run()`，`src/viewer/main.cpp`）：
 
 1. 处理 OSG 事件；输入只刷新 `lastInputTime`。
 2. `gc->makeCurrent()`；在安全点消费 HUD 延迟加载请求（先显示一帧

@@ -471,6 +471,19 @@ use the Visual Studio generator.
   ferrari 与两个 stress 源文件上移至 `assets/models/` 根目录，
   `gen/occlusion_walls.fbx` 并入根目录，external/ 只留 IFC 大集与文档。
 
+- 第 55 轮：结构审计后的复用/解耦（2026-12-10，`BENCHMARK §69`）。
+  纯搬移：`ProgressiveScheduler`/`PickTarget`/`PropertyQuery` 各自成文件
+  （`pipeline.h` 1124→851 行）。复用头：`frame_stats.h`、`core/hash.h`
+  （FNV-1a）、`core/frustum.h`、`core/instance_math.h`、`core/ufbx_mesh_util.h`。
+  构建目标：`gl_core`/`viewer_math`/`imgui_core`/`ufbx_lib`；`fbx_viewer`
+  不再链 `gpu_core`。`viewer/imgui_host` 统一 ImGui+Win32 宿主与窗口 traits。
+  长函数：`runHeadlessTests` 每门禁一函数、`drawHud` 分面板、
+  `gpu_resources::upload` 分五段、`ViewerApp::initialize/run`、
+  `fbx_bake.{h,cpp}`、`converter_tile.cpp::buildTiles`。
+  API：删除 `Pipeline::buffers()`（改 `MemoryReport`）；`--cost-budget`
+  进 X-macro。验证：门禁 14/14、stress 帧哈希不变、ferrari 重转
+  SHA-256 逐字节一致、窗口探针通过。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

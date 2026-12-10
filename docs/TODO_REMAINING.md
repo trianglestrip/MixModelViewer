@@ -1,6 +1,6 @@
 # TODO / Remaining (recorded 2026-12-07, updated 2026-12-08)
 
-Baseline: `python tools/run_gates.py` = 7/7 PASS, frame-hash `0xbd2e4a53a1eed5a6` (stress_310k, offscreen-default path)。
+Baseline: `python tools/run_gates.py` = 14/14 PASS, frame-hash `0xbd2e4a53a1eed5a6` (stress_310k, offscreen-default path)。
 
 调度相关的现状与对照 Navisworks 见 `docs/SCHEDULING.md`（本文件仅保留条目式 TODO）。
 

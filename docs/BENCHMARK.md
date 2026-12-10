@@ -2873,6 +2873,13 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 
 下一批候选：HUD 绘制块（帧循环内 ImGui 区段）与生命周期 lambda（createModelObjects/loadModel 一组）抽为 app 级方法，需要引入显式上下文结构体，风险高于本批，单独一轮做。
 
+## 60. 2026-12-10：文件级解耦第二批（ViewerApp + converter/pipeline 分 TU）
+
+- 查看器：`ViewerApp`（继承 `CliOptions`，字段与原局部同名）承接全部状态，方法按域分文件：`viewer_app.cpp` 生命周期（convertFbx/updateCullState/createModelObjects/applyVramBudget/applyFeatureConfig/refreshFileLists/startConvert/loadModel/request+take）、`app_selection.cpp`（selectInstance/层级三建构/selectByName，含 HNode/SceneGraph 类型）、`app_input.cpp`（pickAt/processEvents）、`app_hud.cpp`（drawHud）、`app_tests.cpp`（printFrameHashAndSummary/runHeadlessTests）。`main.cpp` 只剩 OSG 初始化 + 帧循环骨架 + 运动测试，1268 行（自 e5d2e70 的约 3400 行）。
+- 转换器：网格阶段（extract/finalize/split×2/quantize/dedup/materialColor）搬到 `converter_mesh.cpp`，`converter.h` 共享 `RawMesh` 与入口声明；`main.cpp` 只剩编排（实例构建/tile/写出），1399 行。重转 ferrari 深度/颜色哈希与现行官方文件逐位一致。
+- 管线：`pipeline.cpp` 按方法组拆四 TU——`pipeline_cull.cpp`（reset/cull/gather）、`pipeline_readback.cpp`（readback/poll/validate/setVisible/uploadSelection）、`pipeline_effects.cpp`（RT/Hi-Z/SSAO/TAA 目标）、`pipeline_residency.cpp`（实例/几何/纹理驻留）；共享小助手（loadFile/resolveShaderPath/uniformLocation/multiply4/makePickViewProj/boxInFrustum/copyBufferSubData/bindless 常驻两函数）进 `pipeline_internal.h`（inline），`initialize()` 的 59 行 uniform 拷贝改为表驱动。
+- 验证：全目标 Release 编译干净；`run_gates.py` 14/14 PASS；`frame-hash stress_310k = 0xbd2e4a53a1eed5a6`、ferrari depth `0xd682b5546839de6a` / color `0x4774e9f49cd50a37` 与 e5d2e70 基线一致；窗口冒烟（ferrari --benchmark 4）HUD 存活（imguiVtx>0）且干净退出。
+
 ## 61. 2026-12-10：render()/cull() 区段拆分（解耦收尾）
 
 - `render()` 的绘制区段抽为独立方法置于新建 `pipeline_draw.cpp`：`drawTriangleRuns`（不透明运行段 MDI）、`drawEdgesPass`、`drawProxyPass`、`drawRescuePass`（返回是否已画）、`drawTransparentPass`（含远到近排序缓存）；MRT 逐附件混合抽为共享的 `sceneBlendFunc`（`pipeline_internal.h`）。`render()` 本体只剩驻留准备调用、uniform 设置、定时查询与离屏合成，`pipeline.cpp` 4882→1148 行。
@@ -2880,13 +2887,6 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 - `cull()` Phase 1（tile 视锥 + Phase 1.5 Hi-Z）抽为 `cullTilePhase` 返回 allVisible，Phase 2 留在 `cull()`。
 - bindless 常驻/解驻两函数自 effects TU 移入 `pipeline_internal.h`（inline），core 与 residency 共用。
 - 验证：全目标 Release 编译干净；门禁 14/14 PASS；`frame-hash stress_310k = 0xbd2e4a53a1eed5a6`、ferrari depth `0xd682b5546839de6a` / color `0x4774e9f49cd50a37` 与 e5d2e70 基线一致。
-
-## 60. 2026-12-10：文件级解耦第二批（ViewerApp + converter/pipeline 分 TU）
-
-- 查看器：`ViewerApp`（继承 `CliOptions`，字段与原局部同名）承接全部状态，方法按域分文件：`viewer_app.cpp` 生命周期（convertFbx/updateCullState/createModelObjects/applyVramBudget/applyFeatureConfig/refreshFileLists/startConvert/loadModel/request+take）、`app_selection.cpp`（selectInstance/层级三建构/selectByName，含 HNode/SceneGraph 类型）、`app_input.cpp`（pickAt/processEvents）、`app_hud.cpp`（drawHud）、`app_tests.cpp`（printFrameHashAndSummary/runHeadlessTests）。`main.cpp` 只剩 OSG 初始化 + 帧循环骨架 + 运动测试，1268 行（自 e5d2e70 的约 3400 行）。
-- 转换器：网格阶段（extract/finalize/split×2/quantize/dedup/materialColor）搬到 `converter_mesh.cpp`，`converter.h` 共享 `RawMesh` 与入口声明；`main.cpp` 只剩编排（实例构建/tile/写出），1399 行。重转 ferrari 深度/颜色哈希与现行官方文件逐位一致。
-- 管线：`pipeline.cpp` 按方法组拆四 TU——`pipeline_cull.cpp`（reset/cull/gather）、`pipeline_readback.cpp`（readback/poll/validate/setVisible/uploadSelection）、`pipeline_effects.cpp`（RT/Hi-Z/SSAO/TAA 目标）、`pipeline_residency.cpp`（实例/几何/纹理驻留）；共享小助手（loadFile/resolveShaderPath/uniformLocation/multiply4/makePickViewProj/boxInFrustum/copyBufferSubData/bindless 常驻两函数）进 `pipeline_internal.h`（inline），`initialize()` 的 59 行 uniform 拷贝改为表驱动。
-- 验证：全目标 Release 编译干净；`run_gates.py` 14/14 PASS；`frame-hash stress_310k = 0xbd2e4a53a1eed5a6`、ferrari depth `0xd682b5546839de6a` / color `0x4774e9f49cd50a37` 与 e5d2e70 基线一致；窗口冒烟（ferrari --benchmark 4）HUD 存活（imguiVtx>0）且干净退出。
 
 ## 62. 2026-12-10：Signal/slot 事件解耦（ViewerApp）
 
@@ -2897,32 +2897,13 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 - `loadModel` 瘦身为纯生命周期（open/swap/create/applyVram/配置 emit/打印/emit modelLoaded），后置工作全部走槽；选择/输入/HUD 三个文件不再直调 `uploadSelection`/`setVisible`/`setIsolate`/`requestModelLoad`，只 emit（测试驱动代码 app_tests 仍直调管线验证，是有意保留）。
 - 验证：全构建干净；门禁 14/14 PASS（pick-test 命中路径覆盖 instancePicked 槽）；无头 `--switch-to` 端到端触发 loaded 且后续帧正常渲染（8535 帧）。
 
-## 68. 2026-12-10：models 目录扁平化与小件清理
+## 63. 2026-12-10：fbx_direct 文件对话框 / --ui 与显示修复
 
-逐个实测后发现“显示不了”的真实原因不是渲染回归，而是源文件本身截断：`lucy.fbx`（524,288 B 整齐截断）与替换前的 bunny（82,916 B）都在二进制浮点数组中间断裂，ufbx 直接拒绝。其余小样（f50/head-69/mixamo/samba/warrior/test10）加载与显示均正常。
-
-- 删除：`lucy.fbx`、`test10.fbx`、`external/{f50,head-69,mixamo,samba-dancing,warrior}.fbx`（小件/无用/截断）。历史 benchmark 数据保留原记录。
-- 扁平化：`ferrari.fbx`、`stress_310k.fbx`、`stress_multigeom.fbx` 上移至 `models/` 根目录，`gen/occlusion_walls.fbx` 并入根目录并删除空 `gen/`。`external/` 只保留 IFC 原件与大集子目录（big/city_scale/gni_bim/hospital/new_batch）及来源文档。`assets/models/README.md` 同步新布局。
-- 验证：新路径 `assets/models/ferrari.fbx` 加载正常（51 实例、1,076,364 顶点）；此前 §65 的 bunny 替换已在扁平化中保留（根目录现为完整 8 MB 文件）。
-
-## 67. 2026-12-10：fbx_viewer 材质参数（不透明度/粗糙度/金属度）+ 加载提示
-
-- 逐面材质参数随顶点烘焙（48 B/顶点：pos3+normal3+color4+roughness+metalness）：基础色与 §65 同源；粗糙度/金属度取 PBR 值（缺省 0.45/0.05，与查看器全局默认一致）；不透明度取 `pbr.opacity`，缺省用 FBX `transparency_factor` 的反值（与转换器同约定）。任一面 α<0.999 时绘制开混合（无排序、深度写开，基线近似）。
-- 共享 shader 接口扩展：`instance.vert` 新增 `uRoughness/uMetalness` uniform 并输出 `vRoughness/vMetalness` varying（GPU 路径值与原全局 uniform 恒等）；`instance.frag` 改用 varying，`direct.vert` 直通逐面属性。fvm_viewer 行为逐位不变（门禁颜色哈希与帧哈希均未动）。
-- 加载提示：对话框确认后、同步解析前先画一帧 ImGui “Loading <path> ...” 并 swap（大文件烘焙数秒不再像假死）；初始 CLI 加载在窗口创建前走控制台输出，不显示。
-- 验证：ferrari 截图——红色车漆、半透明挡风玻璃（可见内饰轮廓）、整车入画，instances=51/vertices=1,076,364 不变；门禁 14/14。
-
-## 66. 2026-12-10：fbx_viewer 操作器对齐 fvm_viewer
-
-`fbx_viewer` 的交互改用与 `fvm_viewer` 相同的共享操作语义（同一 `OrbitCamera`）：
-
-- 左键按下在焦点平面上设置轨道枢轴（基线无 GPU 拾取，以光标射线与焦点平面的交点为准，视角本身不动；与 `zoomAt` 同一数学）；
-- 左键拖拽绕枢轴旋转，中键拖拽平移（`pan`）；
-- 滚轮改为光标位置缩放 `zoomAt`（上滚拉近、下滚拉远，assistant 锚点不动）替代原来的中心缩放 `zoom`；
-- `processEvents` 开头显式泵 Win32 消息队列（此前从不泵，合成/真实键消息可能永不到达）。
-
-验证：真实光标拖拽后视角绕按下点旋转（侧视图）、滚轮 3 档后画面向光标点放大，截图确认。全构建干净；门禁 14/14 不变（fbx_viewer 不在门禁内，fvm_viewer 路径未改）。
-
+- 无参启动：原生 `GetOpenFileNameW` 对话框选择 FBX（取消则干净退出 0）；运行中按 `O`（含 unmodified key 兜底）重开对话框并重载。解析+烘焙、上传、相机拟合抽为可重入 lambda（`loadAndBake`/`uploadBaked`/`refitCamera`/`reloadFrom`）。
+- `--ui`/`-ui`：ImGui 窗口显示当前路径与 “Open FBX...” 按钮（点击置 openRequested，下一帧顶部处理，与 O 键共用 reloadFrom）；WndProc 子类化转发并吞掉 ImGui 捕获的输入（同 fvm_viewer 模式）；空启动只显示按钮、画面留空。
+- 消息泵：`processEvents` 开头补显式 Win32 泵（此前从不泵队列，合成/真实键消息可能永不到达）。
+- 显示正确性两修（此前基线实际不可用）：① 包围盒由“节点平移”改为烘焙顶点边界（单体模型半径恒 0、相机埋在车体内黑屏）；② 补齐 PBR uniform（uLightDir/uLightIntensity/uRoughness/uMetalness，此前零向量归一化使整帧 NaN 黑）与 `direct.vert` 缺失的 varying、零选择掩码 SSBO（binding 11），并补 Optimus 显卡偏好导出（此前落在核显上、着色器绑定超限直接编译失败）。
+- 验证：CLI 回归（ferrari --benchmark 2 正常退出）；无参启动对话框出现（标题 Open FBX model）取消后退出 0；`--ui` 截图显示面板与 ferrari 车体渲染正常（顶点数 1,076,364 与坐标数一致）；按钮点击弹出对话框并可取消、进程存活。门禁 14/14 不变（fbx_direct 不在门禁内）。
 ## 64. 2026-12-10：fbx_direct 更名 fbx_viewer + UI 默认开启
 
 - 目标与源文件更名 `fbx_direct` → `fbx_viewer`，与 `fvm_viewer` 对齐（日志前缀、窗口标题、CMake 目标/源列表、存活文档引用同步；`BENCHMARK` 历史章节与 `assets/bench_direct/*.json` 历史数据保留原名）。
@@ -2936,10 +2917,42 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 - bunny：`assets/models/stanford-bunny.fbx` 原文件仅 82,916 B，是在二进制浮点数组中间截断的残文件（ufbx 直接判 Failed to load），已用上游 threejs 完整版（8,067,084 B ASCII FBX，与 `big/stanford-bunny_big.fbx` 同源）替换；替换后 `--benchmark` 正常（91,014 顶点）。
 - 验证：截图确认 ferrari 以红色车漆、灰色玻璃完整入画；对话框选中 bunny 载入后画面切换无残留（列表选中项打开路径亦可用）。注：bunny 源为 Y-up 坐标，fitViewDistance 按 Z-up 假设取景会偏紧（耳朵出画），属源资产轴向问题，非本次引入。
 
-## 63. 2026-12-10：fbx_direct 文件对话框 / --ui 与显示修复
+## 66. 2026-12-10：fbx_viewer 操作器对齐 fvm_viewer
 
-- 无参启动：原生 `GetOpenFileNameW` 对话框选择 FBX（取消则干净退出 0）；运行中按 `O`（含 unmodified key 兜底）重开对话框并重载。解析+烘焙、上传、相机拟合抽为可重入 lambda（`loadAndBake`/`uploadBaked`/`refitCamera`/`reloadFrom`）。
-- `--ui`/`-ui`：ImGui 窗口显示当前路径与 “Open FBX...” 按钮（点击置 openRequested，下一帧顶部处理，与 O 键共用 reloadFrom）；WndProc 子类化转发并吞掉 ImGui 捕获的输入（同 fvm_viewer 模式）；空启动只显示按钮、画面留空。
-- 消息泵：`processEvents` 开头补显式 Win32 泵（此前从不泵队列，合成/真实键消息可能永不到达）。
-- 显示正确性两修（此前基线实际不可用）：① 包围盒由“节点平移”改为烘焙顶点边界（单体模型半径恒 0、相机埋在车体内黑屏）；② 补齐 PBR uniform（uLightDir/uLightIntensity/uRoughness/uMetalness，此前零向量归一化使整帧 NaN 黑）与 `direct.vert` 缺失的 varying、零选择掩码 SSBO（binding 11），并补 Optimus 显卡偏好导出（此前落在核显上、着色器绑定超限直接编译失败）。
-- 验证：CLI 回归（ferrari --benchmark 2 正常退出）；无参启动对话框出现（标题 Open FBX model）取消后退出 0；`--ui` 截图显示面板与 ferrari 车体渲染正常（顶点数 1,076,364 与坐标数一致）；按钮点击弹出对话框并可取消、进程存活。门禁 14/14 不变（fbx_direct 不在门禁内）。
+`fbx_viewer` 的交互改用与 `fvm_viewer` 相同的共享操作语义（同一 `OrbitCamera`）：
+
+- 左键按下在焦点平面上设置轨道枢轴（基线无 GPU 拾取，以光标射线与焦点平面的交点为准，视角本身不动；与 `zoomAt` 同一数学）；
+- 左键拖拽绕枢轴旋转，中键拖拽平移（`pan`）；
+- 滚轮改为光标位置缩放 `zoomAt`（上滚拉近、下滚拉远，assistant 锚点不动）替代原来的中心缩放 `zoom`；
+- `processEvents` 开头显式泵 Win32 消息队列（此前从不泵，合成/真实键消息可能永不到达）。
+
+验证：真实光标拖拽后视角绕按下点旋转（侧视图）、滚轮 3 档后画面向光标点放大，截图确认。全构建干净；门禁 14/14 不变（fbx_viewer 不在门禁内，fvm_viewer 路径未改）。
+
+## 67. 2026-12-10：fbx_viewer 材质参数（不透明度/粗糙度/金属度）+ 加载提示
+
+- 逐面材质参数随顶点烘焙（48 B/顶点：pos3+normal3+color4+roughness+metalness）：基础色与 §65 同源；粗糙度/金属度取 PBR 值（缺省 0.45/0.05，与查看器全局默认一致）；不透明度取 `pbr.opacity`，缺省用 FBX `transparency_factor` 的反值（与转换器同约定）。任一面 α<0.999 时绘制开混合（无排序、深度写开，基线近似）。
+- 共享 shader 接口扩展：`instance.vert` 新增 `uRoughness/uMetalness` uniform 并输出 `vRoughness/vMetalness` varying（GPU 路径值与原全局 uniform 恒等）；`instance.frag` 改用 varying，`direct.vert` 直通逐面属性。fvm_viewer 行为逐位不变（门禁颜色哈希与帧哈希均未动）。
+- 加载提示：对话框确认后、同步解析前先画一帧 ImGui “Loading <path> ...” 并 swap（大文件烘焙数秒不再像假死）；初始 CLI 加载在窗口创建前走控制台输出，不显示。
+- 验证：ferrari 截图——红色车漆、半透明挡风玻璃（可见内饰轮廓）、整车入画，instances=51/vertices=1,076,364 不变；门禁 14/14。
+
+## 68. 2026-12-10：models 目录扁平化与小件清理
+
+逐个实测后发现“显示不了”的真实原因不是渲染回归，而是源文件本身截断：`lucy.fbx`（524,288 B 整齐截断）与替换前的 bunny（82,916 B）都在二进制浮点数组中间断裂，ufbx 直接拒绝。其余小样（f50/head-69/mixamo/samba/warrior/test10）加载与显示均正常。
+
+- 删除：`lucy.fbx`、`test10.fbx`、`external/{f50,head-69,mixamo,samba-dancing,warrior}.fbx`（小件/无用/截断）。历史 benchmark 数据保留原记录。
+- 扁平化：`ferrari.fbx`、`stress_310k.fbx`、`stress_multigeom.fbx` 上移至 `models/` 根目录，`gen/occlusion_walls.fbx` 并入根目录并删除空 `gen/`。`external/` 只保留 IFC 原件与大集子目录（big/city_scale/gni_bim/hospital/new_batch）及来源文档。`assets/models/README.md` 同步新布局。
+- 验证：新路径 `assets/models/ferrari.fbx` 加载正常（51 实例、1,076,364 顶点）；此前 §65 的 bunny 替换已在扁平化中保留（根目录现为完整 8 MB 文件）。
+
+## 69. 2026-12-10：结构审计后的复用/解耦（第四批）
+
+对 46 个源文件 / 17,833 行做结构审计后，按“零行为风险 → 构建目标复用 → 长函数”顺序分批落地，每批 Release 编译 + 门禁 + 哈希验证：
+
+- 纯搬移：`ProgressiveScheduler` → `progressive_scheduler.{h,cpp}`（`pipeline_residency.cpp` 2081→1327 行）、`PickTarget` → `pick_target.{h,cpp}`、`PropertyQuery` → `property_query.{h,cpp}`（`pipeline.h` 1124→851 行，pick 只在 `pipeline.h` 前置声明）。
+- 复用头：`viewer/frame_stats.h`（帧时间 p50/p95/p99，替换 app_tests 与 fbx_viewer 两份副本）、`core/hash.h`（FNV-1a，替换 5 处常量/循环）、`core/frustum.h`（`boxInFrustum`，pipeline 与 viewer_util 共用）、`core/instance_math.h`（四元数→矩阵，converter 与 gpu_resources 共用）、`core/ufbx_mesh_util.h`（角点取值/三角化+扇形回退/材质采样，converter 与 fbx_viewer 共用）。
+- 构建目标：`gl_core`、`viewer_math`、`imgui_core`、`ufbx_lib` 四个静态库；`fbx_viewer` 不再链接整个 `gpu_core`，ImGui 7 个 TU 与 `ufbx.c` 只编译一次。
+- `viewer/imgui_host.{h,cpp}`：ImGui 初始化/关闭、`beginImGuiFrame`、Win32 消息泵与 GL 4.6 窗口 traits 统一；fbx_viewer 的加载提示帧与正常帧 ImGui 序列合并到同一助手。
+- 长函数：`runHeadlessTests()` 拆为每门禁一函数；`drawHud()` 拆为统计面板/加载面板/LOD 探测；`gpu_resources::upload()` 拆出 proxy cube、纹理池、材质表、命令环、几何/tile 表五段；`fvm_viewer` 的 `main()` 变为 `ViewerApp::initialize()` + `ViewerApp::run()`（main 约 20 行、`osg::GraphicsContext` 上移为成员）；`fbx_viewer` 的烘焙 lambda 拆为 `fbx_bake.{h,cpp}`（`BakedScene` + `bakeFbx`）；转换器 tiling 阶段拆为 `converter_tile.cpp` 的 `buildTiles()`（`expandInstanceAabb` 移入 `converter.h` 共用）。
+- API 收敛：`Pipeline::buffers()` 删除，viewer 只经 `Pipeline::MemoryReport`（glBufferBytes/textureBytes/纹理池摘要）取数；`--cost-budget` 纳入 `FVM_VIEWER_FEATURES` X-macro（`Feature::CostBudget`），独立 bool 与手写解析删除。
+- 验证：每批全目标 Release 编译；`run_gates.py` 14/14、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 不变；ferrari 重转 FVM SHA-256 `76aafb8b…cbed0ce` 在复用与 tiling 拆分前后逐字节一致；窗口探针（fbx_viewer 面板截图、真实点击按钮弹出 “Open FBX model” 对话框、fvm_viewer HUD 运行 hudReady=1）。
+
+
