@@ -2903,6 +2903,13 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 - UI 默认开启：无参启动不再自动弹文件对话框，改为窗口内 ImGui 面板的 “Open FBX...” 按钮（`O` 键同入口）；`--ui`/`-ui` 显式开启、`--no-ui` 关闭走纯 CLI 视口。空启动显示 `(no model loaded)` 与按钮。
 - 验证：全量 Release 构建干净；`fbx_viewer ferrari.fbx --benchmark 2 --no-ui` 回归正常（51 draw calls）；无参默认启动截图确认面板+按钮可见且无弹窗；真实光标点击按钮弹出 “Open FBX model” 对话框、取消后进程存活。门禁 14/14 不变。
 
+## 65. 2026-12-10：fbx_viewer 材质色 + 重载清除 + 包围盒取景；bunny 资产替换
+
+- 材质：此前基线只烘焙位置+法线（界面恒为中性灰蓝）。现逐面取材质基础色（PBR base_color 优先、否则 FBX diffuse，与转换器 `materialColor` 同源同约定），随顶点烘焙为 40 B/顶点 interleaved 第 4 属性，`direct.vert` 做 sRGB→linear 后写入共享 fragment 的 vColor；无材质时回退到原中性色。
+- 重载卫生：`loadAndBake` 在解析成功后、烘焙前清空 interleaved/commands 并重置顶点边界（此前重载会把旧命令叠加到新模型上、边界只扩不缩）；相机取景由 `radius*2.5` 改为 `fitViewDistance(顶点包围盒, pitch)`，与 fvm_viewer 同公式，整模入画。
+- bunny：`assets/models/stanford-bunny.fbx` 原文件仅 82,916 B，是在二进制浮点数组中间截断的残文件（ufbx 直接判 Failed to load），已用上游 threejs 完整版（8,067,084 B ASCII FBX，与 `big/stanford-bunny_big.fbx` 同源）替换；替换后 `--benchmark` 正常（91,014 顶点）。
+- 验证：截图确认 ferrari 以红色车漆、灰色玻璃完整入画；对话框选中 bunny 载入后画面切换无残留（列表选中项打开路径亦可用）。注：bunny 源为 Y-up 坐标，fitViewDistance 按 Z-up 假设取景会偏紧（耳朵出画），属源资产轴向问题，非本次引入。
+
 ## 63. 2026-12-10：fbx_direct 文件对话框 / --ui 与显示修复
 
 - 无参启动：原生 `GetOpenFileNameW` 对话框选择 FBX（取消则干净退出 0）；运行中按 `O`（含 unmodified key 兜底）重开对话框并重载。解析+烘焙、上传、相机拟合抽为可重入 lambda（`loadAndBake`/`uploadBaked`/`refitCamera`/`reloadFrom`）。

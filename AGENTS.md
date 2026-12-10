@@ -446,6 +446,13 @@ use the Visual Studio generator.
   PBR uniform 设置、direct.vert 接口与零选择掩码绑定 + Optimus 导出。
   截图验证：空启动面板+按钮、ferrari 渲染正常、按钮点击弹对话框可取消。
 
+- 第 51 轮：fbx_viewer 材质色/重载清除/包围盒取景 + bunny 替换
+  （2026-12-10，`BENCHMARK §65`）。逐面基础色随顶点烘焙（与转换器同源
+  约定）；重载先清旧烘焙数据与边界；相机改 `fitViewDistance` 整模入画。
+  `assets/models/stanford-bunny.fbx` 原为 82,916 B 截断残文件（ufbx 拒绝），
+  已用上游 8 MB 完整版替换。截图：ferrari 红色完整入画；对话框选中
+  bunny 载入切换无残留。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

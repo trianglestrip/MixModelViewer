@@ -6,7 +6,7 @@
 //
 // Path: ufbx parse (single threaded, no thread pool) -> per-node
 // triangulation -> world-space bake into one interleaved float32 VBO
-// (24 B/vertex: position + normal) -> one static DrawArraysIndirectCommand
+// (40 B/vertex: position + normal + per-face base color) -> one static DrawArraysIndirectCommand
 // per baked mesh -> a single glMultiDrawArraysIndirect call per frame.
 //
 // Deliberately absent: geometry dedup, quantization (8 B/vertex), compact
@@ -205,6 +205,14 @@ int main(int argc, char** argv)
     // transformed to world space. This mirrors what the converter's instance
     // stage builds, minus the geometry sharing that makes FVM compact.
     // ---------------------------------------------------------------------------
+    // Reload hygiene: drop the previous model's baked data and bounds before
+    // filling fresh ones (parse already succeeded, so a failure above leaves
+    // the old GPU buffers untouched and still drawable).
+    interleaved.clear();
+    commands.clear();
+    boundsMin[0] = boundsMin[1] = boundsMin[2] = 1e30f;
+    boundsMax[0] = boundsMax[1] = boundsMax[2] = -1e30f;
+    bakedVertices = 0;
     std::vector<const ufbx_node*> meshNodes;
     meshNodes.reserve(scene->nodes.count);
     for (size_t n = 0; n < scene->nodes.count; ++n)
@@ -239,7 +247,7 @@ int main(int argc, char** argv)
     size_t reserveCorners = 0;
     for (size_t s = 0; s < sourceCount; ++s)
         reserveCorners += size_t(sourceCorners[s]) * (instanceTotal / sourceCount + 1);
-    interleaved.reserve(reserveCorners * 6);
+    interleaved.reserve(reserveCorners * 10);
 
     commands.reserve(instanceTotal);
 
@@ -256,11 +264,41 @@ int main(int argc, char** argv)
         const ufbx_mesh* mesh = node->mesh;
         const ufbx_matrix m = node->geometry_to_world;
 
-        const uint32_t firstVertex = static_cast<uint32_t>(interleaved.size() / 6);
+        const uint32_t firstVertex = static_cast<uint32_t>(interleaved.size() / 10);
         for (size_t f = 0; f < mesh->faces.count; ++f)
         {
             const ufbx_face face = mesh->faces[f];
             if (face.num_indices < 3) continue;
+            // Per-face base color from the face's material (same source the
+            // converter packs into triColors: PBR base color, else FBX
+            // diffuse). Alpha is forced opaque - the baseline has no blending.
+            float cr = 0.62f, cg = 0.70f, cb = 0.80f;
+            const ufbx_material* faceMat = nullptr;
+            if (mesh->face_material.count > f)
+            {
+                const int32_t mi = mesh->face_material[f];
+                if (mi >= 0 && static_cast<size_t>(mi) < mesh->materials.count)
+                    faceMat = mesh->materials[mi];
+            }
+            else if (mesh->materials.count > 0)
+            {
+                faceMat = mesh->materials[0];
+            }
+            if (faceMat)
+            {
+                if (faceMat->pbr.base_color.has_value)
+                {
+                    cr = static_cast<float>(faceMat->pbr.base_color.value_vec4.x);
+                    cg = static_cast<float>(faceMat->pbr.base_color.value_vec4.y);
+                    cb = static_cast<float>(faceMat->pbr.base_color.value_vec4.z);
+                }
+                else if (faceMat->fbx.diffuse_color.has_value)
+                {
+                    cr = static_cast<float>(faceMat->fbx.diffuse_color.value_vec4.x);
+                    cg = static_cast<float>(faceMat->fbx.diffuse_color.value_vec4.y);
+                    cb = static_cast<float>(faceMat->fbx.diffuse_color.value_vec4.z);
+                }
+            }
             const size_t needed = (face.num_indices - 2) * 3;
             if (triScratch.size() < needed) triScratch.resize(needed);
             // ufbx_triangulate_face returns the number of TRIANGLES, each 3
@@ -320,15 +358,19 @@ int main(int argc, char** argv)
                     interleaved.push_back(nx);
                     interleaved.push_back(ny);
                     interleaved.push_back(nz);
+                    interleaved.push_back(cr);
+                    interleaved.push_back(cg);
+                    interleaved.push_back(cb);
+                    interleaved.push_back(1.0f);
                 }
             }
         }
         const uint32_t vertexCount =
-            static_cast<uint32_t>(interleaved.size() / 6) - firstVertex;
+            static_cast<uint32_t>(interleaved.size() / 10) - firstVertex;
         commands.push_back({vertexCount, 1u, firstVertex, 0u});
     }
     ufbx_free_scene(scene);
-    bakedVertices = interleaved.size() / 6;
+    bakedVertices = interleaved.size() / 10;
     const auto t2 = std::chrono::high_resolution_clock::now();
     bakeMs = std::chrono::duration<double, std::milli>(t2 - t1).count();
     return true;
@@ -408,11 +450,13 @@ int main(int argc, char** argv)
         g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
         g->glBindVertexArray(vao);
         g->glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        // Interleaved 24 B/vertex: position at offset 0, normal at offset 12.
+        // Interleaved 40 B/vertex: position at 0, normal at 12, color at 24.
         g->glEnableVertexAttribArray(0);
-        g->glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 24, reinterpret_cast<void*>(0));
+        g->glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 40, reinterpret_cast<void*>(0));
         g->glEnableVertexAttribArray(1);
-        g->glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 24, reinterpret_cast<void*>(12));
+        g->glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 40, reinterpret_cast<void*>(12));
+        g->glEnableVertexAttribArray(2);
+        g->glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 40, reinterpret_cast<void*>(24));
         g->glBindVertexArray(0);
     };
     uploadBaked();
@@ -487,7 +531,11 @@ int main(int argc, char** argv)
     camera.pivot = center;
     camera.yaw = 0.0f;
     camera.pitch = 0.35f;
-    camera.distance = std::max(radius * 2.5f * orbitDistanceScale, 1.0f);
+    camera.distance = std::max(
+        viewer::fitViewDistance(boundsMin, boundsMax,
+                                static_cast<float>(width), static_cast<float>(height),
+                                0.9f, camera.pitch) * orbitDistanceScale,
+        1.0f);
     minDistance = std::max(radius * 0.01f, 0.001f);
     };
     refitCamera();
