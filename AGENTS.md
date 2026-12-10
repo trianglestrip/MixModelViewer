@@ -483,6 +483,8 @@ use the Visual Studio generator.
   API：删除 `Pipeline::buffers()`（改 `MemoryReport`）；`--cost-budget`
   进 X-macro。验证：门禁 14/14、stress 帧哈希不变、ferrari 重转
   SHA-256 逐字节一致、窗口探针通过。
+  后续（CodeGraph 复核）：`converter_instances.cpp`、`initialize()` 8 阶段方法、
+  `pipeline_textures.cpp`、`gpu_upload.cpp`、HUD 面板函数化、无用 include 清理。
 
 ## 7. Git workflow
 
