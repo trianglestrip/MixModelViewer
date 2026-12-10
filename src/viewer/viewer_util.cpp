@@ -1,4 +1,5 @@
 #include "viewer_util.h"
+#include "frustum.h"
 
 #include <psapi.h>
 
@@ -48,17 +49,8 @@ uint32_t countVisibleTiles(const fvm::Model& model, const float frustum[24])
     uint32_t visible = 0;
     for (size_t t = 0; t < model.tileCount(); ++t)
     {
-        bool inside = true;
-        for (int f = 0; f < 6 && inside; ++f)
-        {
-            const float* plane = frustum + f * 4;
-            const float px = plane[0] >= 0.0f ? tiles[t].maxAabb[0] : tiles[t].minAabb[0];
-            const float py = plane[1] >= 0.0f ? tiles[t].maxAabb[1] : tiles[t].minAabb[1];
-            const float pz = plane[2] >= 0.0f ? tiles[t].maxAabb[2] : tiles[t].minAabb[2];
-            if (plane[0] * px + plane[1] * py + plane[2] * pz + plane[3] < 0.0f)
-                inside = false;
-        }
-        if (inside) ++visible;
+        if (fvm::boxInFrustum(frustum, tiles[t].minAabb, tiles[t].maxAabb))
+            ++visible;
     }
     return visible;
 }

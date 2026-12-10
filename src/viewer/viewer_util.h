@@ -4,7 +4,7 @@
 #pragma once
 
 #include "fvm_format.h"
-#include "pipeline.h"
+#include "property_query.h"
 
 #include <windows.h>
 

@@ -15,6 +15,7 @@
 
 #include "converter.h"
 #include "fvm_format.h"
+#include "hash.h"
 #include "mapped_file.h"
 #include "profile.h"
 #include "taskflow/taskflow.hpp"
@@ -329,21 +330,16 @@ int main(int argc, char** argv)
         if (dedupGeometries)
         {
             std::unordered_map<uint64_t, std::vector<uint32_t>> buckets;
-            const auto mix = [](uint64_t h, const void* data, size_t bytes) {
-                const uint8_t* p = static_cast<const uint8_t*>(data);
-                for (size_t b = 0; b < bytes; ++b) { h ^= p[b]; h *= 1099511628211ull; }
-                return h;
-            };
-            const auto contentHash = [&mix](const fvm::GeometryBuild& gb) {
-                uint64_t h = 1469598103934665603ull;
-                h = mix(h, gb.min, sizeof(gb.min));
-                h = mix(h, gb.extent, sizeof(gb.extent));
-                h = mix(h, gb.positions.data(), gb.positions.size() * sizeof(int16_t));
-                h = mix(h, gb.normals.data(), gb.normals.size() * sizeof(int8_t));
-                h = mix(h, gb.indices.data(), gb.indices.size() * sizeof(uint32_t));
-                h = mix(h, gb.triColors.data(), gb.triColors.size() * sizeof(uint32_t));
+            const auto contentHash = [](const fvm::GeometryBuild& gb) {
+                uint64_t h = fvm::kFnv1aOffset;
+                h = fvm::fnv1aAppend(h, gb.min, sizeof(gb.min));
+                h = fvm::fnv1aAppend(h, gb.extent, sizeof(gb.extent));
+                h = fvm::fnv1aAppend(h, gb.positions.data(), gb.positions.size() * sizeof(int16_t));
+                h = fvm::fnv1aAppend(h, gb.normals.data(), gb.normals.size() * sizeof(int8_t));
+                h = fvm::fnv1aAppend(h, gb.indices.data(), gb.indices.size() * sizeof(uint32_t));
+                h = fvm::fnv1aAppend(h, gb.triColors.data(), gb.triColors.size() * sizeof(uint32_t));
                 // UV seams: same position/normal can carry different UVs.
-                h = mix(h, gb.uvs.data(), gb.uvs.size() * sizeof(float));
+                h = fvm::fnv1aAppend(h, gb.uvs.data(), gb.uvs.size() * sizeof(float));
                 return h;
             };
             const auto contentEqual = [](const fvm::GeometryBuild& a, const fvm::GeometryBuild& b) {

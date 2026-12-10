@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include "pipeline.h"
+#include "pick_target.h"
 #include "pipeline_internal.h"
 
 #include "profile.h"

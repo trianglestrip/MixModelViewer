@@ -5,6 +5,7 @@
 // of the statics.
 
 #include "pipeline.h"
+#include "frustum.h"
 
 #include <fstream>
 #include <iterator>
@@ -90,22 +91,9 @@ inline void makePickViewProj(const float viewProj[16], float ndcX, float ndcY,
     multiply4(zoom, viewProj, out);
 }
 
-// True when the world-space box is entirely inside all six frustum planes
-// (p-vertex test, same semantics as the tile shader). When it holds, the
-// tile pass would mark every tile visible, so it is skipped entirely.
-inline bool boxInFrustum(const float frustum[24], const float boxMin[3], const float boxMax[3])
-{
-    for (int f = 0; f < 6; ++f)
-    {
-        const float* plane = frustum + f * 4;
-        const float px = plane[0] >= 0.0f ? boxMax[0] : boxMin[0];
-        const float py = plane[1] >= 0.0f ? boxMax[1] : boxMin[1];
-        const float pz = plane[2] >= 0.0f ? boxMax[2] : boxMin[2];
-        if (plane[0] * px + plane[1] * py + plane[2] * pz + plane[3] < 0.0f)
-            return false;
-    }
-    return true;
-}
+// AABB-in-frustum test: shared with the viewer's CPU tile-visibility mirror
+// (fvm::boxInFrustum in core/frustum.h).
+using fvm::boxInFrustum;
 
 // OSG 3.6.5's GLExtensions does not expose glCopyBufferSubData, but the
 // tile-mask staging ring needs a GPU-side snapshot copy (a glGetBufferSubData

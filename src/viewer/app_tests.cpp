@@ -4,6 +4,8 @@
 #include <cmath>
 #include <numeric>
 
+#include "frame_stats.h"
+#include "hash.h"
 #include "profile.h"
 
 namespace viewer {
@@ -19,13 +21,7 @@ if (features.is(viewer::Feature::FrameHash) && pipeline && width > 0 && height >
 {
     std::vector<float> depth(static_cast<size_t>(width) * height, 0.0f);
     ::glReadPixels(0, 0, width, height, GL_DEPTH_COMPONENT, GL_FLOAT, depth.data());
-    uint64_t hash = 1469598103934665603ull;
-    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(depth.data());
-    for (size_t i = 0; i < depth.size() * sizeof(float); ++i)
-    {
-        hash ^= bytes[i];
-        hash *= 1099511628211ull;
-    }
+    const uint64_t hash = fvm::fnv1a(depth.data(), depth.size() * sizeof(float));
     float lo = 1e30f, hi = -1e30f;
     for (float d : depth) { lo = std::min(lo, d); hi = std::max(hi, d); }
     const viewer::vec3 finalEye = camera.eye();
@@ -39,12 +35,7 @@ if (features.is(viewer::Feature::FrameHash) && pipeline && width > 0 && height >
     // the texture pipeline A/B checks (transform vs identity).
     std::vector<uint8_t> color(static_cast<size_t>(width) * height * 4, 0);
     ::glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, color.data());
-    uint64_t colorHash = 1469598103934665603ull;
-    for (uint8_t b : color)
-    {
-        colorHash ^= b;
-        colorHash *= 1099511628211ull;
-    }
+    const uint64_t colorHash = fvm::fnv1a(color.data(), color.size());
     std::printf("[verify] color-hash=0x%016llx\n",
                 static_cast<unsigned long long>(colorHash));
 }
@@ -57,22 +48,11 @@ if (frameTimes.size() > 2)
         uint64_t drainVisible = 0;
         if (pipeline) pipeline->pollVisibleCount(g, &drainVisible);
     }
-    std::vector<double> intervals;
-    intervals.reserve(frameTimes.size() - 1);
-    for (size_t i = 1; i < frameTimes.size(); ++i)
-        intervals.push_back(frameTimes[i] - frameTimes[i - 1]);
-    std::sort(intervals.begin(), intervals.end());
-    const double sum = std::accumulate(intervals.begin(), intervals.end(), 0.0);
-    const double mean = sum / intervals.size();
-    double var = 0.0;
-    for (double v : intervals) var += (v - mean) * (v - mean);
+    const viewer::FrameTimeSummary summary = viewer::summarizeFrameTimes(frameTimes);
     std::printf("[fvm_viewer] frames=%zu average=%.3f ms (%.1f fps) "
                 "p50=%.3f p95=%.3f p99=%.3f stddev=%.3f\n",
-                frameTimes.size(), mean, 1000.0 / mean,
-                intervals[intervals.size() / 2],
-                intervals[static_cast<size_t>(intervals.size() * 0.95)],
-                intervals[static_cast<size_t>(intervals.size() * 0.99)],
-                std::sqrt(var / intervals.size()));
+                summary.frames, summary.meanMs, summary.fps,
+                summary.p50Ms, summary.p95Ms, summary.p99Ms, summary.stddevMs);
     // Exit summary: every pipeline/scheduler dereference below is
     // guarded - an empty start (double-click, no model) or a failed
     // load leaves them null while frameTimes still accumulated.

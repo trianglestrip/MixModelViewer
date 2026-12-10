@@ -76,19 +76,64 @@ target_include_directories(fvm_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src/core")
 
 # -----------------------------------------------------------------------------
+# gl_core: thin OpenGL helpers (shader compile/link, VRAM probe). Split out of
+# gpu_core so the raw FBX baseline viewer does not link the render pipeline.
+# -----------------------------------------------------------------------------
+add_library(gl_core STATIC
+    src/gpu/gl_core.cpp
+)
+target_include_directories(gl_core PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu")
+target_link_libraries(gl_core PUBLIC osg_bundle)
+
+# -----------------------------------------------------------------------------
+# viewer_math: camera/projection math shared by fvm_viewer and fbx_viewer.
+# Compiled once instead of once per executable.
+# -----------------------------------------------------------------------------
+add_library(viewer_math STATIC
+    src/viewer/viewer_math.cpp
+)
+target_include_directories(viewer_math PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/viewer"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
+
+# -----------------------------------------------------------------------------
+# imgui_core: vendored ImGui + Win32/OpenGL3 backends, shared by both viewers.
+# -----------------------------------------------------------------------------
+add_library(imgui_core STATIC
+    third_party/imgui/imgui.cpp
+    third_party/imgui/imgui_demo.cpp
+    third_party/imgui/imgui_draw.cpp
+    third_party/imgui/imgui_tables.cpp
+    third_party/imgui/imgui_widgets.cpp
+    third_party/imgui/backends/imgui_impl_opengl3.cpp
+    third_party/imgui/backends/imgui_impl_win32.cpp
+)
+target_include_directories(imgui_core PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui")
+
+# -----------------------------------------------------------------------------
+# ufbx_lib: vendored FBX parser, shared by the converter and the baseline
+# viewer. The C file is large (~1.2 MB), so compiling it once matters.
+# -----------------------------------------------------------------------------
+add_library(ufbx_lib STATIC
+    third_party/ufbx/ufbx.c
+)
+target_include_directories(ufbx_lib PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufbx")
+
+# -----------------------------------------------------------------------------
 # fbx2fvm: FBX -> .fvm converter.
 # -----------------------------------------------------------------------------
 add_executable(fbx2fvm
     src/converter/main.cpp
     src/converter/converter_mesh.cpp
     src/converter/ufbx_thread_pool.cpp
-    third_party/ufbx/ufbx.c
 )
 target_include_directories(fbx2fvm PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufbx"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/converter")
-target_link_libraries(fbx2fvm PRIVATE fvm_core)
+target_link_libraries(fbx2fvm PRIVATE fvm_core ufbx_lib)
 # Taskflow instantiates std::aligned_storage with extended alignment under
 # MSVC, which trips a hard static_assert unless the conforming mode is opted
 # into explicitly.
@@ -98,7 +143,6 @@ target_compile_definitions(fbx2fvm PRIVATE _ENABLE_EXTENDED_ALIGNED_STORAGE)
 # gpu_core: GPU-driven pipeline (cull / indirect draw / picking / progressive).
 # -----------------------------------------------------------------------------
 add_library(gpu_core STATIC
-    src/gpu/gl_core.cpp
     src/gpu/gpu_resources.cpp
     src/gpu/pipeline.cpp
     src/gpu/pipeline_draw.cpp
@@ -106,6 +150,9 @@ add_library(gpu_core STATIC
     src/gpu/pipeline_readback.cpp
     src/gpu/pipeline_effects.cpp
     src/gpu/pipeline_residency.cpp
+    src/gpu/progressive_scheduler.cpp
+    src/gpu/pick_target.cpp
+    src/gpu/property_query.cpp
 )
 target_include_directories(gpu_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -120,7 +167,7 @@ target_include_directories(gpu_core PUBLIC
 # applied per executable (see below): $<TARGET_FILE_DIR:gpu_core> would
 # resolve to the static library's own directory (build/<config>) and leave
 # the viewers looking for shaders that were never copied there.
-target_link_libraries(gpu_core PUBLIC osg_bundle fvm_core PRIVATE ${ZLIB_LIBRARY})
+target_link_libraries(gpu_core PUBLIC gl_core fvm_core PRIVATE ${ZLIB_LIBRARY})
 if (ZLIB_INCLUDE_DIR)
     target_include_directories(gpu_core PRIVATE "${ZLIB_INCLUDE_DIR}")
 endif()
@@ -141,18 +188,8 @@ add_executable(fvm_viewer
     src/viewer/viewer_util.cpp
     src/viewer/budget_controller.cpp
     src/viewer/telemetry.cpp
-    src/viewer/viewer_math.cpp
-    third_party/imgui/imgui.cpp
-    third_party/imgui/imgui_demo.cpp
-    third_party/imgui/imgui_draw.cpp
-    third_party/imgui/imgui_tables.cpp
-    third_party/imgui/imgui_widgets.cpp
-    third_party/imgui/backends/imgui_impl_opengl3.cpp
-    third_party/imgui/backends/imgui_impl_win32.cpp
 )
-target_include_directories(fvm_viewer PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui")
-target_link_libraries(fvm_viewer PRIVATE gpu_core dwmapi psapi)
+target_link_libraries(fvm_viewer PRIVATE gpu_core viewer_math imgui_core psapi)
 # SimSun for the HUD: CJK labels need it, and it is a system font we ship
 # as a project asset so the exe does not depend on C:\Windows\Fonts lookup.
 add_custom_command(TARGET fvm_viewer POST_BUILD
@@ -171,21 +208,8 @@ add_custom_command(TARGET fvm_viewer POST_BUILD
 # -----------------------------------------------------------------------------
 add_executable(fbx_viewer
     src/viewer/fbx_viewer.cpp
-    src/viewer/viewer_math.cpp
-    third_party/ufbx/ufbx.c
-    third_party/imgui/imgui.cpp
-    third_party/imgui/imgui_demo.cpp
-    third_party/imgui/imgui_draw.cpp
-    third_party/imgui/imgui_tables.cpp
-    third_party/imgui/imgui_widgets.cpp
-    third_party/imgui/backends/imgui_impl_opengl3.cpp
-    third_party/imgui/backends/imgui_impl_win32.cpp
 )
-target_include_directories(fbx_viewer PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufbx"
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui")
-target_link_libraries(fbx_viewer PRIVATE gpu_core comdlg32)
-target_compile_definitions(fbx_viewer PRIVATE _ENABLE_EXTENDED_ALIGNED_STORAGE)
+target_link_libraries(fbx_viewer PRIVATE gl_core viewer_math imgui_core ufbx_lib comdlg32)
 
 # Runtime paths are per executable so $<TARGET_FILE_DIR> resolves to the
 # folder the exe actually lands in (bin/ for Release), which is also where

@@ -46,9 +46,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <numeric>
 #include <string>
 #include <vector>
+
+#include "frame_stats.h"
 
 namespace {
 
@@ -865,22 +866,11 @@ int main(int argc, char** argv)
 
     if (frameTimes.size() > 2)
     {
-        std::vector<double> intervals;
-        intervals.reserve(frameTimes.size() - 1);
-        for (size_t i = 1; i < frameTimes.size(); ++i)
-            intervals.push_back(frameTimes[i] - frameTimes[i - 1]);
-        std::sort(intervals.begin(), intervals.end());
-        const double sum = std::accumulate(intervals.begin(), intervals.end(), 0.0);
-        const double mean = sum / intervals.size();
-        double var = 0.0;
-        for (double v : intervals) var += (v - mean) * (v - mean);
+        const viewer::FrameTimeSummary summary = viewer::summarizeFrameTimes(frameTimes);
         std::printf("[fbx_viewer] frames=%zu average=%.3f ms (%.1f fps) "
                     "p50=%.3f p95=%.3f p99=%.3f stddev=%.3f\n",
-                    frameTimes.size(), mean, 1000.0 / mean,
-                    intervals[intervals.size() / 2],
-                    intervals[static_cast<size_t>(intervals.size() * 0.95)],
-                    intervals[static_cast<size_t>(intervals.size() * 0.99)],
-                    std::sqrt(var / intervals.size()));
+                    summary.frames, summary.meanMs, summary.fps,
+                    summary.p50Ms, summary.p95Ms, summary.p99Ms, summary.stddevMs);
         std::printf("[fbx_viewer] draw=%.3f ms drawCalls=%zu\n",
                     totalFrames ? totalDrawMs / static_cast<double>(totalFrames) : 0.0,
                     commands.size());

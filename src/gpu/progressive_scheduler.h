@@ -1,0 +1,232 @@
+// Progressive tile activation. Split out of pipeline.h so the scheduler
+// (750 lines, depends only on fvm::Model) does not live in the render
+// pipeline header; see the class comment for the full design notes.
+#pragma once
+
+#include "fvm_format.h"
+
+#include <cstdint>
+#include <vector>
+
+namespace gpu {
+
+// Progressive tile activation with a per-frame budget, nearest-to-eye first
+// (roadmap 4.2, round 7): tiles closest to the eye activate first, so a
+// frame budget produces a useful image immediately. The order re-sorts when
+// the eye moves beyond 5% of the scene diagonal; already-activated tiles
+// stay active (activation is monotonic) and only future budget allocations
+// follow the view.
+//
+// Progressive tile activation with a Navisworks-aligned interaction model:
+// the activation mask is monotonic and update() ALWAYS returns the full
+// active set - geometry never disappears, from any viewpoint, while the
+// user navigates. Responsiveness during interaction is achieved by
+// throttling the streaming budget (how many NEW instances join per frame),
+// not by hiding already-activated geometry; see the frame loop in the
+// viewer for the AIMD controller that steers that budget.
+class ProgressiveScheduler
+{
+public:
+    ProgressiveScheduler(const fvm::Model& model, size_t budget = 4096);
+
+    void setBudget(size_t budget) { _budget = budget; }
+
+    // Working-set cap (0 = unlimited). Once the active instance count exceeds
+    // the cap, tiles that are outside the frustum and have not been visible
+    // for a grace period are deactivated, oldest first. Eviction only touches
+    // off-screen tiles, so nothing pops; turning back re-streams them.
+    void setMaxActive(size_t maxActive) { _maxActive = maxActive; }
+    void setEvictGraceSeconds(double s) { _evictGraceSeconds = s; }
+    // Hard cap mode: when over cap, evict off-frustum tiles immediately (no
+    // 3s grace) and, if that is not enough, evict the lowest-priority
+    // on-screen tiles too (controlled pop) so the cap is strict under camera
+    // motion. Evicted tiles get a reactivation cooldown (`setEvictCooldownFrames`)
+    // so the hard cap cannot turn into per-frame evict/activate churn.
+    void setHardMaxActive(bool enabled) { _hardMaxActive = enabled; }
+    bool hardMaxActive() const { return _hardMaxActive; }
+    void setEvictCooldownFrames(uint32_t frames) { _evictCooldownFrames = frames; }
+    uint32_t evictCooldownFrames() const { return _evictCooldownFrames; }
+    size_t evictedTilesLastUpdate() const { return _evictedLastUpdate; }
+    size_t evictedTilesTotal() const { return _evictedTotal; }
+
+    // Screen-space priority input. With the exact view-projection matrix and
+    // viewport, a tile's priority is the area its AABB covers in pixels, and
+    // the frustum derived from the same matrix supplies the V term of
+    // NAVISWORKS_PIPELINE 4.1 (P = f(D, A, V)): tiles completely outside the
+    // frustum are culled outright instead of consuming streaming budget.
+    void setViewProjection(const float viewProj[16], int viewportWidth, int viewportHeight);
+
+    // false while the user navigates: only on-screen tiles may consume the
+    // frame budget ("objects completely outside the frustum are culled
+    // outright"). true once the camera is idle: the remaining tiles stream in
+    // priority order to backfill the model (section 3, "camera stops, fill in
+    // the missing detail"). Activation stays monotonic either way.
+    void setBackfill(bool enabled) { _backfill = enabled; }
+
+    // Ordering hint from the GPU tile-visibility readback (PARITY_ROADMAP
+    // 8.2 P0, round 26). mask[t] == 0 defers tile t to the second budget
+    // pass; it is never skipped, so backfill always completes the whole
+    // model. A null or empty mask clears the hint. The scheduler copies the
+    // data, so the caller may reuse its buffer; entries beyond the mask
+    // default to visible (never defer a tile without information).
+    void setTileOcclusionMask(const std::vector<uint8_t>* mask);
+    // IO-pending hint from the renderer: a non-zero entry means the tile's
+    // instance chunks are not resident, so activating it costs an upload.
+    // The cost model adds a penalty for those tiles (cost-weighted mode).
+    // Null or empty clears the hint. Copied; entries beyond the mask are
+    // treated as resident (no penalty without evidence).
+    void setTileIoPending(const std::vector<uint8_t>* pending);
+    size_t ioPendingTiles() const { return _ioPendingTiles; }
+    // Occlusion rescue (2-phase HZB scheduling, optional): a tile that stays in
+    // the deferred set (mask==0 and not active) for more than `frames`
+    // consecutive update() calls is promoted to the visible-first pass, so a
+    // stale mask (Hi-Z is skipped while the camera moves) can never starve it.
+    // 0 = off: the mask only reorders within the current frame (default).
+    void setOcclusionRescueFrames(uint32_t frames) { _occlusionRescueFrames = frames; }
+    uint32_t occlusionRescueFrames() const { return _occlusionRescueFrames; }
+    // Not-yet-active tiles currently carrying mask==0: the deferred backlog
+    // the second pass still has to activate. 0 when no hint is set.
+    size_t occludedDeferredTiles() const { return _occludedDeferred; }
+    // 2-phase HZB scheduling: tiles rejected by stale HZB are kept as
+    // candidates and rescued (promoted to pass 1) when a fresh pyramid marks
+    // them visible. Candidate count is telemetry.
+    size_t occlusionCandidateTiles() const { return _occlusionCandidates; }
+    // Cost-weighted budget: consume budget by estimated render cost
+    // (triangle-weighted) instead of raw instance count.
+    void setCostWeightedBudget(bool enabled) { _costWeightedBudget = enabled; }
+    bool costWeightedBudget() const { return _costWeightedBudget; }
+    // Minimum updates between two re-sorts during motion (default 2). The
+    // viewer raises it while the GPU frame cost is above the target
+    // deadzone, trading a little ordering staleness for less CPU work.
+    void setResortMinFrames(uint32_t frames) { _resortMinFrames = frames > 0 ? frames : 1; }
+    uint32_t resortMinFrames() const { return _resortMinFrames; }
+    // Sustained active-set cost cap (0 = unlimited). Unlike the per-frame
+    // streaming budget, this bounds how much geometry may stay active at
+    // once: the scheduler stops activating new tiles when the cap would be
+    // exceeded, so an over-budget scene stays progressive instead of
+    // dropping below the target frame rate. Units match _tileCost
+    // (instance-equivalent); the viewer derives the cap from the measured
+    // GPU draw time.
+    void setActiveCostCap(size_t cap) { _activeCostCap = cap; }
+    size_t activeCostCap() const { return _activeCostCap; }
+    size_t activeCost() const { return _activeCost; }
+    size_t totalCost() const { return _totalCost; }
+    enum class Residency : uint8_t { Unloaded = 0, Prefetched = 1, Resident = 2, Evictable = 3 };
+    Residency tileResidency(uint32_t tile) const {
+        return tile < _tileResidency.size() ? static_cast<Residency>(_tileResidency[tile]) : Residency::Unloaded;
+    }
+    size_t residentTileCount() const { return _residentTiles; }
+    size_t prefetchedTileCount() const { return _prefetchedTiles; }
+
+    const std::vector<uint8_t>& update(const float eye[3]);
+    size_t activeInstanceCount() const { return _activeInstances; }
+    size_t activeTileCount() const { return _activeTiles; }
+    bool complete() const { return _activeInstances >= _model.instanceCount(); }
+    // Per-tile screen priority from the last re-sort (0 = outside the
+    // frustum). Shared with the renderer so instance chunk loading can follow
+    // the same order the scheduler used to pick tiles.
+    const std::vector<float>& tilePriorities() const { return _tilePriority; }
+
+private:
+    const fvm::Model& _model;
+    size_t _budget;
+    size_t _activeInstances = 0;
+    size_t _activeTiles = 0;
+    size_t _maxActive = 0;
+    double _evictGraceSeconds = 3.0;
+    size_t _evictedLastUpdate = 0;
+    size_t _evictedTotal = 0;
+    bool _hardMaxActive = false;
+    // Frames a hard-cap eviction keeps a tile out before it may reactivate.
+    uint32_t _evictCooldownFrames = 30;
+    std::vector<uint32_t> _evictCooldown;
+    bool _costWeightedBudget = false;
+    size_t _activeCost = 0;
+    size_t _activeCostCap = 0;
+    size_t _totalCost = 0;
+    uint64_t _frameIndex = 0;
+    // Wall-clock time (seconds) each tile was last inside the frustum. Time,
+    // not frame count: a 10M scene runs at ~14 fps, so a frame-based grace
+    // period silently stretched to 13 s.
+    std::vector<double> _lastVisibleTime;
+    double _nowSeconds = 0.0;
+    // Monotonic progressive state; update() returns it in full.
+    std::vector<uint8_t> _tileActivation;
+    std::vector<uint32_t> _tileOrder;
+    std::vector<uint32_t> _tileInstanceCount;
+    // Per-bucket center + half-extent (3 floats each) for priority sorting.
+    // Tile-record AABBs when the file has a tile table; bucket centroids
+    // (half 0) for legacy index-bucket files.
+    std::vector<float> _tileCenter;
+    std::vector<float> _tileHalf;
+    // Per-bucket AABB half-diagonal: the "A" term of the Navisworks priority
+    // P = f(D, A, V) - half-diagonal over clamped eye distance approximates
+    // the on-screen angular size that steers the streaming budget.
+    std::vector<float> _tileHalfDiag;
+    // Per-tile projected AABB area in pixels, recomputed on every re-sort.
+    // 0 means "outside the frustum": skipped while navigating, streamed only
+    // when backfilling. This is the priority the budget follows - the user
+    // sees pixels, so the tile covering the most pixels loads first.
+    std::vector<float> _tilePriority;
+    // Precomputed sort keys for one re-sort: the comparator must stay cheap
+    // (O(T log T) calls), so per-tile math (eye distance, angular size) is
+    // done once in O(T) instead of inside every comparison.
+    std::vector<float> _sortKeyA; // primary: projected area (or 0 without view)
+    std::vector<float> _sortKeyB; // secondary: angular size, or -distance^2
+    // Ordering-only occlusion hint (PARITY_ROADMAP 8.2 P0, round 26): one
+    // byte per bucket, straight from the Hi-Z tileVisible readback. The
+    // budget walk runs two passes - mask!=0 first, mask==0 second - so the
+    // hint reorders, never drops. Occlusion masks flip abruptly from frame
+    // to frame; hard-gating candidates on them starves the region the user
+    // turns to next (Cesium semantics: stop refinement, not cull).
+    std::vector<uint8_t> _tileOcclusionMask;
+    bool _hasOcclusionMask = false;
+    size_t _occludedDeferred = 0;
+    size_t _occlusionCandidates = 0;
+    // Consecutive updates each tile has spent deferred (mask==0, inactive).
+    // Bounded by _occlusionRescueFrames when rescue is enabled.
+    uint32_t _occlusionRescueFrames = 0;
+    std::vector<uint32_t> _tileDeferAge;
+    // IO-pending mask (1 = instance chunks not resident) and its live count.
+    std::vector<uint8_t> _tileIoPending;
+    bool _hasTileIoPending = false;
+    size_t _ioPendingTiles = 0;
+    // Number of tiles with a non-zero eviction cooldown, so the per-update
+    // decrement can be skipped entirely when nothing is cooling down.
+    size_t _evictCooldownPending = 0;
+    // Prefetch cadence: PrefetchVirtualMemory is a syscall and touched pages
+    // are resident after the first call, so re-issue at most every N updates.
+    uint32_t _prefetchCountdown = 0;
+    // Per-tile estimated render cost (triangle-weighted units). Used when
+    // cost-weighted budget is enabled; falls back to instance count.
+    // _tileBaseCost is the view-independent part (triangles + instances);
+    // _tileCost is the effective cost, adding a screen-coverage term after a
+    // re-sort (fragment work grows with projected pixels). Eviction subtracts
+    // _tileActivatedCost, the value recorded when the tile was activated, so
+    // a later re-weight never corrupts the running _activeCost.
+    std::vector<uint32_t> _tileCost;
+    std::vector<uint32_t> _tileBaseCost;
+    std::vector<uint32_t> _tileActivatedCost;
+    // Residency state machine per tile (Unloaded/Prefetched/Resident/Evictable).
+    std::vector<uint8_t> _tileResidency;
+    size_t _residentTiles = 0;
+    size_t _prefetchedTiles = 0;
+    float _viewProj[16] = {};
+    float _frustum[24] = {}; // 6 planes, Gribb-Hartmann, normalized
+    int _viewportW = 0;
+    int _viewportH = 0;
+    bool _hasViewProj = false;
+    bool _hasFrustum = false;
+    bool _backfill = true;
+    float _lastEye[3] = {0, 0, 0};
+    float _resortRadiusSq = 0.0f;
+    bool _orderValid = false;
+    // Frame of the last re-sort: during continuous motion the eye moves past
+    // the radius threshold every frame, so cap the O(T log T) sort to every
+    // other update. One frame of ordering staleness is harmless (activation
+    // is monotonic and the walk restarts from the top every frame).
+    uint64_t _lastResortFrame = 0;
+    uint32_t _resortMinFrames = 2;
+};
+} // namespace gpu
+

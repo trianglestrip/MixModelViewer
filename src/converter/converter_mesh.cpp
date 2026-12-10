@@ -6,6 +6,8 @@
 #include <map>
 #include <unordered_map>
 
+#include "hash.h"
+
 namespace {
 
 ufbx_vec3 getPosition(const ufbx_mesh* mesh, uint32_t corner)
@@ -585,10 +587,7 @@ static void dedupIndices(fvm::GeometryBuild* out)
     {
         size_t operator()(const Key& k) const
         {
-            const uint8_t* b = reinterpret_cast<const uint8_t*>(&k);
-            uint64_t h = 1469598103934665603ull;
-            for (size_t i = 0; i < sizeof(Key); ++i) { h ^= b[i]; h *= 1099511628211ull; }
-            return static_cast<size_t>(h);
+            return static_cast<size_t>(fvm::fnv1a(&k, sizeof(Key)));
         }
     };
     struct KeyEq
