@@ -415,6 +415,11 @@ private:
     // Resets the cull outputs of one ring slot on the GPU.
     void resetSlot(osg::GLExtensions* g, unsigned int countBuffer, unsigned int commandBuffer);
 
+    // All draw-state SSBO/texture bindings in one place (shared by the main,
+    // rescue, transparent and pick draws; see the definition for why the
+    // later draws must re-run it).
+    void bindDrawBuffers(osg::GLExtensions* g);
+
     // True when this frame armed the interaction LOD proxy AND the upload
     // provided the proxy resources. Shared by cull() and the draw pass so
     // the cull routing and the second MDI can never disagree.

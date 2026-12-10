@@ -2858,3 +2858,17 @@ GPU 三角形的模型（S1）只有 +4%。代价是 tile 数翻倍带来的 cul
 即使调度全开，10M/1M 的 p95 仍在 40–45 ms。zone 分解显示 `swap` 占 40–92%，
 即 pbuffer 的 `swapBuffers` 强制 GPU 同步（§55/§56 已确认）。**调度只能压
 CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾巴仍然存在。
+
+## 59. 2026-12-10：文件级解耦第一批（main.cpp / gpu_resources / pipeline）
+
+按“最少新概念、优先复用已有模式”分片拆分，每片 Release 编译 + 全门禁验证，行为逐位不变（ferrari 深度哈希不变；颜色哈希在 e5d2e70 基线上对照，见下）：
+
+- `src/viewer/cli_options.{h,cpp}`：全部命令行选项收敛为 `CliOptions` 结构体 + `parseCliOptions()`（含特性开关走 `tryParseFeatureArg`）；`main()` 保留历史局部名的引用别名，帧循环主体零改动。
+- `src/viewer/model_stats.h`：`ModelStats`/`formatCount`/`computeModelStats` 移出 `main.cpp`（头文件内联，无新 TU）。
+- `src/viewer/viewer_util.{h,cpp}`：`processRssMb`、`printProperties`、`countVisibleTiles`、`ModelEntry`/`scanModelDirectory`、`ConvertJob`、`pauseIfInteractive`、`printUsage` 移出（usage 文本与原文件逐字节比对一致）。
+- `gpu_resources`：VAO 属性设置抽为 `setupModelVertexAttribs` / `setupGatherVertexAttribs`，`upload()`、`uploadGeometryBuffers()`、`rebuildGatherBuffers()` 及 slab 初始化四处共用同一布局，消除四份复制粘贴。
+- `pipeline`：绘制绑定抽为成员函数 `bindDrawBuffers()`，主绘制/rescue/透明趟/pick 共用（pick 改绑超集，含三色与选择掩码，无害）；`compileSharedPrograms` 的 34 个 uniform 解析改为表驱动轮询。
+
+结果：`main.cpp` 净减约 400 行（删除 >600 行含迁移代码），新增 3 个小文件。门禁 14/14 PASS，`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 不变。ferrari 颜色哈希 `0x4774e9f49cd50a37` 在解耦前后（stash 回退 e5d2e70 对照）一致，证明变化来自上游合入而非本次拆分。
+
+下一批候选：HUD 绘制块（帧循环内 ImGui 区段）与生命周期 lambda（createModelObjects/loadModel 一组）抽为 app 级方法，需要引入显式上下文结构体，风险高于本批，单独一轮做。

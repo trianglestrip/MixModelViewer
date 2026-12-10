@@ -406,6 +406,16 @@ use the Visual Studio generator.
   - 尾部：调度全开后 10M/1M 的 p95 仍 40–45 ms，`swap` 占 40–92%
     （pbuffer `swapBuffers` 强制同步），调度压不掉 Present。
 
+- 第 46 轮：文件级解耦第一批（2026-12-10，`BENCHMARK §59`）。`main.cpp`
+  拆出 `cli_options`（选项结构体+解析，main 用引用别名保持主体不变）、
+  `model_stats.h`（统计头文件内联）、`viewer_util`（RSS/属性打印/文件扫描/
+  转换任务/usage，文本逐字节核对）；`gpu_resources` VAO 属性设置抽
+  `setupModelVertexAttribs/setupGatherVertexAttribs` 四处共用；`pipeline`
+  绑定抽 `bindDrawBuffers()`、uniform 解析表驱动。门禁 14/14、帧哈希不变；
+  ferrari 颜色哈希变化经 stash 回退对照证明来自上游合入（e5d2e70 基线
+  同为 `0x4774e9f49cd50a37`），非本轮回归。下一批：HUD 绘制块与生命周期
+  lambda 抽 app 方法（需显式上下文结构体），单独一轮。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

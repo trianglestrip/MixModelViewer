@@ -267,40 +267,47 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uPageTableRefDraw = uniformLocation(g, s.draw, "uPageTablePtr");
     s.uUseBindlessDraw = uniformLocation(g, s.draw, "uUseBindlessBuffers");
     s.uViewProjPick = uniformLocation(g, s.pick, "uViewProj");
-    s.uGatherChunkSize = uniformLocation(g, s.gather, "uChunkSize");
-    s.uGatherChunkCount = uniformLocation(g, s.gather, "uChunkCount");
-    s.uGatherInstanceCount = uniformLocation(g, s.gather, "uInstanceCount");
-    s.uGatherInstancesRef = uniformLocation(g, s.gather, "uInstancePtr");
-    s.uGatherPageTableRef = uniformLocation(g, s.gather, "uPageTablePtr");
-    s.uGatherUseBindless = uniformLocation(g, s.gather, "uUseBindlessBuffers");
-    s.uGatherRescueCountBase = uniformLocation(g, s.gather, "uRescueCountBase");
-    s.uUseInstanceAttributesDraw = uniformLocation(g, s.draw, "uUseInstanceAttributes");
-    s.uUseInstanceAttributesPick = uniformLocation(g, s.pick, "uUseInstanceAttributes");
-    s.uCameraPos = uniformLocation(g, s.draw, "uCameraPos");
-    s.uHasColors = uniformLocation(g, s.draw, "uHasColors");
-    s.uHasColorsPick = uniformLocation(g, s.pick, "uHasColors");
-    s.uHasMaterials = uniformLocation(g, s.draw, "uHasMaterials");
-    s.uHasMaterialsPick = uniformLocation(g, s.pick, "uHasMaterials");
-    s.uHasTriColors = uniformLocation(g, s.draw, "uHasTriColors");
-    s.uHasTriColorsPick = uniformLocation(g, s.pick, "uHasTriColors");
-    s.uTextures0 = uniformLocation(g, s.draw, "uTextures0");
-    s.uTextures1 = uniformLocation(g, s.draw, "uTextures1");
-    s.uHasTextures = uniformLocation(g, s.draw, "uHasTextures");
-    s.uLodPx = uniformLocation(g, s.cull, "uLodPx");
-    s.uPixelScale = uniformLocation(g, s.cull, "uPixelScale");
-    s.uCameraPosCull = uniformLocation(g, s.cull, "uCameraPos");
-    s.uProxyCmdIndex = uniformLocation(g, s.cull, "uProxyCmdIndex");
-    s.uProxyDraw = uniformLocation(g, s.draw, "uProxyDraw");
-    s.uProxyDrawPick = uniformLocation(g, s.pick, "uProxyDraw");
-    s.uEdgeCmdBase = uniformLocation(g, s.cull, "uEdgeCmdBase");
-    s.uEdgeMode = uniformLocation(g, s.draw, "uEdgeMode");
-    s.uMono = uniformLocation(g, s.draw, "uMono");
-    s.uMonoAlbedo = uniformLocation(g, s.draw, "uMonoAlbedo");
-    s.uLightDir = uniformLocation(g, s.draw, "uLightDir");
-    s.uLightIntensity = uniformLocation(g, s.draw, "uLightIntensity");
-    s.uIsolate = uniformLocation(g, s.cull, "uIsolate");
-    s.uRoughness = uniformLocation(g, s.draw, "uRoughness");
-    s.uMetalness = uniformLocation(g, s.draw, "uMetalness");
+    // Uniform locations resolved from one table (program, name, destination)
+    // instead of a line per location; destinations are SharedPrograms fields.
+    struct UniformSlot { unsigned int program; const char* name; int* dst; };
+    const UniformSlot uniformSlots[] = {
+        {s.gather, "uChunkSize", &s.uGatherChunkSize},
+        {s.gather, "uChunkCount", &s.uGatherChunkCount},
+        {s.gather, "uInstanceCount", &s.uGatherInstanceCount},
+        {s.gather, "uInstancePtr", &s.uGatherInstancesRef},
+        {s.gather, "uPageTablePtr", &s.uGatherPageTableRef},
+        {s.gather, "uUseBindlessBuffers", &s.uGatherUseBindless},
+        {s.gather, "uRescueCountBase", &s.uGatherRescueCountBase},
+        {s.draw, "uUseInstanceAttributes", &s.uUseInstanceAttributesDraw},
+        {s.pick, "uUseInstanceAttributes", &s.uUseInstanceAttributesPick},
+        {s.draw, "uCameraPos", &s.uCameraPos},
+        {s.draw, "uHasColors", &s.uHasColors},
+        {s.pick, "uHasColors", &s.uHasColorsPick},
+        {s.draw, "uHasMaterials", &s.uHasMaterials},
+        {s.pick, "uHasMaterials", &s.uHasMaterialsPick},
+        {s.draw, "uHasTriColors", &s.uHasTriColors},
+        {s.pick, "uHasTriColors", &s.uHasTriColorsPick},
+        {s.draw, "uTextures0", &s.uTextures0},
+        {s.draw, "uTextures1", &s.uTextures1},
+        {s.draw, "uHasTextures", &s.uHasTextures},
+        {s.cull, "uLodPx", &s.uLodPx},
+        {s.cull, "uPixelScale", &s.uPixelScale},
+        {s.cull, "uCameraPos", &s.uCameraPosCull},
+        {s.cull, "uProxyCmdIndex", &s.uProxyCmdIndex},
+        {s.draw, "uProxyDraw", &s.uProxyDraw},
+        {s.pick, "uProxyDraw", &s.uProxyDrawPick},
+        {s.cull, "uEdgeCmdBase", &s.uEdgeCmdBase},
+        {s.draw, "uEdgeMode", &s.uEdgeMode},
+        {s.draw, "uMono", &s.uMono},
+        {s.draw, "uMonoAlbedo", &s.uMonoAlbedo},
+        {s.draw, "uLightDir", &s.uLightDir},
+        {s.draw, "uLightIntensity", &s.uLightIntensity},
+        {s.cull, "uIsolate", &s.uIsolate},
+        {s.draw, "uRoughness", &s.uRoughness},
+        {s.draw, "uMetalness", &s.uMetalness},
+    };
+    for (const UniformSlot& slot : uniformSlots)
+        *slot.dst = uniformLocation(g, slot.program, slot.name);
     s.ready = true;
     return true;
 }
@@ -963,6 +970,43 @@ void Pipeline::gatherVisible(osg::GLExtensions* g, unsigned int countBuffer,
     }
 }
 
+void Pipeline::bindDrawBuffers(osg::GLExtensions* g)
+{
+    // The rescue cull, gather compute and Hi-Z passes between the main draw
+    // and the rescue / transparent draws rebind several of these units
+    // (5, 7, texture units 4/5...), so those later draws must re-run this
+    // instead of trusting the main draw's bindings - previously they read
+    // gather/geometry buffers in place of the records/colors expected.
+    // Bindless buffer (NV_shader_buffer_load): buffers resident + GPU addresses acquired (enabled/checked).
+    // SSBO binding stays name-based for correctness (address-range/pointer paths not viable on this stack).
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.instanceSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, _buffers.pageTableSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.compactSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.geomOffsetSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.geometrySsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, _buffers.colorSsbo);
+    // Per-face colors (bindings 8/9), read by vertex/fragment under uHasTriColors.
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, _buffers.triColorRangeSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, _buffers.triColorSsbo);
+    // Material table (binding 14), read by the vertex stage under uHasMaterials.
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 14, _buffers.materialSsbo);
+    // Proxy instance list (binding 10), read by the proxy vertex path only.
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, _buffers.proxyListSsbo);
+    // Selection mask (binding 11), read by the fragment stage for the
+    // multi-select highlight tint.
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, _buffers.selectionSsbo);
+    for (uint32_t p = 0; p < 2; ++p)
+    {
+        const auto& pool = _buffers.texturePools[p];
+        if (pool.pageSsbo)
+            g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 15 + p, pool.pageSsbo);
+        if (pool.array == 0) continue;
+        g->glActiveTexture(GL_TEXTURE4 + p);
+        ::glBindTexture(GL_TEXTURE_2D_ARRAY, pool.array);
+        g->glActiveTexture(GL_TEXTURE0);
+    }
+}
+
 void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
                       const float frustum[24], const float cameraPos[3],
                       const std::vector<uint8_t>& tileActivation,
@@ -1308,44 +1352,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     if (_uLightDir >= 0) g->glUniform3fv(_uLightDir, 1, _lightDir);
     if (_uLightIntensity >= 0) g->glUniform1f(_uLightIntensity, _lightIntensity);
 
-    // All draw-state SSBO/texture bindings in one place. The rescue cull,
-    // gather compute and Hi-Z passes between the main draw and the rescue /
-    // transparent draws rebind several of these units (5, 7, texture units
-    // 4/5...), so those later draws must re-run this instead of trusting the
-    // main draw's bindings - previously they read gather/geometry buffers in
-    // place of the records/colors they expected.
-    // Bindless buffer (NV_shader_buffer_load): buffers resident + GPU addresses acquired (enabled/checked).
-    // SSBO binding stays name-based for correctness (address-range/pointer paths not viable on this stack).
-    const auto bindDrawState = [&]() {
-        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.instanceSsbo);
-        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, _buffers.pageTableSsbo);
-        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.compactSsbo);
-        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.geomOffsetSsbo);
-        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.geometrySsbo);
-        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, _buffers.colorSsbo);
-        // Per-face colors (bindings 8/9), read by vertex/fragment under
-        // uHasTriColors.
-        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, _buffers.triColorRangeSsbo);
-        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, _buffers.triColorSsbo);
-        // Material table (binding 14), read by the vertex stage under uHasMaterials.
-        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 14, _buffers.materialSsbo);
-        // Proxy instance list (binding 10), read by the proxy vertex path only.
-        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, _buffers.proxyListSsbo);
-        // Selection mask (binding 11), read by the fragment stage for the
-        // multi-select highlight tint.
-        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, _buffers.selectionSsbo);
-        for (uint32_t p = 0; p < 2; ++p)
-        {
-            const auto& pool = _buffers.texturePools[p];
-            if (pool.pageSsbo)
-                g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 15 + p, pool.pageSsbo);
-            if (pool.array == 0) continue;
-            g->glActiveTexture(GL_TEXTURE4 + p);
-            ::glBindTexture(GL_TEXTURE_2D_ARRAY, pool.array);
-            g->glActiveTexture(GL_TEXTURE0);
-        }
-    };
-    bindDrawState();
+    bindDrawBuffers(g);
 
     // Interaction LOD proxy (PARITY_ROADMAP 8.2 P0): same decision the cull
     // pass used, so the routing and the draw can never disagree.
@@ -1558,7 +1565,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
                 // The rescue cull/gather compute above rebound SSBO units
                 // 5/7 (and Hi-Z may have clobbered texture units 4/5):
                 // restore the draw bindings before issuing the MDI.
-                bindDrawState();
+                bindDrawBuffers(g);
                 if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
                 drawTriangleRuns(static_cast<uint32_t>(_buffers.rescueTriangleCommandIndex()));
                 if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
@@ -1643,7 +1650,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.commandSsbo[slot]);
         // Compute passes above (rescue cull/gather, Hi-Z) rebound SSBO and
         // texture units; restore the draw bindings before blending.
-        bindDrawState();
+        bindDrawBuffers(g);
         ::glEnable(GL_BLEND);
         sceneBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         ::glDepthMask(GL_FALSE);
@@ -1856,18 +1863,9 @@ void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
     if (_uHasTriColorsPick >= 0) g->glUniform1i(_uHasTriColorsPick, 0);
     if (_uProxyDrawPick >= 0) g->glUniform1i(_uProxyDrawPick, -1);
 
-    // Bindless buffer (NV_shader_buffer_load): buffers resident + GPU addresses acquired (enabled/checked).
-    // SSBO binding stays name-based for correctness (address-range/pointer paths not viable on this stack).
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.instanceSsbo);
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 12, _buffers.pageTableSsbo);
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.compactSsbo);
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.geomOffsetSsbo);
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.geometrySsbo);
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, _buffers.colorSsbo);
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 8, _buffers.triColorRangeSsbo);
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 9, _buffers.triColorSsbo);
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 14, _buffers.materialSsbo);
-    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, _buffers.proxyListSsbo);
+    // Same binding set as the draw pass (superset is harmless for the pick
+    // program, which only reads the gated entries).
+    bindDrawBuffers(g);
 
     g->glBindVertexArray(_buffers.vao);
     g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.pickCommandSsbo);
@@ -3056,29 +3054,13 @@ bool Pipeline::initGeometrySlab(osg::GLExtensions* g, uint32_t chunkGeomCount, u
 
     g->glGenVertexArrays(1, &_buffers.vao);
     g->glBindVertexArray(_buffers.vao);
-    g->glBindBuffer(GL_ARRAY_BUFFER, _buffers.positionVbo);
-    g->glEnableVertexAttribArray(0);
-    g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
-    g->glBindBuffer(GL_ARRAY_BUFFER, _buffers.normalVbo);
-    g->glEnableVertexAttribArray(1);
-    g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
-    if (_buffers.uvVbo)
-    {
-        g->glBindBuffer(GL_ARRAY_BUFFER, _buffers.uvVbo);
-        g->glEnableVertexAttribArray(9);
-        g->glVertexAttribPointer(9, 2, GL_FLOAT, GL_FALSE, 8, reinterpret_cast<void*>(0));
-    }
+    setupModelVertexAttribs(g, _buffers);
     g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, _buffers.ebo);
     g->glBindVertexArray(0);
     if (_buffers.hasEdges && _buffers.edgeEbo) {
         g->glGenVertexArrays(1, &_buffers.edgeVao);
         g->glBindVertexArray(_buffers.edgeVao);
-        g->glBindBuffer(GL_ARRAY_BUFFER, _buffers.positionVbo);
-        g->glEnableVertexAttribArray(0);
-        g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
-        g->glBindBuffer(GL_ARRAY_BUFFER, _buffers.normalVbo);
-        g->glEnableVertexAttribArray(1);
-        g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
+        setupModelVertexAttribs(g, _buffers);
         g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, _buffers.edgeEbo);
         g->glBindVertexArray(0);
     }

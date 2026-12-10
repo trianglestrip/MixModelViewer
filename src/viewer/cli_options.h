@@ -1,0 +1,97 @@
+// Command-line options for fvm_viewer, extracted from main.cpp: one struct
+// holds every option local, parseCliOptions fills it (feature switches go
+// through the generated FeatureConfig parser in features.h). main() binds
+// reference aliases with the historical local names, so the frame loop body
+// stays unchanged while parsing lives in its own translation unit.
+#pragma once
+
+#include "features.h"
+#include "pipeline.h"
+#include "viewer_math.h"
+
+#include <string>
+
+namespace viewer {
+
+struct CliOptions
+{
+    std::string modelPath;
+    double benchmarkSeconds = 0.0;
+    // Fixed-frame benchmark length: makes runs with frame-history state (TAA)
+    // bitwise reproducible, which a time-based length cannot guarantee.
+    int benchmarkFrames = 0;
+    bool allTiles = false;
+    bool pickTest = false;
+    bool validate = false;
+    bool isolateTest = false;
+    bool ssaoTest = false;
+    float orbitDistanceScale = 1.0f;
+    float orbitPitch = 0.35f;
+    float hudFontSize = 16.0f; // HUD text size in px (restored default)
+    int pickX = 640, pickY = 360; // 1280x720 center (viewer window size)
+    std::string profileLogPath;
+    // PBR display shading (GGX + ACES + gamma-correct output in the fragment
+    // shader). Roughness/metalness are global material overrides.
+    float pbrRoughness = 0.45f;
+    float pbrMetalness = 0.05f;
+    // Display mode (roadmap P1): shaded / wireframe / monochrome. --display
+    // edges is sugar for shaded + the feature-edge overlay.
+    gpu::DisplayMode displayMode = gpu::DisplayMode::Shaded;
+    // View controls (roadmap P2): background clear color and the PBR key
+    // light. Defaults reproduce the historical hardcoded values exactly.
+    vec3 backgroundColor = {0.055f, 0.065f, 0.085f};
+    float lightDirection[3] = {0.45f, 0.8f, 0.35f};
+    float lightIntensity = 2.6f;
+    // Test hook: drive the exact same deferred HUD-click load path with a
+    // real mouse omitted. After `--after` seconds the frame loop queues
+    // `--switch-to <path>` through requestModelLoad(), so a headless/CI run
+    // exercises click-to-load without depending on GUI input injection.
+    std::string switchToPath;
+    double switchAfterSec = -1.0;
+    std::string selectName;
+    bool selectNameTest = false;
+    int selectNodeId = -1;
+    bool selectNodeTest = false;
+    bool sceneGraphTest = false;
+    bool nodeOpsTest = false;
+    int hideNodeId = -1;
+    int isolateNodeId = -1;
+    int vramBudgetMb = 0; // 0 = unlimited
+    bool vramBudgetAuto = false;
+    bool offscreenTargets = true; // unified render path (default on; MRT/SSAO/frame-hash friendly)
+    bool depthPrepass = false;
+    bool hardMaxActive = false;
+    bool costBudget = true; // cost-weighted budget: tile cost tracks GPU work (--no-cost-budget)
+    bool costCap = true; // sustained active-set cap (default on; --no-cost-cap)
+    bool mrtEnabled = false;
+    int instancePoolSlots = 0; // 0=all
+    int chunkLoadBudget = 0;   // 0=unlimited
+    bool instResidencyTest = false;
+    bool geomResidencyTest = false;
+    int geomSlabSlots = 0;      // 0=off (full buffers). >0 = real slab slot cap.
+    int geomSlabChunkGeoms = 1; // geometries per slab chunk.
+    bool hizRetest = false;
+    int hizRetestMax = 0;
+    // GPU two-pass occlusion rescue (opt-in): pass-1 depth rebuild, candidate
+    // retest and a second draw of only the rescued instances.
+    bool hizRescue = false;
+    // Offscreen testing (pbuffer, no visible window, no HUD/input).
+    bool offscreen = false;
+    // Opt-in deferred cross-frame GL copy of instance chunk uploads.
+    bool deferUpload = false;
+    // HUD panels stay pinned (cannot be collapsed/hidden). Default on; the
+    // HUD is the control surface and must remain visible after model loads.
+    bool hudPinned = true;
+    // Occlusion rescue for the scheduler's deferred set: 0 = off (mask only
+    // reorders). N = a tile deferred for N updates is promoted regardless.
+    int occlusionRescueFrames = 0;
+    // Reactivation cooldown after a hard-cap eviction (updates).
+    int evictCooldownFrames = 30;
+    bool taaEnabled = false;
+};
+
+// Parses argv into opt + features. Flags may appear anywhere; the first
+// non-flag argument is the model path.
+void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& features);
+
+} // namespace viewer

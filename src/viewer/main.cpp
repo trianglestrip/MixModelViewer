@@ -34,9 +34,12 @@
 //   (converted with fbx2fvm.exe in a child process, then loaded).
 
 #include "budget_controller.h"
+#include "cli_options.h"
 #include "feature_bus.h"
 #include "features.h"
 #include "fvm_format.h"
+#include "model_stats.h"
+#include "viewer_util.h"
 #include "pipeline.h"
 #include "profile.h"
 #include "signals.h"
@@ -132,80 +135,6 @@ LRESULT WINAPI viewerWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     return CallWindowProcW(g_prevWndProc, hWnd, msg, wParam, lParam);
 }
 
-double processRssMb()
-{
-    static PROCESS_MEMORY_COUNTERS counters = {};
-    counters.cb = sizeof(counters);
-    const HANDLE self = GetCurrentProcess();
-    if (GetProcessMemoryInfo(self, &counters, sizeof(counters)))
-        return counters.WorkingSetSize / (1024.0 * 1024.0);
-    return -1.0;
-}
-
-// Vertex / triangle accounting for the Statistics panel. Three figures per
-// metric, because they answer different questions:
-//   geom*      - what the source meshes contain (unique geometry after the
-//                converter's dedup). This is what the FBX actually stores.
-//   instanced* - every instance unwrapped: the naive per-instance cost, i.e.
-//                what fbx_direct would bake into its float32 VBO.
-//   drawn*     - instances the GPU submitted THIS frame, after tile/frustum
-//                culling and progressive activation (from the cull readback).
-struct ModelStats
-{
-    uint64_t geomVertices = 0;
-    uint64_t geomTriangles = 0;
-    uint64_t instancedVertices = 0;
-    uint64_t instancedTriangles = 0;
-    std::vector<uint64_t> verticesPerGeometry;
-    std::vector<uint64_t> trianglesPerGeometry;
-};
-
-// Thousands separators: at 10M instances the vertex counts run into the
-// hundreds of millions and unformatted digits are unreadable in the HUD.
-std::string formatCount(uint64_t value)
-{
-    const std::string digits = std::to_string(value);
-    std::string out;
-    out.reserve(digits.size() + digits.size() / 3);
-    const size_t lead = digits.size() % 3 == 0 ? 3 : digits.size() % 3;
-    for (size_t i = 0; i < digits.size(); ++i)
-    {
-        if (i == lead || (i > lead && (i - lead) % 3 == 0))
-            out.push_back(',');
-        out.push_back(digits[i]);
-    }
-    return out;
-}
-
-ModelStats computeModelStats(const fvm::Model& model)
-{
-    ModelStats stats;
-    const size_t geometryCount = model.geometryCount();
-    stats.verticesPerGeometry.resize(geometryCount);
-    stats.trianglesPerGeometry.resize(geometryCount);
-
-    for (size_t g = 0; g < geometryCount; ++g)
-    {
-        const fvm::GeometryView view = model.geometry(g);
-        stats.verticesPerGeometry[g] = view.positionCount;
-        stats.trianglesPerGeometry[g] = view.indexCount / 3;
-        stats.geomVertices += view.positionCount;
-        stats.geomTriangles += view.indexCount / 3;
-    }
-
-    // One pass over the instance array: 10M instances cost ~20 ms, which is
-    // paid once per load, not per frame.
-    const fvm::Instance* instances = model.instanceData();
-    for (size_t i = 0; i < model.instanceCount(); ++i)
-    {
-        const uint32_t g = instances[i].geometryId;
-        if (g >= geometryCount) continue;
-        stats.instancedVertices += stats.verticesPerGeometry[g];
-        stats.instancedTriangles += stats.trianglesPerGeometry[g];
-    }
-    return stats;
-}
-
 // Navisworks-style box fit: the distance at which the model AABB fills the
 // viewport. The old bounding-sphere heuristic (radius * 2.5) over-frames
 // elongated buildings - the 298 m HITOS hall rendered as a 45-px sliver and
@@ -214,160 +143,7 @@ ModelStats computeModelStats(const fvm::Model& model)
 // fitViewDistance / pick unprojection live in viewer_math.cpp (shared with
 // fbx_direct); the camera state machine is OrbitCamera in viewer_common.h.
 
-void printProperties(const gpu::PropertyQuery& pq, uint32_t id)
-{
-    if (!pq.has(id))
-    {
-        std::printf("[pick] no property record for instance %u\n", id);
-        return;
-    }
-    const std::string_view name = pq.name(id);
-    std::printf("[pick] instance %u: %.*s\n", id,
-                static_cast<int>(name.size()), name.data());
-    const size_t count = pq.valueCount(id);
-    for (size_t i = 0; i < count; ++i)
-    {
-        const fvm::PropertyStore::Value v = pq.value(id, i);
-        std::printf("       %.*s = %.*s\n",
-                    static_cast<int>(v.key.size()), v.key.data(),
-                    static_cast<int>(v.value.size()), v.value.data());
-    }
-}
-
-// CPU mirror of the GPU tile pass, for reporting only: the plane-vs-AABB
-// test is deterministic, so the returned count equals the number of tiles the
-// tile-cull dispatch marks visible for the same frustum.
-uint32_t countVisibleTiles(const fvm::Model& model, const float frustum[24])
-{
-    const fvm::TileRecord* tiles = model.tileData();
-    if (!tiles) return 0;
-    uint32_t visible = 0;
-    for (size_t t = 0; t < model.tileCount(); ++t)
-    {
-        bool inside = true;
-        for (int f = 0; f < 6 && inside; ++f)
-        {
-            const float* plane = frustum + f * 4;
-            const float px = plane[0] >= 0.0f ? tiles[t].maxAabb[0] : tiles[t].minAabb[0];
-            const float py = plane[1] >= 0.0f ? tiles[t].maxAabb[1] : tiles[t].minAabb[1];
-            const float pz = plane[2] >= 0.0f ? tiles[t].maxAabb[2] : tiles[t].minAabb[2];
-            if (plane[0] * px + plane[1] * py + plane[2] * pz + plane[3] < 0.0f)
-                inside = false;
-        }
-        if (inside) ++visible;
-    }
-    return visible;
-}
-
-// One loadable entry in the HUD file list.
-struct ModelEntry
-{
-    std::string path;   // absolute path
-    std::string label;  // display name
-    bool isFbx = false;
-};
-
-std::vector<ModelEntry> scanModelDirectory(const std::string& dir, bool fbx)
-{
-    std::vector<ModelEntry> out;
-    std::error_code ec;
-    for (const auto& de : std::filesystem::directory_iterator(dir, ec))
-    {
-        if (!de.is_regular_file()) continue;
-        std::string ext = de.path().extension().string();
-        for (char& c : ext) c = static_cast<char>(std::tolower(c));
-        if (ext != (fbx ? ".fbx" : ".fvm")) continue;
-        out.push_back({de.path().string(), de.path().filename().string(), fbx});
-    }
-    std::sort(out.begin(), out.end(), [](const ModelEntry& a, const ModelEntry& b) {
-        return a.label < b.label;
-    });
-    return out;
-}
-
-// Child-process FBX conversion job, polled from the frame loop so the window
-// stays responsive while fbx2fvm.exe runs.
-struct ConvertJob
-{
-    PROCESS_INFORMATION pi{};
-    std::string outputPath;
-    bool active = false;
-};
-
 } // namespace
-
-// Keep the console window open long enough to read the usage/error message
-// when the exe is started by double click or drag & drop: the console dies
-// with the process, so a bare "return 1" looks like a crash. "pause" reads a
-// line from stdin, so script callers can redirect stdin from NUL to continue
-// immediately.
-static void pauseIfInteractive()
-{
-    std::system("pause");
-}
-
-static void printUsage()
-{
-    std::fprintf(stderr,
-        "Usage: fvm_viewer <model.fvm | model.fbx> [--benchmark <seconds>] "
-        "[--benchmark-frames <n>] "
-        "[--all-tiles] [--pick-test] [--validate] "
-        "[--orbit-distance-scale <f>] [--hud-font-size <px>] "
-        "[--profile-log <path.csv>] "
-        "[--switch-to <model> --after <seconds>] [--isolate-test] [--ssao-test] "
-        "[--bg <r> <g> <b>] [--light-dir <x> <y> <z>] [--light-intensity <f>]\n"
-        "Optimization switches (see features.h / FVM_VIEWER_FEATURES): "
-        "[--gpu-hiz|--no-hiz] [--no-hud] [--frame-hash] [--motion-test|"
-        "--no-telemetry] [--no-present] [--lod-probe] [--lod-px <f>] "
-        "[--lod-proxy-px <f>|--no-lod-proxy] "
-        "[--max-active <n>|--no-eviction] [--backface|--no-backface] "
-        "[--alpha-blend|--no-alpha-blend] [--edges|--no-edges] "
-        "[--msaa|--no-msaa] [--msaa-samples <n>] [--ssao|--no-ssao] [--ssao-radius <r>] "
-        "[--display shaded|edges|wireframe|mono] "
-        "[--target-fps <fps>|--no-target-fps] "
-        "[--budget <n>|--fixed-budget|--adaptive-budget] "
-        "[--cost-cap|--no-cost-cap] [--occlusion-rescue <updates>] "
-        "[--evict-cooldown <updates>] "
-        "[--no-jump-burst] [--no-frustum] [--offscreen]\n"
-        "[--pbr-rough <0-1>] [--pbr-metal <0-1>]\n"
-        "PBR shading (GGX specular + ACES tone mapping + gamma-correct output) "
-        "is always on; --pbr-rough/--pbr-metal tune the material response.\n"
-        "LOD proxy: while the camera interacts, instances below --lod-proxy-px "
-        "projected pixels (default 2.0) draw as 12-triangle AABB boxes; idle "
-        "frames always draw full geometry, so the resting image is unchanged. "
-        "--lod-proxy-px 0 or --no-lod-proxy disables the degrade.\n"
-        "Edges: --edges draws converter-extracted boundary/crease lines "
-        "(FVM section 13; depth writes off, so depth hashes are unchanged).\n"
-        "MSAA: --msaa requests 8x samples for the default framebuffer "
-        "(--msaa-samples <n> overrides); Hi-Z and --frame-hash are disabled "
-        "while multisampling is active because both read single-sample depth.\n"
-        "Display: --display wireframe rasterizes the triangle pass as lines; "
-        "--display mono keeps lighting with a neutral albedo; --display edges "
-        "is shaded + feature edges (same as --edges).\n"
-        "SSAO (--ssao, --ssao-radius <world units>, default 0.6): depth-only "
-        "screen-space ambient occlusion, multiplied over the finished frame; "
-        "disabled while MSAA is active because it reads single-sample depth.\n"
-        "View: --bg <r> <g> <b> (0-1 clear color), --light-dir <x> <y> <z> "
-        "(world key-light direction, default 0.45 0.8 0.35), "
-        "--light-intensity <f> (default 2.6). HUD has a color picker and slider.\n"
-        "Budget: adaptive AIMD on measured GPU draw time is the default; the "
-        "shrink/grow deadzone scales from the target fps (--target-fps <fps>, "
-        "default 60; 0 or --no-target-fps falls back to the fixed 13.0/10.5 ms "
-        "deadzone). --budget <n> pins the per-frame streaming budget and "
-        "disables the AIMD; --fixed-budget is --budget 4096; --adaptive-budget "
-        "re-enables the adaptive controller after --fixed-budget/--budget.\n"
-        "A .fbx path is converted with fbx2fvm.exe automatically before "
-        "opening (output lands next to this exe as uicli_<name>.fvm).\n"
-        "Without a model argument the viewer starts empty with a file picker; "
-        "select an FVM in the HUD panel (FBX entries are converted on demand).\n"
-        "Controls: LMB press sets the orbit centre (view unchanged), "
-        "LMB drag orbit, LMB click pick+highlight, Ctrl+click toggle selection, "
-        "MMB drag pan, wheel zoom at cursor, "
-        "F refocus on model bounds center, H hide selected, I isolate selection, "
-        "C clear selection, R restore, P properties, ESC quit.\n"
-        "--switch-to drives that same HUD-click load path headlessly after a "
-        "delay, for CI/verification without GUI input.\n");
-}
 
 int main(int argc, char** argv)
 {
@@ -381,12 +157,7 @@ int main(int argc, char** argv)
         return 0;
     }
 
-    std::string modelPath;
     const int width = 1280, height = 720;
-    double benchmarkSeconds = 0.0;
-    // Fixed-frame benchmark length: makes runs with frame-history state (TAA)
-    // bitwise reproducible, which a time-based length cannot guarantee.
-    int benchmarkFrames = 0;
     // All optimization switches come from one generated config; no module
     // reads argv, and the frame loop never sets another module's enabled flag.
     viewer::FeatureConfig features;
@@ -394,74 +165,63 @@ int main(int argc, char** argv)
     viewer::BudgetController budgetController;
     viewer::ScheduleTelemetry schedTelemetry;
     std::vector<fvm::Connection> featureConnections;
-    bool allTiles = false;
-    bool pickTest = false;
-    bool validate = false;
-    bool isolateTest = false;
-    bool ssaoTest = false;
-    float orbitDistanceScale = 1.0f;
-    float orbitPitch = 0.35f;
-    float hudFontSize = 16.0f; // HUD text size in px (restored default)
-    int pickX = width / 2, pickY = height / 2;
-    std::string profileLogPath;
-    // PBR display shading (GGX + ACES + gamma-correct output in the fragment
-    // shader). Roughness/metalness are global material overrides.
-    float pbrRoughness = 0.45f;
-    float pbrMetalness = 0.05f;
-    // Display mode (roadmap P1): shaded / wireframe / monochrome. --display
-    // edges is sugar for shaded + the feature-edge overlay.
-    gpu::DisplayMode displayMode = gpu::DisplayMode::Shaded;
-    // View controls (roadmap P2): background clear color and the PBR key
-    // light. Defaults reproduce the historical hardcoded values exactly.
-    viewer::vec3 backgroundColor = {0.055f, 0.065f, 0.085f};
-    float lightDirection[3] = {0.45f, 0.8f, 0.35f};
-    float lightIntensity = 2.6f;
-    // Test hook: drive the exact same deferred HUD-click load path with a
-    // real mouse omitted. After `--after` seconds the frame loop queues
-    // `--switch-to <path>` through requestModelLoad(), so a headless/CI run
-    // exercises click-to-load without depending on GUI input injection.
-    std::string switchToPath;
-    double switchAfterSec = -1.0;
-    std::string selectName;
-    bool selectNameTest = false;
-    int selectNodeId = -1;
-    bool selectNodeTest = false;
-    bool sceneGraphTest = false;
-    bool nodeOpsTest = false;
-    int hideNodeId = -1;
-    int isolateNodeId = -1;
-    int vramBudgetMb = 0; // 0 = unlimited
-    bool vramBudgetAuto = false;
-    bool offscreenTargets = true; // unified render path (default on; MRT/SSAO/frame-hash friendly)
-    bool depthPrepass = false;
-    bool hardMaxActive = false;
-    bool costBudget = true; // cost-weighted budget: tile cost tracks GPU work (--no-cost-budget)
-    bool costCap = true; // sustained active-set cap (default on; --no-cost-cap)
-    bool mrtEnabled = false;
-    int instancePoolSlots = 0; // 0=all
-    int chunkLoadBudget = 0;   // 0=unlimited
-    bool instResidencyTest = false;
-    bool geomResidencyTest = false;
-    int geomSlabSlots = 0;      // 0=off (full buffers). >0 = real slab slot cap.
-    int geomSlabChunkGeoms = 1; // geometries per slab chunk.
-    bool hizRetest = false;
-    int hizRetestMax = 0;
-    // GPU two-pass occlusion rescue (opt-in): pass-1 depth rebuild, candidate
-    // retest and a second draw of only the rescued instances.
-    bool hizRescue = false;
-    // Offscreen testing (pbuffer, no visible window, no HUD/input).
-    bool offscreen = false;
-    // Opt-in deferred cross-frame GL copy of instance chunk uploads.
-    bool deferUpload = false;
-    // HUD panels stay pinned (cannot be collapsed/hidden). Default on; the
-    // HUD is the control surface and must remain visible after model loads.
-    bool hudPinned = true;
-    // Occlusion rescue for the scheduler's deferred set: 0 = off (mask only
-    // reorders). N = a tile deferred for N updates is promoted regardless.
-    int occlusionRescueFrames = 0;
-    // Reactivation cooldown after a hard-cap eviction (updates).
-    int evictCooldownFrames = 30;
-    bool taaEnabled = false;
+    // Command-line options live in CliOptions (cli_options.h); the aliases
+    // below keep their historical local names for the rest of main().
+    viewer::CliOptions opt;
+    viewer::parseCliOptions(argc, argv, opt, features);
+    auto& modelPath = opt.modelPath;
+    auto& benchmarkSeconds = opt.benchmarkSeconds;
+    auto& benchmarkFrames = opt.benchmarkFrames;
+    auto& allTiles = opt.allTiles;
+    auto& pickTest = opt.pickTest;
+    auto& validate = opt.validate;
+    auto& isolateTest = opt.isolateTest;
+    auto& ssaoTest = opt.ssaoTest;
+    auto& orbitDistanceScale = opt.orbitDistanceScale;
+    auto& orbitPitch = opt.orbitPitch;
+    auto& hudFontSize = opt.hudFontSize;
+    auto& pickX = opt.pickX;
+    auto& pickY = opt.pickY;
+    auto& profileLogPath = opt.profileLogPath;
+    auto& pbrRoughness = opt.pbrRoughness;
+    auto& pbrMetalness = opt.pbrMetalness;
+    auto& displayMode = opt.displayMode;
+    auto& backgroundColor = opt.backgroundColor;
+    auto& lightDirection = opt.lightDirection;
+    auto& lightIntensity = opt.lightIntensity;
+    auto& switchToPath = opt.switchToPath;
+    auto& switchAfterSec = opt.switchAfterSec;
+    auto& selectName = opt.selectName;
+    auto& selectNameTest = opt.selectNameTest;
+    auto& selectNodeId = opt.selectNodeId;
+    auto& selectNodeTest = opt.selectNodeTest;
+    auto& sceneGraphTest = opt.sceneGraphTest;
+    auto& nodeOpsTest = opt.nodeOpsTest;
+    auto& hideNodeId = opt.hideNodeId;
+    auto& isolateNodeId = opt.isolateNodeId;
+    auto& vramBudgetMb = opt.vramBudgetMb;
+    auto& vramBudgetAuto = opt.vramBudgetAuto;
+    auto& offscreenTargets = opt.offscreenTargets;
+    auto& depthPrepass = opt.depthPrepass;
+    auto& hardMaxActive = opt.hardMaxActive;
+    auto& costBudget = opt.costBudget;
+    auto& costCap = opt.costCap;
+    auto& mrtEnabled = opt.mrtEnabled;
+    auto& instancePoolSlots = opt.instancePoolSlots;
+    auto& chunkLoadBudget = opt.chunkLoadBudget;
+    auto& instResidencyTest = opt.instResidencyTest;
+    auto& geomResidencyTest = opt.geomResidencyTest;
+    auto& geomSlabSlots = opt.geomSlabSlots;
+    auto& geomSlabChunkGeoms = opt.geomSlabChunkGeoms;
+    auto& hizRetest = opt.hizRetest;
+    auto& hizRetestMax = opt.hizRetestMax;
+    auto& hizRescue = opt.hizRescue;
+    auto& offscreen = opt.offscreen;
+    auto& deferUpload = opt.deferUpload;
+    auto& hudPinned = opt.hudPinned;
+    auto& occlusionRescueFrames = opt.occlusionRescueFrames;
+    auto& evictCooldownFrames = opt.evictCooldownFrames;
+    auto& taaEnabled = opt.taaEnabled;
     int taaFrameIndex = 0;
     float taaPrevJitterUv[2] = {0.0f, 0.0f};
     auto halton = [](int index, int base) -> float {
@@ -469,119 +229,6 @@ int main(int argc, char** argv)
         while (i > 0) { f /= (float)base; r += f * (float)(i % base); i /= base; }
         return r;
     };
-    // Flags may appear anywhere; the first non-flag argument is the model
-    // path. With no positional argument the model is auto-picked below.
-    for (int i = 1; i < argc; ++i)
-    {
-        // Generated switch parser first; only non-feature arguments remain.
-        if (viewer::tryParseFeatureArg(argc, argv, i, features)) continue;
-        const std::string arg = argv[i];
-        if (arg == "--benchmark" && i + 1 < argc) benchmarkSeconds = std::atof(argv[++i]);
-        else if (arg == "--benchmark-frames" && i + 1 < argc) benchmarkFrames = std::max(0, std::atoi(argv[++i]));
-        else if (arg == "--all-tiles") allTiles = true;
-        else if (arg == "--pick-test") pickTest = true;
-        else if (arg == "--validate") validate = true;
-        else if (arg == "--isolate-test") isolateTest = true;
-        else if (arg == "--ssao-test")
-        {
-            ssaoTest = true;
-            features.set(viewer::Feature::Ssao, true);
-        }
-        else if (arg == "--select-name" && i + 1 < argc)
-            selectName = argv[++i];
-        else if (arg == "--select-name-test") selectNameTest = true;
-        else if (arg == "--select-node-id" && i + 1 < argc)
-            selectNodeId = std::atoi(argv[++i]);
-        else if (arg == "--select-node-test") selectNodeTest = true;
-        else if (arg == "--scene-graph-test") sceneGraphTest = true;
-        else if (arg == "--node-ops-test") nodeOpsTest = true;
-        else if (arg == "--hide-node-id" && i + 1 < argc) hideNodeId = std::atoi(argv[++i]);
-        else if (arg == "--isolate-node-id" && i + 1 < argc) isolateNodeId = std::atoi(argv[++i]);
-        else if (arg == "--vram-budget-mb" && i + 1 < argc)
-            vramBudgetMb = std::max(0, std::atoi(argv[++i]));
-        else if (arg == "--vram-budget-auto") vramBudgetAuto = true;
-        else if (arg == "--offscreen-targets") offscreenTargets = true;
-        else if (arg == "--depth-prepass") depthPrepass = true;
-        else if (arg == "--hard-max-active") hardMaxActive = true;
-        else if (arg == "--cost-budget") costBudget = true;
-        else if (arg == "--no-cost-budget") costBudget = false;
-        else if (arg == "--no-cost-cap") costCap = false;
-        else if (arg == "--cost-cap") costCap = true;
-        else if (arg == "--mrt") { mrtEnabled = true; offscreenTargets = true; }
-        else if (arg == "--instance-pool-slots" && i + 1 < argc) instancePoolSlots = std::max(0, std::atoi(argv[++i]));
-        else if (arg == "--chunk-load-budget" && i + 1 < argc) chunkLoadBudget = std::max(0, std::atoi(argv[++i]));
-        else if (arg == "--inst-residency-test") instResidencyTest = true;
-        else if (arg == "--geom-residency-test") geomResidencyTest = true;
-        else if (arg == "--geom-slab-slots" && i + 1 < argc) geomSlabSlots = std::atoi(argv[++i]);
-        else if (arg == "--geom-slab-chunk-geoms" && i + 1 < argc) geomSlabChunkGeoms = std::max(1, std::atoi(argv[++i]));
-        else if (arg == "--hiz-retest") hizRetest = true;
-        else if (arg == "--hiz-retest-max" && i + 1 < argc) hizRetestMax = std::max(0, std::atoi(argv[++i]));
-        else if (arg == "--hiz-rescue") hizRescue = true;
-        else if (arg == "--defer-upload") deferUpload = true;
-        else if (arg == "--hud-pin") hudPinned = true;
-        else if (arg == "--no-hud-pin") hudPinned = false;
-        else if (arg == "--offscreen") offscreen = true;
-        else if (arg == "--occlusion-rescue" && i + 1 < argc)
-            occlusionRescueFrames = std::max(0, std::atoi(argv[++i]));
-        else if (arg == "--evict-cooldown" && i + 1 < argc)
-            evictCooldownFrames = std::max(0, std::atoi(argv[++i]));
-        else if (arg == "--taa") { taaEnabled = true; mrtEnabled = true; offscreenTargets = true; }
-        else if (arg == "--pbr-rough" && i + 1 < argc)
-            pbrRoughness = std::clamp(std::atof(argv[++i]), 0.0, 1.0);
-        else if (arg == "--pbr-metal" && i + 1 < argc)
-            pbrMetalness = std::clamp(std::atof(argv[++i]), 0.0, 1.0);
-        else if (arg == "--orbit-distance-scale" && i + 1 < argc)
-            orbitDistanceScale = static_cast<float>(std::atof(argv[++i]));
-        else if (arg == "--orbit-pitch" && i + 1 < argc)
-            orbitPitch = static_cast<float>(std::atof(argv[++i]));
-        else if (arg == "--hud-font-size" && i + 1 < argc)
-            hudFontSize = std::max(8.0f, std::min(32.0f, static_cast<float>(std::atof(argv[++i]))));
-        else if (arg == "--pick-xy" && i + 2 < argc)
-        {
-            pickX = std::atoi(argv[++i]);
-            pickY = std::atoi(argv[++i]);
-        }
-        else if (arg == "--profile-log" && i + 1 < argc)
-        {
-            // Per-frame zone timings are collected in memory and dumped as
-            // CSV to this path when the viewer exits.
-            profileLogPath = argv[++i];
-        }
-        else if (arg == "--switch-to" && i + 1 < argc) switchToPath = argv[++i];
-        else if (arg == "--after" && i + 1 < argc) switchAfterSec = std::atof(argv[++i]);
-        else if (arg == "--display" && i + 1 < argc)
-        {
-            const std::string mode = argv[++i];
-            if (mode == "wireframe") displayMode = gpu::DisplayMode::Wireframe;
-            else if (mode == "mono") displayMode = gpu::DisplayMode::Mono;
-            else if (mode == "edges")
-            {
-                displayMode = gpu::DisplayMode::Shaded;
-                features.set(viewer::Feature::Edges, true);
-            }
-            else displayMode = gpu::DisplayMode::Shaded;
-        }
-        else if (arg == "--bg" && i + 3 < argc)
-        {
-            backgroundColor = {static_cast<float>(std::atof(argv[++i])),
-                               static_cast<float>(std::atof(argv[++i])),
-                               static_cast<float>(std::atof(argv[++i]))};
-        }
-        else if (arg == "--light-dir" && i + 3 < argc)
-        {
-            lightDirection[0] = static_cast<float>(std::atof(argv[++i]));
-            lightDirection[1] = static_cast<float>(std::atof(argv[++i]));
-            lightDirection[2] = static_cast<float>(std::atof(argv[++i]));
-        }
-        else if (arg == "--light-intensity" && i + 1 < argc)
-            lightIntensity = static_cast<float>(std::atof(argv[++i]));
-        else if (!arg.empty() && arg[0] != '-')
-        {
-            // Positional: the model file (first one wins).
-            if (modelPath.empty()) modelPath = arg;
-        }
-    }
-
     // Absolute path of the executable dir; models are scanned relative to the
     // executable location, so nothing depends on the current working
     // directory. Asset root candidates cover every output layout: bin/

@@ -266,6 +266,12 @@ struct UploadedBuffers
 // deferGeometry=true: allocate geometry/instance buffers but defer data upload;
 // Pipeline::ensureResidency() uploads on demand (LRU eviction supported).
 bool uploadGeometryBuffers(osg::GLExtensions* g, const fvm::Model& model, UploadedBuffers* out);
+// Shared VAO attribute layouts (position/normal/UV, plus gather locations
+// 2-8). Used by upload(), uploadGeometryBuffers(), rebuildGatherBuffers()
+// and the geometry-slab init so the layouts cannot drift apart. The caller
+// owns VAO creation/binding and the element buffer binding.
+void setupModelVertexAttribs(osg::GLExtensions* g, const UploadedBuffers& out);
+void setupGatherVertexAttribs(osg::GLExtensions* g, const UploadedBuffers& out);
 // (Re)create the gather SSBOs + VAOs if they were destroyed (geometry
 // eviction / slab init delete them via destroyGeometryBuffers but only the
 // plain VAOs were rebuilt, leaving gatherDraw=false with main commands

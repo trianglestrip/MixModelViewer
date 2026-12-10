@@ -126,6 +126,8 @@ endif()
 # -----------------------------------------------------------------------------
 add_executable(fvm_viewer
     src/viewer/main.cpp
+    src/viewer/cli_options.cpp
+    src/viewer/viewer_util.cpp
     src/viewer/budget_controller.cpp
     src/viewer/telemetry.cpp
     src/viewer/viewer_math.cpp

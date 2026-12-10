@@ -263,29 +263,62 @@ bool uploadGeometryBuffers(osg::GLExtensions* g, const fvm::Model& model, Upload
     if (!out->ebo) out->ebo = makeBuffer(g, GL_ELEMENT_ARRAY_BUFFER, model.indexBytes(), model.indicesBase(), GL_STATIC_DRAW);
     if (!out->vao) g->glGenVertexArrays(1, &out->vao);
     g->glBindVertexArray(out->vao);
-    g->glBindBuffer(GL_ARRAY_BUFFER, out->positionVbo);
-    g->glEnableVertexAttribArray(0);
-    g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
-    g->glBindBuffer(GL_ARRAY_BUFFER, out->normalVbo);
-    g->glEnableVertexAttribArray(1);
-    g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
+    setupModelVertexAttribs(g, *out);
     g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out->ebo);
     g->glBindVertexArray(0);
     if (out->hasEdges && model.edgeBytes() > 0 && model.edgesBase()) {
         if (!out->edgeEbo) out->edgeEbo = makeBuffer(g, GL_ELEMENT_ARRAY_BUFFER, model.edgeBytes(), model.edgesBase(), GL_STATIC_DRAW);
         if (!out->edgeVao) g->glGenVertexArrays(1, &out->edgeVao);
         g->glBindVertexArray(out->edgeVao);
-        g->glBindBuffer(GL_ARRAY_BUFFER, out->positionVbo);
-        g->glEnableVertexAttribArray(0);
-        g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
-        g->glBindBuffer(GL_ARRAY_BUFFER, out->normalVbo);
-        g->glEnableVertexAttribArray(1);
-        g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
+        setupModelVertexAttribs(g, *out);
         g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out->edgeEbo);
         g->glBindVertexArray(0);
     }
     rebuildGatherBuffers(g, out);
     return out->positionVbo != 0 && out->normalVbo != 0 && out->ebo != 0 && out->vao != 0;
+}
+
+void setupModelVertexAttribs(osg::GLExtensions* g, const UploadedBuffers& out)
+{
+    // Positions: 3 x int16, stride 6 bytes.
+    g->glBindBuffer(GL_ARRAY_BUFFER, out.positionVbo);
+    g->glEnableVertexAttribArray(0);
+    g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
+    // Normals: 2 x int8 (oct encoded), stride 2 bytes.
+    g->glBindBuffer(GL_ARRAY_BUFFER, out.normalVbo);
+    g->glEnableVertexAttribArray(1);
+    g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
+    if (out.uvVbo)
+    {
+        g->glBindBuffer(GL_ARRAY_BUFFER, out.uvVbo);
+        g->glEnableVertexAttribArray(9);
+        g->glVertexAttribPointer(9, 2, GL_FLOAT, GL_FALSE, 8, reinterpret_cast<void*>(0));
+    }
+}
+
+void setupGatherVertexAttribs(osg::GLExtensions* g, const UploadedBuffers& out)
+{
+    setupModelVertexAttribs(g, out);
+    g->glBindBuffer(GL_ARRAY_BUFFER, out.gatherSsbo);
+    const GLsizei stride = static_cast<GLsizei>(kGatherStride);
+    g->glEnableVertexAttribArray(2);
+    g->glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(0));
+    g->glEnableVertexAttribArray(3);
+    g->glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(16));
+    g->glEnableVertexAttribArray(4);
+    g->glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(28));
+    g->glEnableVertexAttribArray(5);
+    g->glVertexAttribIPointer(5, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(32));
+    // The gather record's `visible` word carries the logical instance index
+    // (selection/property lookup); the draw never reads the cull visibility flag.
+    g->glEnableVertexAttribArray(6);
+    g->glVertexAttribIPointer(6, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(36));
+    g->glEnableVertexAttribArray(7);
+    g->glVertexAttribIPointer(7, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(40));
+    g->glEnableVertexAttribArray(8);
+    g->glVertexAttribIPointer(8, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(44));
+    for (unsigned int loc = 2; loc <= 8; ++loc)
+        g->glVertexAttribDivisor(loc, 1);
 }
 
 void destroyGeometryBuffers(osg::GLExtensions* g, UploadedBuffers* out)
@@ -340,36 +373,7 @@ bool rebuildGatherBuffers(osg::GLExtensions* g, UploadedBuffers* out)
         if (*vaoOut) { g->glDeleteVertexArrays(1, vaoOut); *vaoOut = 0; }
         g->glGenVertexArrays(1, vaoOut);
         g->glBindVertexArray(*vaoOut);
-        g->glBindBuffer(GL_ARRAY_BUFFER, out->positionVbo);
-        g->glEnableVertexAttribArray(0);
-        g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
-        g->glBindBuffer(GL_ARRAY_BUFFER, out->normalVbo);
-        g->glEnableVertexAttribArray(1);
-        g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
-        if (out->uvVbo)
-        {
-            g->glBindBuffer(GL_ARRAY_BUFFER, out->uvVbo);
-            g->glEnableVertexAttribArray(9);
-            g->glVertexAttribPointer(9, 2, GL_FLOAT, GL_FALSE, 8, reinterpret_cast<void*>(0));
-        }
-        g->glBindBuffer(GL_ARRAY_BUFFER, out->gatherSsbo);
-        const GLsizei stride = static_cast<GLsizei>(kGatherStride);
-        g->glEnableVertexAttribArray(2);
-        g->glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(0));
-        g->glEnableVertexAttribArray(3);
-        g->glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(16));
-        g->glEnableVertexAttribArray(4);
-        g->glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(28));
-        g->glEnableVertexAttribArray(5);
-        g->glVertexAttribIPointer(5, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(32));
-        g->glEnableVertexAttribArray(6);
-        g->glVertexAttribIPointer(6, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(36));
-        g->glEnableVertexAttribArray(7);
-        g->glVertexAttribIPointer(7, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(40));
-        g->glEnableVertexAttribArray(8);
-        g->glVertexAttribIPointer(8, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(44));
-        for (unsigned int loc = 2; loc <= 8; ++loc)
-            g->glVertexAttribDivisor(loc, 1);
+        setupGatherVertexAttribs(g, *out);
         g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, elementBuffer);
         g->glBindVertexArray(0);
     };
@@ -575,22 +579,7 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     // OpenGL 4.6 core profile requires a bound VAO for vertex attribute setup.
     g->glGenVertexArrays(1, &out->vao);
     g->glBindVertexArray(out->vao);
-
-    // Positions: 3 x int16, stride 6 bytes.
-    g->glBindBuffer(GL_ARRAY_BUFFER, out->positionVbo);
-    g->glEnableVertexAttribArray(0);
-    g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
-    // Normals: 2 x int8 (oct encoded), stride 2 bytes.
-    g->glBindBuffer(GL_ARRAY_BUFFER, out->normalVbo);
-    g->glEnableVertexAttribArray(1);
-    g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
-    if (out->uvVbo)
-    {
-        g->glBindBuffer(GL_ARRAY_BUFFER, out->uvVbo);
-        g->glEnableVertexAttribArray(9);
-        g->glVertexAttribPointer(9, 2, GL_FLOAT, GL_FALSE, 8, reinterpret_cast<void*>(0));
-    }
-
+    setupModelVertexAttribs(g, *out);
     g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out->ebo);
     g->glBindVertexArray(0);
 
@@ -605,12 +594,7 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
                                   GL_STATIC_DRAW);
         g->glGenVertexArrays(1, &out->edgeVao);
         g->glBindVertexArray(out->edgeVao);
-        g->glBindBuffer(GL_ARRAY_BUFFER, out->positionVbo);
-        g->glEnableVertexAttribArray(0);
-        g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
-        g->glBindBuffer(GL_ARRAY_BUFFER, out->normalVbo);
-        g->glEnableVertexAttribArray(1);
-        g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
+        setupModelVertexAttribs(g, *out);
         g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out->edgeEbo);
         g->glBindVertexArray(0);
     }
@@ -633,39 +617,7 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
         if (!elementBuffer || !out->gatherSsbo) return;
         g->glGenVertexArrays(1, vaoOut);
         g->glBindVertexArray(*vaoOut);
-        g->glBindBuffer(GL_ARRAY_BUFFER, out->positionVbo);
-        g->glEnableVertexAttribArray(0);
-        g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
-        g->glBindBuffer(GL_ARRAY_BUFFER, out->normalVbo);
-        g->glEnableVertexAttribArray(1);
-        g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
-        if (out->uvVbo)
-        {
-            g->glBindBuffer(GL_ARRAY_BUFFER, out->uvVbo);
-            g->glEnableVertexAttribArray(9);
-            g->glVertexAttribPointer(9, 2, GL_FLOAT, GL_FALSE, 8, reinterpret_cast<void*>(0));
-        }
-        g->glBindBuffer(GL_ARRAY_BUFFER, out->gatherSsbo);
-        const GLsizei stride = static_cast<GLsizei>(kGatherStride);
-        g->glEnableVertexAttribArray(2);
-        g->glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(0));
-        g->glEnableVertexAttribArray(3);
-        g->glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(16));
-        g->glEnableVertexAttribArray(4);
-        g->glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(28));
-        g->glEnableVertexAttribArray(5);
-        g->glVertexAttribIPointer(5, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(32));
-        // The gather record's `visible` word carries the logical instance
-        // index (selection/property lookup); the draw never reads the cull
-        // visibility flag.
-        g->glEnableVertexAttribArray(6);
-        g->glVertexAttribIPointer(6, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(36));
-        g->glEnableVertexAttribArray(7);
-        g->glVertexAttribIPointer(7, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(40));
-        g->glEnableVertexAttribArray(8);
-        g->glVertexAttribIPointer(8, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(44));
-        for (unsigned int loc = 2; loc <= 8; ++loc)
-            g->glVertexAttribDivisor(loc, 1);
+        setupGatherVertexAttribs(g, *out);
         g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, elementBuffer);
         g->glBindVertexArray(0);
     };
