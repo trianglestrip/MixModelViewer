@@ -420,6 +420,27 @@ private:
     // later draws must re-run it).
     void bindDrawBuffers(osg::GLExtensions* g);
 
+    // Draw sub-passes extracted from render() (pipeline_draw.cpp).
+    void drawTriangleRuns(osg::GLExtensions* g, uint32_t segmentBase, bool twoPassTransparent);
+    bool drawEdgesPass(osg::GLExtensions* g, bool twoPassTransparent, bool gatherDraw);
+    void drawProxyPass(osg::GLExtensions* g, bool wireframe, bool gatherDraw);
+    bool drawRescuePass(osg::GLExtensions* g, int slot, const float viewProj[16],
+                        const float frustum[24], const std::vector<uint8_t>& tileActivation,
+                        const float cameraPos[3], int width, int height,
+                        bool twoPassTransparent, bool wireframe);
+    void drawTransparentPass(osg::GLExtensions* g, int slot, const float cameraPos[3],
+                             bool gatherDraw, bool wireframe, bool rescueDrawn,
+                             bool mrtIndexedBlend);
+
+    // Per-frame residency preparation extracted from render()
+    // (pipeline_residency.cpp).
+    void ensureFrameResidency(osg::GLExtensions* g, const std::vector<uint8_t>& tileActivation,
+                              const float cameraPos[3]);
+
+    // Cull phase 1 (tile frustum/Hi-Z test) extracted from cull()
+    // (pipeline_cull.cpp); returns the allVisible shortcut result.
+    bool cullTilePhase(osg::GLExtensions* g, const float viewProj[16], const float frustum[24]);
+
     // True when this frame armed the interaction LOD proxy AND the upload
     // provided the proxy resources. Shared by cull() and the draw pass so
     // the cull routing and the second MDI can never disagree.

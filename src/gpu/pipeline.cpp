@@ -589,134 +589,8 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     }
     if (_offscreenTargets)
         ensureRenderTargets(g, width, height);
-    // Virtualized instance residency: ensure active-tile chunks are resident (LRU reload).
-    if (_instSrc && _instResidency.chunkCount > 0) {
-        ++_instResidency.tick;
-        _instResidency.loadsThisFrame = 0;
-        _texScanItems = 0;
-        if (_tileSrc && _tileSrcCount > 0) {
-            std::vector<uint32_t> activeTiles;
-            activeTiles.reserve(tileActivation.size());
-            for (size_t t = 0; t < tileActivation.size() && t < _tileSrcCount; ++t)
-                if (tileActivation[t]) activeTiles.push_back((uint32_t)t);
-            // Priority: the scheduler's screen priority when provided (it
-            // already encodes frustum visibility and projected area), then
-            // visible(active+HiZ visible), then nearer distance.
-            {
-                FVM_SCOPED_TIMER("inst_sort");
-                static const bool legacyInstSort =
-                    std::getenv("FVM_LEGACY_INST_SORT") != nullptr;
-                if (legacyInstSort)
-                {
-                    std::sort(activeTiles.begin(), activeTiles.end(), [&](uint32_t a, uint32_t b){
-                        if (_tileLoadPriority.size() >= _tileSrcCount) {
-                            const float pa = _tileLoadPriority[a], pb = _tileLoadPriority[b];
-                            if (pa != pb) return pa > pb;
-                        }
-                        auto visible = [&](uint32_t t)->int {
-                            if (_lastTileVisibleMask.size() == _tileSrcCount) return _lastTileVisibleMask[t] ? 0 : 1;
-                            return 1;
-                        };
-                        auto d2 = [&](uint32_t t){
-                            const auto& tr = _tileSrc[t];
-                            const float cx=(tr.minAabb[0]+tr.maxAabb[0])*0.5f, cy=(tr.minAabb[1]+tr.maxAabb[1])*0.5f, cz=(tr.minAabb[2]+tr.maxAabb[2])*0.5f;
-                            const float dx=cx-cameraPos[0], dy=cy-cameraPos[1], dz=cz-cameraPos[2];
-                            return dx*dx+dy*dy+dz*dz;
-                        };
-                        const int va=visible(a), vb=visible(b);
-                        if (va != vb) return va < vb;
-                        return d2(a) < d2(b);
-                    });
-                }
-                else
-                {
-                    // Precompute the keys once: the comparator then compares
-                    // plain fields instead of recomputing distance/visibility
-                    // on every one of the O(T log T) comparisons.
-                    struct TileKey { float prio; int32_t visible; float d2; uint32_t tile; };
-                    std::vector<TileKey> keys(activeTiles.size());
-                    const bool hasPrio = _tileLoadPriority.size() >= _tileSrcCount;
-                    const bool hasMask = _lastTileVisibleMask.size() == _tileSrcCount;
-                    for (size_t i = 0; i < activeTiles.size(); ++i)
-                    {
-                        const uint32_t t = activeTiles[i];
-                        const auto& tr = _tileSrc[t];
-                        const float cx=(tr.minAabb[0]+tr.maxAabb[0])*0.5f, cy=(tr.minAabb[1]+tr.maxAabb[1])*0.5f, cz=(tr.minAabb[2]+tr.maxAabb[2])*0.5f;
-                        const float dx=cx-cameraPos[0], dy=cy-cameraPos[1], dz=cz-cameraPos[2];
-                        keys[i] = TileKey{ hasPrio ? _tileLoadPriority[t] : 0.0f,
-                                           hasMask ? (_lastTileVisibleMask[t] ? 0 : 1) : 1,
-                                           dx*dx+dy*dy+dz*dz, t };
-                    }
-                    std::sort(keys.begin(), keys.end(), [](const TileKey& a, const TileKey& b){
-                        if (a.prio != b.prio) return a.prio > b.prio;
-                        if (a.visible != b.visible) return a.visible < b.visible;
-                        if (a.d2 != b.d2) return a.d2 < b.d2;
-                        return a.tile < b.tile;
-                    });
-                    for (size_t i = 0; i < keys.size(); ++i) activeTiles[i] = keys[i].tile;
-                }
-            }
-            // Texture LRU follows tile priority: touch the texture entries of
-            // active tiles from the LEAST to the MOST important, so the view's
-            // textures end up most recently used. Bounded scan keeps it cheap.
-            bool anyTexturePool = false;
-            for (const auto& pool : _buffers.texturePools)
-                anyTexturePool = anyTexturePool || pool.array != 0;
-            if (anyTexturePool && _buffers.textureCount > 1 &&
-                _model.materialCount() > 0 && _model.materialData() && _model.textureData())
-            {
-                // Precompute tile -> unique texture entries once (same idea as
-                // _tileChunks): the per-frame touch pass no longer scans
-                // instances.
-                if (_tileTextures.size() != _tileSrcCount)
-                {
-                    _tileTextures.assign(_tileSrcCount, {});
-                    for (size_t t = 0; t < _tileSrcCount; ++t)
-                    {
-                        std::vector<uint32_t>& list = _tileTextures[t];
-                        const auto& tr = _tileSrc[t];
-                        for (uint32_t i = 0; i < tr.instanceCount; ++i)
-                        {
-                            const uint32_t gid = _instSrc[tr.instanceOffset + i].geometryId;
-                            if (gid >= _buffers.geometryCount) continue;
-                            const uint32_t mid = _model.geometry(gid).materialId;
-                            if (mid == 0 || mid >= _model.materialCount()) continue;
-                            const uint32_t tid = _model.materialData()[mid].textureId;
-                            if (tid == 0 || tid >= _buffers.textureCount) continue;
-                            list.push_back(tid);
-                        }
-                        std::sort(list.begin(), list.end());
-                        list.erase(std::unique(list.begin(), list.end()), list.end());
-                    }
-                }
-                for (size_t k = activeTiles.size(); k-- > 0;)
-                {
-                    for (uint32_t tid : _tileTextures[activeTiles[k]])
-                    {
-                        ++_texScanItems;
-                        const uint32_t poolIdx =
-                            UploadedBuffers::texturePoolForFormat(_model.textureData()[tid].format);
-                        auto& pool = _buffers.texturePools[poolIdx];
-                        if (tid < pool.lastUse.size())
-                            pool.lastUse[tid] = ++_buffers.textureTick;
-                    }
-                }
-            }
-            for (uint32_t t : activeTiles)
-                ensureInstanceChunksResident(g, _tileSrc[t].instanceOffset, _tileSrc[t].instanceOffset + _tileSrc[t].instanceCount);
-        } else if (_instSrcCount > 0) {
-            ensureInstanceChunksResident(g, 0, _instSrcCount);
-        }
-    }
+    ensureFrameResidency(g, tileActivation, cameraPos);
 
-    // Geometry slab residency (flagged): load needed chunks, LRU-evict to slot cap.
-    if (_geomResidency.chunked) {
-        ensureGeometryForActive(g, tileActivation);
-    }
-
-    // Texture pool residency: keep the entries referenced by materials
-    // resident, evicting LRU layers when the pool is capped by the budget.
-    ensureTexturesResident(g);
 
     const int slot = _ringSlot;
     _lastCameraPos[0] = cameraPos[0];
@@ -948,43 +822,8 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     // buffers too, corrupting TAA motion vectors for transparent surfaces.
     // With indexed blending (GL 4.0+) blend only attachment 0 and leave 1/2
     // unblended. Non-MRT keeps the original global blend byte-for-byte.
-    using BlendFunciProc = void (APIENTRY *)(GLuint, GLenum, GLenum);
-    static auto blendFunci = reinterpret_cast<BlendFunciProc>(
-        wglGetProcAddress("glBlendFunci"));
-    const bool mrtIndexedBlend = useOffscreen && _mrtEnabled && blendFunci != nullptr;
-    const auto sceneBlendFunc = [&](GLenum src, GLenum dst) {
-        if (mrtIndexedBlend)
-        {
-            blendFunci(0, src, dst);
-            blendFunci(1, GL_ONE, GL_ZERO);
-            blendFunci(2, GL_ONE, GL_ZERO);
-        }
-        else
-            ::glBlendFunc(src, dst);
-    };
+    const bool mrtIndexedBlend = useOffscreen && _mrtEnabled;
     const uint32_t geomTotal = static_cast<uint32_t>(_buffers.geometryCount);
-    bool rescueDrawn = false;
-    const auto drawTriangleRuns = [&](uint32_t segmentBase) {
-        if (!twoPassTransparent)
-        {
-            g->glMultiDrawElementsIndirect(
-                GL_TRIANGLES, GL_UNSIGNED_INT,
-                reinterpret_cast<const void*>(
-                    static_cast<size_t>(segmentBase) * sizeof(DrawElementsIndirectCommand)),
-                static_cast<GLsizei>(geomTotal),
-                static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
-            return;
-        }
-        for (const auto& run : _buffers.opaqueRuns)
-        {
-            g->glMultiDrawElementsIndirect(
-                GL_TRIANGLES, GL_UNSIGNED_INT,
-                reinterpret_cast<const void*>(
-                    static_cast<size_t>(segmentBase + run.first) * sizeof(DrawElementsIndirectCommand)),
-                static_cast<GLsizei>(run.second - run.first),
-                static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
-        }
-    };
     // Approximate per-instance transparency (legacy single-pass path): alpha
     // blending with depth writes kept on. Fully opaque scenes are unaffected
     // (alpha = 1 makes the blend an identity), transparent-on-top still
@@ -994,7 +833,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     if (_buffers.hasColors && _alphaBlend && !twoPassTransparent)
     {
         ::glEnable(GL_BLEND);
-        sceneBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        sceneBlendFunc(mrtIndexedBlend, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     }
     if (_timerActive)
     {
@@ -1012,12 +851,12 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         ::glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
         // Two-pass mode: the prepass fills depth from opaque geometries only,
         // so transparent surfaces never occlude what is behind them.
-        drawTriangleRuns(0);
+        drawTriangleRuns(g, 0, twoPassTransparent);
         ::glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         ::glDepthFunc(GL_LEQUAL);
     }
     if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
-    drawTriangleRuns(0);
+    drawTriangleRuns(g, 0, twoPassTransparent);
     if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     if (_depthPrepass) ::glDepthFunc(GL_LESS);
     // Feature edges (roadmap P0): crease/boundary lines over the SAME compact
@@ -1025,230 +864,12 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     // lines toward the viewer, so the edge pass never changes the depth
     // buffer - occlusion, Hi-Z and every baseline frame hash stay valid.
     // Wireframe already draws every triangle edge, so the overlay is skipped.
-    const bool edgesDrawn = _edgesEnabled && !wireframe && _buffers.hasEdges &&
-                            _buffers.edgeVao != 0;
-    if (edgesDrawn)
-    {
-        if (_uEdgeMode >= 0) g->glUniform1i(_uEdgeMode, 1);
-        ::glEnable(GL_POLYGON_OFFSET_LINE);
-        ::glPolygonOffset(-1.0f, -1.0f);
-        ::glDepthMask(GL_FALSE);
-        g->glBindVertexArray(_buffers.gatherEdgeVao ? _buffers.gatherEdgeVao
-                                                    : _buffers.edgeVao);
-        if (_uUseInstanceAttributesDraw >= 0)
-            g->glUniform1i(_uUseInstanceAttributesDraw,
-                           _buffers.gatherEdgeVao ? 1 : 0);
-        if (!twoPassTransparent)
-        {
-            g->glMultiDrawElementsIndirect(
-                GL_LINES, GL_UNSIGNED_INT,
-                reinterpret_cast<const void*>(
-                    _buffers.geometryCount * sizeof(DrawElementsIndirectCommand)),
-                static_cast<GLsizei>(_buffers.geometryCount),
-                static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
-        }
-        else
-        {
-            // Two-pass mode: feature edges only for opaque geometries - ink
-            // lines on glass would read as solid cracks floating in space.
-            for (const auto& run : _buffers.opaqueRuns)
-            {
-                g->glMultiDrawElementsIndirect(
-                    GL_LINES, GL_UNSIGNED_INT,
-                    reinterpret_cast<const void*>(
-                        static_cast<size_t>(geomTotal + run.first) * sizeof(DrawElementsIndirectCommand)),
-                    static_cast<GLsizei>(run.second - run.first),
-                    static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
-            }
-        }
-        ::glDepthMask(GL_TRUE);
-        ::glDisable(GL_POLYGON_OFFSET_LINE);
-        g->glBindVertexArray(gatherDraw ? _buffers.gatherVao : _buffers.vao);
-        if (_uUseInstanceAttributesDraw >= 0)
-            g->glUniform1i(_uUseInstanceAttributesDraw, gatherDraw ? 1 : 0);
-        if (_uEdgeMode >= 0) g->glUniform1i(_uEdgeMode, 0);
-    }
-    if (proxyDrawn)
-    {
-        // Second MDI: one command at index geometryCount, selected via the
-        // byte offset. The cube VAO owns its index buffer; the indirect
-        // binding still points at this slot's command buffer. Proxy boxes
-        // keep per-instance color and pick-id semantics (identical vertex
-        // shader), so the visual language of the scene is preserved.
-        if (_uProxyDraw >= 0) g->glUniform1i(_uProxyDraw, 0);
-        if (_uUseInstanceAttributesDraw >= 0)
-            g->glUniform1i(_uUseInstanceAttributesDraw, 0);
-        g->glBindVertexArray(_buffers.cubeVao);
-        if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
-        g->glMultiDrawElementsIndirect(
-            GL_TRIANGLES, GL_UNSIGNED_INT,
-            reinterpret_cast<const void*>(
-                _buffers.proxyCommandIndex() * sizeof(DrawElementsIndirectCommand)),
-            1, static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
-        if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-        if (_uProxyDraw >= 0) g->glUniform1i(_uProxyDraw, -1);
-        if (_uUseInstanceAttributesDraw >= 0)
-            g->glUniform1i(_uUseInstanceAttributesDraw, gatherDraw ? 1 : 0);
-        // VAO 0 (unbind) happens in the shared tail below.
-    }
-    // --- GPU two-pass occlusion rescue (opt-in) ---------------------------
-    // Second pass inside the same frame: rebuild the pyramid from the depth
-    // pass 1 just wrote, re-test the tiles Hi-Z rejected, and draw only the
-    // rescued instances through the rescue command segment.
-    if (_hizRescue && _hizEnabled && _retestListSsbo != 0 && _lastHizRetestCount > 0)
-    {
-        updateHiZ(g, width, height, cameraPos);
-        _hizFreshForFrame = true;
-        // Seed the rescue counts with the pass-1 counts: rescue slots then
-        // continue after the pass-1 entries instead of overwriting them.
-        const PFNGLCOPYBUFFERSUBDATAPROC copyFn = copyBufferSubData();
-        if (copyFn)
-        {
-            g->glBindBuffer(GL_COPY_READ_BUFFER, _buffers.countSsbo[slot]);
-            g->glBindBuffer(GL_COPY_WRITE_BUFFER, _buffers.countSsbo[slot]);
-            copyFn(GL_COPY_READ_BUFFER, 0, GL_COPY_WRITE_BUFFER,
-                   static_cast<GLintptr>(_buffers.rescueCountIndex() * sizeof(uint32_t)),
-                   static_cast<GLsizeiptr>(_buffers.geometryCount * sizeof(uint32_t)));
-            g->glBindBuffer(GL_COPY_READ_BUFFER, 0);
-            g->glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
-
-            _cullRetestPass = true;
-            cull(g, viewProj, frustum, tileActivation,
-                 _buffers.countSsbo[slot], _buffers.commandSsbo[slot],
-                 /*allowProxy=*/false, /*rescue=*/true);
-            _cullRetestPass = false;
-            // Re-gather: the rescue appended compact-list slots after pass 1.
-            gatherVisible(g, _buffers.countSsbo[slot],
-                          static_cast<uint32_t>(_buffers.rescueCountIndex()));
-            // Second MDI over the rescue triangle segment. The command's
-            // baseInstance points at the appended range, so pass-1 instances
-            // are never redrawn.
-            if (_buffers.gatherVao != 0)
-            {
-                g->glUseProgram(_drawProgram);
-                g->glBindVertexArray(_buffers.gatherVao);
-                if (_uUseInstanceAttributesDraw >= 0)
-                    g->glUniform1i(_uUseInstanceAttributesDraw, 1);
-                if (_uProxyDraw >= 0) g->glUniform1i(_uProxyDraw, -1);
-                g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.commandSsbo[slot]);
-                // The rescue cull/gather compute above rebound SSBO units
-                // 5/7 (and Hi-Z may have clobbered texture units 4/5):
-                // restore the draw bindings before issuing the MDI.
-                bindDrawBuffers(g);
-                if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
-                drawTriangleRuns(static_cast<uint32_t>(_buffers.rescueTriangleCommandIndex()));
-                if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-                rescueDrawn = true;
-            }
-        }
-    }
-    // --- Transparent pass (two-pass mode) ----------------------------------
-    // Runs after every opaque draw above (main, edges, proxy, rescue), so
-    // the depth buffer already holds opaque depth only - transparent
-    // surfaces test against it but never write it, and the Hi-Z pyramid the
-    // rescue pass built from that depth stays valid. Geometries are drawn
-    // far-to-near by their upload-time center distance to the camera; the
-    // sort is skipped for very large transparent sets (index order kept).
-    // Instances sharing one geometry keep compact-list order - per-instance
-    // sorting inside a geometry is the remaining limitation (roadmap 3.2a).
+    const bool edgesDrawn = drawEdgesPass(g, twoPassTransparent, gatherDraw);
+    if (proxyDrawn) drawProxyPass(g, wireframe, gatherDraw);
+    const bool rescueDrawn = drawRescuePass(g, slot, viewProj, frustum, tileActivation,
+                                            cameraPos, width, height, twoPassTransparent, wireframe);
     if (twoPassTransparent)
-    {
-        // Cached far-to-near order: resort only when the camera moved by
-        // more than 5% of the transparent set's spread since the last sort
-        // (per-frame copy+sort was pure overhead for a static camera, and
-        // rebuilding the vector allocated every frame).
-        const float eyeDx = cameraPos[0] - _transparentSortEye[0];
-        const float eyeDy = cameraPos[1] - _transparentSortEye[1];
-        const float eyeDz = cameraPos[2] - _transparentSortEye[2];
-        const float resortThresh = std::max(_transparentSortRadius * 0.05f, 1e-3f);
-        const bool resort = !_transparentSortValid ||
-            _transparentOrder.size() != _buffers.transparentGeometries.size() ||
-            eyeDx * eyeDx + eyeDy * eyeDy + eyeDz * eyeDz > resortThresh * resortThresh;
-        if (resort)
-        {
-            _transparentOrder = _buffers.transparentGeometries;
-            _transparentSortRadius = 0.0f;
-            if (_transparentOrder.size() <= 2048 &&
-                _buffers.geometryCenters.size() == _buffers.geometryCount &&
-                _transparentOrder.size() > 1)
-            {
-                double cx = 0.0, cy = 0.0, cz = 0.0;
-                for (const uint32_t geom : _transparentOrder)
-                {
-                    cx += _buffers.geometryCenters[geom][0];
-                    cy += _buffers.geometryCenters[geom][1];
-                    cz += _buffers.geometryCenters[geom][2];
-                }
-                const double inv = 1.0 / static_cast<double>(_transparentOrder.size());
-                cx *= inv; cy *= inv; cz *= inv;
-                float radius = 0.0f;
-                for (const uint32_t geom : _transparentOrder)
-                {
-                    const auto& c = _buffers.geometryCenters[geom];
-                    const float dx = c[0] - static_cast<float>(cx);
-                    const float dy = c[1] - static_cast<float>(cy);
-                    const float dz = c[2] - static_cast<float>(cz);
-                    radius = std::max(radius, std::sqrt(dx * dx + dy * dy + dz * dz));
-                }
-                _transparentSortRadius = radius;
-                const float ex = cameraPos[0], ey = cameraPos[1], ez = cameraPos[2];
-                std::sort(_transparentOrder.begin(), _transparentOrder.end(),
-                          [&](uint32_t a, uint32_t b) {
-                    const auto& ca = _buffers.geometryCenters[a];
-                    const auto& cb = _buffers.geometryCenters[b];
-                    const float da = (ca[0] - ex) * (ca[0] - ex) +
-                                     (ca[1] - ey) * (ca[1] - ey) +
-                                     (ca[2] - ez) * (ca[2] - ez);
-                    const float db = (cb[0] - ex) * (cb[0] - ex) +
-                                     (cb[1] - ey) * (cb[1] - ey) +
-                                     (cb[2] - ez) * (cb[2] - ez);
-                    return da > db; // far first
-                });
-            }
-            _transparentSortEye[0] = cameraPos[0];
-            _transparentSortEye[1] = cameraPos[1];
-            _transparentSortEye[2] = cameraPos[2];
-            _transparentSortValid = true;
-        }
-        g->glUseProgram(_drawProgram);
-        g->glBindVertexArray(gatherDraw ? _buffers.gatherVao : _buffers.vao);
-        if (_uUseInstanceAttributesDraw >= 0)
-            g->glUniform1i(_uUseInstanceAttributesDraw, gatherDraw ? 1 : 0);
-        if (_uProxyDraw >= 0) g->glUniform1i(_uProxyDraw, -1);
-        if (_uEdgeMode >= 0) g->glUniform1i(_uEdgeMode, 0);
-        g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.commandSsbo[slot]);
-        // Compute passes above (rescue cull/gather, Hi-Z) rebound SSBO and
-        // texture units; restore the draw bindings before blending.
-        bindDrawBuffers(g);
-        ::glEnable(GL_BLEND);
-        sceneBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        ::glDepthMask(GL_FALSE);
-        if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
-        const size_t rescueBase = _buffers.rescueTriangleCommandIndex();
-        for (const uint32_t geom : _transparentOrder)
-        {
-            // Geometries with no instances would issue an empty MDI; skip.
-            if (geom < _buffers.geometryCapacity.size() &&
-                _buffers.geometryCapacity[geom] == 0)
-                continue;
-            g->glMultiDrawElementsIndirect(
-                GL_TRIANGLES, GL_UNSIGNED_INT,
-                reinterpret_cast<const void*>(
-                    static_cast<size_t>(geom) * sizeof(DrawElementsIndirectCommand)),
-                1, static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
-            if (rescueDrawn)
-            {
-                g->glMultiDrawElementsIndirect(
-                    GL_TRIANGLES, GL_UNSIGNED_INT,
-                    reinterpret_cast<const void*>(
-                        (rescueBase + geom) * sizeof(DrawElementsIndirectCommand)),
-                    1, static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
-            }
-        }
-        if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-        ::glDepthMask(GL_TRUE);
-        ::glDisable(GL_BLEND);
-    }
+        drawTransparentPass(g, slot, cameraPos, gatherDraw, wireframe, rescueDrawn, mrtIndexedBlend);
     if (_timerActive)
     {
         // The query covers BOTH indirect draws: the proxy pass is part of

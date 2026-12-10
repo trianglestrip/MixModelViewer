@@ -120,6 +120,28 @@ inline PFNGLCOPYBUFFERSUBDATAPROC copyBufferSubData()
     return fn;
 }
 
+// MRT (TAA/normal) renders three color attachments: color, normal, velocity.
+// A global glBlendFunc would alpha-blend the normal and velocity buffers too,
+// corrupting TAA motion vectors for transparent surfaces. With indexed
+// blending (GL 4.0+) blend only attachment 0 and leave 1/2 unblended.
+// Non-MRT keeps the original global blend byte-for-byte.
+inline void sceneBlendFunc(bool mrtIndexedBlend, GLenum src, GLenum dst)
+{
+    using BlendFunciProc = void (APIENTRY *)(GLuint, GLenum, GLenum);
+    static auto blendFunci = reinterpret_cast<BlendFunciProc>(
+        wglGetProcAddress("glBlendFunci"));
+    if (mrtIndexedBlend && blendFunci)
+    {
+        blendFunci(0, src, dst);
+        blendFunci(1, GL_ONE, GL_ZERO);
+        blendFunci(2, GL_ONE, GL_ZERO);
+    }
+    else
+    {
+        ::glBlendFunc(src, dst);
+    }
+}
+
 
 #ifndef GL_BUFFER_GPU_ADDRESS_NV
 #define GL_BUFFER_GPU_ADDRESS_NV 0x8F1D

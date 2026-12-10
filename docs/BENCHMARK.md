@@ -2873,6 +2873,14 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 
 下一批候选：HUD 绘制块（帧循环内 ImGui 区段）与生命周期 lambda（createModelObjects/loadModel 一组）抽为 app 级方法，需要引入显式上下文结构体，风险高于本批，单独一轮做。
 
+## 61. 2026-12-10：render()/cull() 区段拆分（解耦收尾）
+
+- `render()` 的绘制区段抽为独立方法置于新建 `pipeline_draw.cpp`：`drawTriangleRuns`（不透明运行段 MDI）、`drawEdgesPass`、`drawProxyPass`、`drawRescuePass`（返回是否已画）、`drawTransparentPass`（含远到近排序缓存）；MRT 逐附件混合抽为共享的 `sceneBlendFunc`（`pipeline_internal.h`）。`render()` 本体只剩驻留准备调用、uniform 设置、定时查询与离屏合成，`pipeline.cpp` 4882→1148 行。
+- 帧头驻留准备（实例排序/纹理触摸/三路 ensure）抽为 `ensureFrameResidency`（residency TU）。
+- `cull()` Phase 1（tile 视锥 + Phase 1.5 Hi-Z）抽为 `cullTilePhase` 返回 allVisible，Phase 2 留在 `cull()`。
+- bindless 常驻/解驻两函数自 effects TU 移入 `pipeline_internal.h`（inline），core 与 residency 共用。
+- 验证：全目标 Release 编译干净；门禁 14/14 PASS；`frame-hash stress_310k = 0xbd2e4a53a1eed5a6`、ferrari depth `0xd682b5546839de6a` / color `0x4774e9f49cd50a37` 与 e5d2e70 基线一致。
+
 ## 60. 2026-12-10：文件级解耦第二批（ViewerApp + converter/pipeline 分 TU）
 
 - 查看器：`ViewerApp`（继承 `CliOptions`，字段与原局部同名）承接全部状态，方法按域分文件：`viewer_app.cpp` 生命周期（convertFbx/updateCullState/createModelObjects/applyVramBudget/applyFeatureConfig/refreshFileLists/startConvert/loadModel/request+take）、`app_selection.cpp`（selectInstance/层级三建构/selectByName，含 HNode/SceneGraph 类型）、`app_input.cpp`（pickAt/processEvents）、`app_hud.cpp`（drawHud）、`app_tests.cpp`（printFrameHashAndSummary/runHeadlessTests）。`main.cpp` 只剩 OSG 初始化 + 帧循环骨架 + 运动测试，1268 行（自 e5d2e70 的约 3400 行）。

@@ -48,10 +48,8 @@ void Pipeline::resetSlot(osg::GLExtensions* g, unsigned int countBuffer, unsigne
     g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
 }
 
-void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
-                    const float frustum[24], const std::vector<uint8_t>& tileActivation,
-                    unsigned int countBuffer, unsigned int commandBuffer,
-                    bool allowProxy, bool rescue)
+bool Pipeline::cullTilePhase(osg::GLExtensions* g, const float viewProj[16],
+                             const float frustum[24])
 {
     // --- Phase 1: tile-level frustum test -----------------------------------
     // Skipped when the whole scene box is inside the frustum (or frustum
@@ -158,6 +156,16 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
         // compute dispatch.
         g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     }
+
+    return allVisible;
+}
+
+void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
+                    const float frustum[24], const std::vector<uint8_t>& tileActivation,
+                    unsigned int countBuffer, unsigned int commandBuffer,
+                    bool allowProxy, bool rescue)
+{
+    const bool allVisible = cullTilePhase(g, viewProj, frustum);
 
     // --- Phase 2: per-tile instance pass ------------------------------------
     if (_timerActive) g->glQueryCounter(_tsA[_tsSlot], GL_TIMESTAMP);

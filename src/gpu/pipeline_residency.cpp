@@ -1944,4 +1944,138 @@ void Pipeline::ensureResidency(osg::GLExtensions* g, const std::vector<uint8_t>&
 
 }
 
+void Pipeline::ensureFrameResidency(osg::GLExtensions* g,
+                                      const std::vector<uint8_t>& tileActivation,
+                                      const float cameraPos[3])
+{
+    // Virtualized instance residency: ensure active-tile chunks are resident (LRU reload).
+    if (_instSrc && _instResidency.chunkCount > 0) {
+        ++_instResidency.tick;
+        _instResidency.loadsThisFrame = 0;
+        _texScanItems = 0;
+        if (_tileSrc && _tileSrcCount > 0) {
+            std::vector<uint32_t> activeTiles;
+            activeTiles.reserve(tileActivation.size());
+            for (size_t t = 0; t < tileActivation.size() && t < _tileSrcCount; ++t)
+                if (tileActivation[t]) activeTiles.push_back((uint32_t)t);
+            // Priority: the scheduler's screen priority when provided (it
+            // already encodes frustum visibility and projected area), then
+            // visible(active+HiZ visible), then nearer distance.
+            {
+                FVM_SCOPED_TIMER("inst_sort");
+                static const bool legacyInstSort =
+                    std::getenv("FVM_LEGACY_INST_SORT") != nullptr;
+                if (legacyInstSort)
+                {
+                    std::sort(activeTiles.begin(), activeTiles.end(), [&](uint32_t a, uint32_t b){
+                        if (_tileLoadPriority.size() >= _tileSrcCount) {
+                            const float pa = _tileLoadPriority[a], pb = _tileLoadPriority[b];
+                            if (pa != pb) return pa > pb;
+                        }
+                        auto visible = [&](uint32_t t)->int {
+                            if (_lastTileVisibleMask.size() == _tileSrcCount) return _lastTileVisibleMask[t] ? 0 : 1;
+                            return 1;
+                        };
+                        auto d2 = [&](uint32_t t){
+                            const auto& tr = _tileSrc[t];
+                            const float cx=(tr.minAabb[0]+tr.maxAabb[0])*0.5f, cy=(tr.minAabb[1]+tr.maxAabb[1])*0.5f, cz=(tr.minAabb[2]+tr.maxAabb[2])*0.5f;
+                            const float dx=cx-cameraPos[0], dy=cy-cameraPos[1], dz=cz-cameraPos[2];
+                            return dx*dx+dy*dy+dz*dz;
+                        };
+                        const int va=visible(a), vb=visible(b);
+                        if (va != vb) return va < vb;
+                        return d2(a) < d2(b);
+                    });
+                }
+                else
+                {
+                    // Precompute the keys once: the comparator then compares
+                    // plain fields instead of recomputing distance/visibility
+                    // on every one of the O(T log T) comparisons.
+                    struct TileKey { float prio; int32_t visible; float d2; uint32_t tile; };
+                    std::vector<TileKey> keys(activeTiles.size());
+                    const bool hasPrio = _tileLoadPriority.size() >= _tileSrcCount;
+                    const bool hasMask = _lastTileVisibleMask.size() == _tileSrcCount;
+                    for (size_t i = 0; i < activeTiles.size(); ++i)
+                    {
+                        const uint32_t t = activeTiles[i];
+                        const auto& tr = _tileSrc[t];
+                        const float cx=(tr.minAabb[0]+tr.maxAabb[0])*0.5f, cy=(tr.minAabb[1]+tr.maxAabb[1])*0.5f, cz=(tr.minAabb[2]+tr.maxAabb[2])*0.5f;
+                        const float dx=cx-cameraPos[0], dy=cy-cameraPos[1], dz=cz-cameraPos[2];
+                        keys[i] = TileKey{ hasPrio ? _tileLoadPriority[t] : 0.0f,
+                                           hasMask ? (_lastTileVisibleMask[t] ? 0 : 1) : 1,
+                                           dx*dx+dy*dy+dz*dz, t };
+                    }
+                    std::sort(keys.begin(), keys.end(), [](const TileKey& a, const TileKey& b){
+                        if (a.prio != b.prio) return a.prio > b.prio;
+                        if (a.visible != b.visible) return a.visible < b.visible;
+                        if (a.d2 != b.d2) return a.d2 < b.d2;
+                        return a.tile < b.tile;
+                    });
+                    for (size_t i = 0; i < keys.size(); ++i) activeTiles[i] = keys[i].tile;
+                }
+            }
+            // Texture LRU follows tile priority: touch the texture entries of
+            // active tiles from the LEAST to the MOST important, so the view's
+            // textures end up most recently used. Bounded scan keeps it cheap.
+            bool anyTexturePool = false;
+            for (const auto& pool : _buffers.texturePools)
+                anyTexturePool = anyTexturePool || pool.array != 0;
+            if (anyTexturePool && _buffers.textureCount > 1 &&
+                _model.materialCount() > 0 && _model.materialData() && _model.textureData())
+            {
+                // Precompute tile -> unique texture entries once (same idea as
+                // _tileChunks): the per-frame touch pass no longer scans
+                // instances.
+                if (_tileTextures.size() != _tileSrcCount)
+                {
+                    _tileTextures.assign(_tileSrcCount, {});
+                    for (size_t t = 0; t < _tileSrcCount; ++t)
+                    {
+                        std::vector<uint32_t>& list = _tileTextures[t];
+                        const auto& tr = _tileSrc[t];
+                        for (uint32_t i = 0; i < tr.instanceCount; ++i)
+                        {
+                            const uint32_t gid = _instSrc[tr.instanceOffset + i].geometryId;
+                            if (gid >= _buffers.geometryCount) continue;
+                            const uint32_t mid = _model.geometry(gid).materialId;
+                            if (mid == 0 || mid >= _model.materialCount()) continue;
+                            const uint32_t tid = _model.materialData()[mid].textureId;
+                            if (tid == 0 || tid >= _buffers.textureCount) continue;
+                            list.push_back(tid);
+                        }
+                        std::sort(list.begin(), list.end());
+                        list.erase(std::unique(list.begin(), list.end()), list.end());
+                    }
+                }
+                for (size_t k = activeTiles.size(); k-- > 0;)
+                {
+                    for (uint32_t tid : _tileTextures[activeTiles[k]])
+                    {
+                        ++_texScanItems;
+                        const uint32_t poolIdx =
+                            UploadedBuffers::texturePoolForFormat(_model.textureData()[tid].format);
+                        auto& pool = _buffers.texturePools[poolIdx];
+                        if (tid < pool.lastUse.size())
+                            pool.lastUse[tid] = ++_buffers.textureTick;
+                    }
+                }
+            }
+            for (uint32_t t : activeTiles)
+                ensureInstanceChunksResident(g, _tileSrc[t].instanceOffset, _tileSrc[t].instanceOffset + _tileSrc[t].instanceCount);
+        } else if (_instSrcCount > 0) {
+            ensureInstanceChunksResident(g, 0, _instSrcCount);
+        }
+    }
+
+    // Geometry slab residency (flagged): load needed chunks, LRU-evict to slot cap.
+    if (_geomResidency.chunked) {
+        ensureGeometryForActive(g, tileActivation);
+    }
+
+    // Texture pool residency: keep the entries referenced by materials
+    // resident, evicting LRU layers when the pool is capped by the budget.
+    ensureTexturesResident(g);
+}
+
 } // namespace gpu

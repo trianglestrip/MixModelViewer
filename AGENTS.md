@@ -425,6 +425,13 @@ use the Visual Studio generator.
   帧哈希不变、窗口冒烟 HUD 存活干净退出。解耦主体完成；剩余仅
   `pipeline.cpp` render()/cull() 本身的内部结构（单函数长方法，非文件级问题）。
 
+- 第 48 轮：render()/cull() 区段拆分收尾（2026-12-10，`BENCHMARK §61`）。
+  render 绘制区段（triangle runs/edges/proxy/rescue/transparent）抽到
+  `pipeline_draw.cpp`，帧头驻留准备抽 `ensureFrameResidency`，cull 的
+  Phase 1 抽 `cullTilePhase`，MRT 混合抽共享 `sceneBlendFunc`，bindless
+  常驻对移入 `pipeline_internal.h`；`pipeline.cpp` 4882→1148 行。门禁
+  14/14、stress/ferrari 哈希与 e5d2e70 基线一致。文件级解耦全部完成。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

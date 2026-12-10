@@ -101,6 +101,7 @@ add_library(gpu_core STATIC
     src/gpu/gl_core.cpp
     src/gpu/gpu_resources.cpp
     src/gpu/pipeline.cpp
+    src/gpu/pipeline_draw.cpp
     src/gpu/pipeline_cull.cpp
     src/gpu/pipeline_readback.cpp
     src/gpu/pipeline_effects.cpp
