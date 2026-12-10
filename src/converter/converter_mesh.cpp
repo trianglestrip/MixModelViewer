@@ -7,35 +7,7 @@
 #include <unordered_map>
 
 #include "hash.h"
-
-namespace {
-
-ufbx_vec3 getPosition(const ufbx_mesh* mesh, uint32_t corner)
-{
-    // ufbx.h: attrib indices are "indexed up to ufbx_mesh.num_indices",
-    // i.e. CORNER space - pass the per-corner index directly. The old code
-    // passed vertex_indices[corner] here, a VERTEX index, and read a
-    // per-corner array with it: positions came from arbitrary other corners,
-    // which is what scrambled every real model's faces.
-    if (mesh->vertex_position.exists && mesh->vertex_position.indices.count > corner)
-        return mesh->vertex_position.values[mesh->vertex_position.indices[corner]];
-    if (mesh->vertex_indices.count > corner)
-        return mesh->vertices[mesh->vertex_indices[corner]];
-    return ufbx_vec3{0, 0, 0};
-}
-
-ufbx_vec3 getNormal(const ufbx_mesh* mesh, uint32_t corner)
-{
-    // Same corner space as positions. The loader always generates normals
-    // (ufbx_load_opts.generate_missing_normals), so the face-fallback the
-    // old signature carried was dead code built on a wrong index space.
-    if (mesh->vertex_normal.exists && mesh->vertex_normal.indices.count > corner)
-        return mesh->vertex_normal.values[mesh->vertex_normal.indices[corner]];
-    return ufbx_vec3{0, 1, 0};
-}
-
-
-} // namespace
+#include "ufbx_mesh_util.h"
 
 // Spatial split: large meshes become N sub-meshes with tighter AABBs so tile
 // culling/Hi-Z can reject parts independently (roadmap P1). Recursive 2x2x2
@@ -217,28 +189,11 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
         {
             faceColor = materialColor(src->materials.data[0]);
         }
-        const size_t needed = (face.num_indices - 2) * 3;
-        if (triangles.size() < needed) triangles.resize(needed);
-        // ufbx_triangulate_face returns the number of TRIANGLES; each
-        // triangle is 3 indices into corner space (indices into
-        // mesh->vertex_indices). Triangle -> 1, quad -> 2, ngon -> n - 2.
-        uint32_t emitted = ufbx_triangulate_face(triangles.data(), triangles.size(), src, face);
-        if (emitted == 0)
-        {
-            // Triangulation declined. Fan-triangulate in the SAME corner
-            // space the main path uses. The previous fallback wrote
-            // vertex-space indices here, which the loop below dereferenced
-            // through vertex_indices[] a second time - scrambled geometry on
-            // every mesh that hit this path.
-            const uint32_t fanTris = face.num_indices - 2;
-            for (uint32_t k = 0; k < fanTris; ++k)
-            {
-                triangles[(k + 0) * 3 + 0] = face.index_begin + 0;
-                triangles[(k + 0) * 3 + 1] = face.index_begin + k + 1;
-                triangles[(k + 0) * 3 + 2] = face.index_begin + k + 2;
-            }
-            emitted = fanTris;
-        }
+        // Shared helper: ufbx_triangulate_face returns the number of
+        // TRIANGLES; each triangle is 3 indices into corner space. Triangle
+        // -> 1, quad -> 2, ngon -> n - 2, with the fan fallback kept in the
+        // same corner space (see core/ufbx_mesh_util.h).
+        const uint32_t emitted = fvm::triangulateFace(src, face, triangles);
         // The old code treated `emitted` as an index count for ngons
         // (emitted >= 3), which truncated every polygon with 5+ corners to
         // its first triangle - the missing / scrambled faces reported on
@@ -257,8 +212,8 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
             for (int k = 0; k < 3; ++k)
             {
                 const uint32_t corner = triangles[t + k];
-                const ufbx_vec3 pos = getPosition(src, corner);
-                const ufbx_vec3 nor = getNormal(src, corner);
+                const ufbx_vec3 pos = fvm::meshPosition(src, corner);
+                const ufbx_vec3 nor = fvm::meshNormal(src, corner);
                 p[k][0] = static_cast<float>(pos.x);
                 p[k][1] = static_cast<float>(pos.y);
                 p[k][2] = static_cast<float>(pos.z);
@@ -538,27 +493,11 @@ static uint32_t packColor(float r, float g, float b, float a)
 // geometry-level material groups, out of scope this round (documented).
 uint32_t materialColor(const ufbx_material* mat)
 {
-    if (!mat) return 0xffffffffu;
-    float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;
-    if (mat->pbr.base_color.has_value)
-    {
-        r = static_cast<float>(mat->pbr.base_color.value_vec4.x);
-        g = static_cast<float>(mat->pbr.base_color.value_vec4.y);
-        b = static_cast<float>(mat->pbr.base_color.value_vec4.z);
-    }
-    else if (mat->fbx.diffuse_color.has_value)
-    {
-        r = static_cast<float>(mat->fbx.diffuse_color.value_vec4.x);
-        g = static_cast<float>(mat->fbx.diffuse_color.value_vec4.y);
-        b = static_cast<float>(mat->fbx.diffuse_color.value_vec4.z);
-    }
-    // Alpha: PBR opacity when authored; the legacy FBX transparency factor
-    // uses the inverse convention (1.0 = fully transparent).
-    if (mat->pbr.opacity.has_value)
-        a = static_cast<float>(mat->pbr.opacity.value_real);
-    else if (mat->fbx.transparency_factor.has_value)
-        a = 1.0f - static_cast<float>(mat->fbx.transparency_factor.value_real);
-    return packColor(r, g, b, a);
+    // Fallback is opaque white (the converter has always used it when a mesh
+    // carries no material); alpha comes from PBR opacity or the inverted
+    // legacy transparency factor.
+    const fvm::MaterialSample s = fvm::sampleMaterial(mat, fvm::MaterialSample{});
+    return packColor(s.r, s.g, s.b, s.a);
 }
 
 // Index dedup (default on, `--no-index-dedup` reverts). The corner stream arrives fully

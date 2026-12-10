@@ -14,41 +14,8 @@
 
 namespace gpu {
 
-inline bool loadFile(const std::string& path, std::string* out)
-{
-    std::ifstream file(path, std::ios::binary);
-    if (!file)
-    {
-        if (out) *out = "cannot open shader: " + path;
-        return false;
-    }
-    out->assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
-    return true;
-}
-
-// Locates a shader file without relying on the current working directory.
-//
-// The shaders are copied next to the executable at build time, so the baked
-// build directory is the normal location. The source tree is kept as a
-// fallback so the viewer also runs straight from a checkout.
-inline std::string resolveShaderPath(const char* fileName)
-{
-    std::vector<std::string> candidates;
-#ifdef FVM_SHADER_DIR
-    candidates.emplace_back(std::string(FVM_SHADER_DIR) + "/" + fileName);
-#endif
-#ifdef FVM_EXE_DIR
-    candidates.emplace_back(std::string(FVM_EXE_DIR) + "/shaders/" + fileName);
-#endif
-    candidates.emplace_back(std::string("shaders/") + fileName);
-
-    for (const std::string& path : candidates)
-    {
-        std::ifstream probe(path, std::ios::binary);
-        if (probe) return path;
-    }
-    return candidates.front();
-}
+// Shader loading (loadFile / resolveShaderPath) lives in gl_core so the raw
+// FBX baseline viewer reads shaders through the same path resolution.
 
 inline int uniformLocation(osg::GLExtensions* g, unsigned int program, const char* name)
 {

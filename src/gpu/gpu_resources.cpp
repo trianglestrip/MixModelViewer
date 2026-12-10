@@ -1,5 +1,7 @@
 #include "gpu_resources.h"
 
+#include "instance_math.h"
+
 #include <zlib.h>
 
 #include <algorithm>
@@ -136,23 +138,15 @@ void classifyTransparency(const fvm::Model& model, UploadedBuffers* out)
             // center at the instance origin, which is wrong for geometries
             // whose local frame sits far from the origin (IFC assets).
             const float* q = instances[i].q; // x,y,z,w
-            const float x = q[0], y = q[1], z = q[2], w = q[3];
             const float s = instances[i].scale;
             const float px = localCenters[gid][0] * s;
             const float py = localCenters[gid][1] * s;
             const float pz = localCenters[gid][2] * s;
-            const float r00 = 1.0f - 2.0f * (y * y + z * z);
-            const float r01 = 2.0f * (x * y - z * w);
-            const float r02 = 2.0f * (x * z + y * w);
-            const float r10 = 2.0f * (x * y + z * w);
-            const float r11 = 1.0f - 2.0f * (x * x + z * z);
-            const float r12 = 2.0f * (y * z - x * w);
-            const float r20 = 2.0f * (x * z - y * w);
-            const float r21 = 2.0f * (y * z + x * w);
-            const float r22 = 1.0f - 2.0f * (x * x + y * y);
-            centerSum[gid][0] += r00 * px + r01 * py + r02 * pz + instances[i].t[0];
-            centerSum[gid][1] += r10 * px + r11 * py + r12 * pz + instances[i].t[1];
-            centerSum[gid][2] += r20 * px + r21 * py + r22 * pz + instances[i].t[2];
+            float r[9];
+            fvm::instanceRotation(q, r);
+            centerSum[gid][0] += r[0] * px + r[1] * py + r[2] * pz + instances[i].t[0];
+            centerSum[gid][1] += r[3] * px + r[4] * py + r[5] * pz + instances[i].t[1];
+            centerSum[gid][2] += r[6] * px + r[7] * py + r[8] * pz + instances[i].t[2];
             ++centerCount[gid];
             if (colors && ((colors[i] >> 24) & 0xffu) < 255u)
                 transparent[gid] = 1;

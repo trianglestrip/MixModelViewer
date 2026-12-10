@@ -120,7 +120,8 @@ add_library(ufbx_lib STATIC
     third_party/ufbx/ufbx.c
 )
 target_include_directories(ufbx_lib PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufbx")
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufbx"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/core")
 
 # -----------------------------------------------------------------------------
 # fbx2fvm: FBX -> .fvm converter.

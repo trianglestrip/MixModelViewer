@@ -1,5 +1,7 @@
 #include "gl_core.h"
 
+#include <fstream>
+#include <iterator>
 #include <vector>
 
 #include <string>
@@ -17,6 +19,48 @@ namespace gpu {
 #ifndef GL_VBO_FREE_MEMORY_ATI
 #define GL_VBO_FREE_MEMORY_ATI 0x87FB
 #endif
+
+bool loadFile(const std::string& path, std::string* out)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+    {
+        if (out) *out = "cannot open file: " + path;
+        return false;
+    }
+    out->assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    return true;
+}
+
+std::string resolveShaderPath(const char* fileName)
+{
+    std::vector<std::string> candidates;
+#ifdef FVM_SHADER_DIR
+    candidates.emplace_back(std::string(FVM_SHADER_DIR) + "/" + fileName);
+#endif
+#ifdef FVM_EXE_DIR
+    candidates.emplace_back(std::string(FVM_EXE_DIR) + "/shaders/" + fileName);
+#endif
+    candidates.emplace_back(std::string("shaders/") + fileName);
+
+    for (const std::string& path : candidates)
+    {
+        std::ifstream probe(path, std::ios::binary);
+        if (probe) return path;
+    }
+    return candidates.front();
+}
+
+bool loadShaderSource(const char* fileName, std::string* out, std::string* error)
+{
+    const std::string path = resolveShaderPath(fileName);
+    if (!loadFile(path, out))
+    {
+        if (error) *error = "cannot open shader: " + path;
+        return false;
+    }
+    return true;
+}
 
 GpuMemoryInfo probeGpuMemory(osg::GLExtensions* g)
 {

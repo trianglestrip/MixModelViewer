@@ -16,6 +16,7 @@
 #include "converter.h"
 #include "fvm_format.h"
 #include "hash.h"
+#include "instance_math.h"
 #include "mapped_file.h"
 #include "profile.h"
 #include "taskflow/taskflow.hpp"
@@ -50,12 +51,6 @@ namespace {
 void expandInstanceAabb(const fvm::GeometryBuild& geom, const fvm::Instance& inst,
                         float outMin[3], float outMax[3])
 {
-    const float qx = inst.q[0], qy = inst.q[1], qz = inst.q[2], qw = inst.q[3];
-    const float m[9] = {
-        1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy + qz * qw), 2 * (qx * qz - qy * qw),
-        2 * (qx * qy - qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz + qx * qw),
-        2 * (qx * qz + qy * qw), 2 * (qy * qz - qx * qw), 1 - 2 * (qx * qx + qy * qy)
-    };
     for (int corner = 0; corner < 8; ++corner)
     {
         const float p[3] = {
@@ -63,12 +58,12 @@ void expandInstanceAabb(const fvm::GeometryBuild& geom, const fvm::Instance& ins
             geom.min[1] + ((corner & 2) ? geom.extent[1] : 0.0f),
             geom.min[2] + ((corner & 4) ? geom.extent[2] : 0.0f),
         };
+        float w[3];
+        fvm::transformInstancePoint(inst, p, w);
         for (int row = 0; row < 3; ++row)
         {
-            const float w = inst.t[row] + inst.scale *
-                (m[0 * 3 + row] * p[0] + m[1 * 3 + row] * p[1] + m[2 * 3 + row] * p[2]);
-            outMin[row] = std::min(outMin[row], w);
-            outMax[row] = std::max(outMax[row], w);
+            outMin[row] = std::min(outMin[row], w[row]);
+            outMax[row] = std::max(outMax[row], w[row]);
         }
     }
 }

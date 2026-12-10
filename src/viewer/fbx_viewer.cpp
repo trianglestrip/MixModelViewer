@@ -25,6 +25,7 @@
 #include <commdlg.h>
 
 #include "gl_core.h"
+#include "ufbx_mesh_util.h"
 #include "viewer_common.h"
 
 #include <osg/GraphicsContext>
@@ -72,26 +73,9 @@ struct DrawArraysIndirectCommand
 };
 static_assert(sizeof(DrawArraysIndirectCommand) == 16);
 
-// The mesh-reading helpers below mirror the converter's
-// (src/converter/main.cpp) - including the index-space semantics: ufbx
-// attribute `indices[]` are corner-space (indexed up to num_indices), so
-// both take the per-corner index directly.
-
-ufbx_vec3 getPosition(const ufbx_mesh* mesh, uint32_t corner)
-{
-    if (mesh->vertex_position.exists && mesh->vertex_position.indices.count > corner)
-        return mesh->vertex_position.values[mesh->vertex_position.indices[corner]];
-    if (mesh->vertex_indices.count > corner)
-        return mesh->vertices[mesh->vertex_indices[corner]];
-    return ufbx_vec3{0, 0, 0};
-}
-
-ufbx_vec3 getNormal(const ufbx_mesh* mesh, uint32_t corner)
-{
-    if (mesh->vertex_normal.exists && mesh->vertex_normal.indices.count > corner)
-        return mesh->vertex_normal.values[mesh->vertex_normal.indices[corner]];
-    return ufbx_vec3{0, 1, 0};
-}
+// Mesh reading (positions/normals, triangulation) and material sampling come
+// from core/ufbx_mesh_util.h - the same helpers the converter uses, including
+// the corner-space index convention that keeps faces from scrambling.
 
 } // namespace
 
@@ -274,9 +258,12 @@ int main(int argc, char** argv)
             if (face.num_indices < 3) continue;
             // Per-face base color from the face's material (same source the
             // converter packs into triColors: PBR base color, else FBX
-            // diffuse). Alpha is forced opaque - the baseline has no blending.
-            float cr = 0.62f, cg = 0.70f, cb = 0.80f;
-            float rough = 0.45f, metal = 0.05f, alpha = 1.0f;
+            // diffuse). The fallback is the baseline viewer's neutral gray;
+            // alpha is clamped for the blend test - the baseline has no
+            // sorting, only a single sorted-instance-order blend pass.
+            fvm::MaterialSample sample =
+                fvm::sampleMaterial(nullptr, fvm::MaterialSample{0.62f, 0.70f, 0.80f, 1.0f});
+            float rough = 0.45f, metal = 0.05f;
             const ufbx_material* faceMat = nullptr;
             if (mesh->face_material.count > f)
             {
@@ -290,58 +277,24 @@ int main(int argc, char** argv)
             }
             if (faceMat)
             {
-                if (faceMat->pbr.base_color.has_value)
-                {
-                    cr = static_cast<float>(faceMat->pbr.base_color.value_vec4.x);
-                    cg = static_cast<float>(faceMat->pbr.base_color.value_vec4.y);
-                    cb = static_cast<float>(faceMat->pbr.base_color.value_vec4.z);
-                }
-                else if (faceMat->fbx.diffuse_color.has_value)
-                {
-                    cr = static_cast<float>(faceMat->fbx.diffuse_color.value_vec4.x);
-                    cg = static_cast<float>(faceMat->fbx.diffuse_color.value_vec4.y);
-                    cb = static_cast<float>(faceMat->fbx.diffuse_color.value_vec4.z);
-                }
-                // Surface parameters + opacity (same sources the converter
-                // reads; transparency_factor uses the inverse convention).
+                sample = fvm::sampleMaterial(faceMat, sample);
                 if (faceMat->pbr.roughness.has_value)
                     rough = std::clamp(static_cast<float>(faceMat->pbr.roughness.value_real), 0.0f, 1.0f);
                 if (faceMat->pbr.metalness.has_value)
                     metal = std::clamp(static_cast<float>(faceMat->pbr.metalness.value_real), 0.0f, 1.0f);
-                if (faceMat->pbr.opacity.has_value)
-                    alpha = std::clamp(static_cast<float>(faceMat->pbr.opacity.value_real), 0.0f, 1.0f);
-                else if (faceMat->fbx.transparency_factor.has_value)
-                    alpha = 1.0f - std::clamp(static_cast<float>(faceMat->fbx.transparency_factor.value_real), 0.0f, 1.0f);
             }
+            const float cr = sample.r, cg = sample.g, cb = sample.b;
+            const float alpha = std::clamp(sample.a, 0.0f, 1.0f);
             if (alpha < 0.999f) hasTransparency = true;
-            const size_t needed = (face.num_indices - 2) * 3;
-            if (triScratch.size() < needed) triScratch.resize(needed);
-            // ufbx_triangulate_face returns the number of TRIANGLES, each 3
-            // indices into corner space (see the converter note about the
-            // ngon-truncation and fallback-dereference bugs this replicates
-            // fixed).
-            uint32_t emitted = ufbx_triangulate_face(
-                triScratch.data(), triScratch.size(), mesh, face);
-            if (emitted == 0)
-            {
-                // Corner-space fan fallback, matching the converter.
-                const uint32_t fanTris = face.num_indices - 2;
-                for (uint32_t k = 0; k < fanTris; ++k)
-                {
-                    triScratch[(k + 0) * 3 + 0] = face.index_begin + 0;
-                    triScratch[(k + 0) * 3 + 1] = face.index_begin + k + 1;
-                    triScratch[(k + 0) * 3 + 2] = face.index_begin + k + 2;
-                }
-                emitted = fanTris;
-            }
+            const uint32_t emitted = fvm::triangulateFace(mesh, face, triScratch);
             const uint32_t used = emitted * 3;
             for (uint32_t t = 0; t + 2 < used; t += 3)
             {
                 for (int k = 0; k < 3; ++k)
                 {
                     const uint32_t corner = triScratch[t + k];
-                    const ufbx_vec3 p = getPosition(mesh, corner);
-                    const ufbx_vec3 n = getNormal(mesh, corner);
+                    const ufbx_vec3 p = fvm::meshPosition(mesh, corner);
+                    const ufbx_vec3 n = fvm::meshNormal(mesh, corner);
                     const float px = static_cast<float>(p.x);
                     const float py = static_cast<float>(p.y);
                     const float pz = static_cast<float>(p.z);
@@ -484,29 +437,18 @@ int main(int argc, char** argv)
     uploadBaked();
 
     // Shaders: the baseline vertex stage + the shared fragment stage. The
-    // shader directory is baked next to the executable by the build.
+    // shader directory is baked next to the executable by the build;
+    // gpu::loadShaderSource also falls back to the source tree.
     std::string shaderError;
-    const std::string shaderDir = FVM_SHADER_DIR;
     unsigned int vert = 0, frag = 0, program = 0;
     {
-        const std::string vertPath = shaderDir + "/direct.vert.glsl";
-        const std::string fragPath = shaderDir + "/instance.frag.glsl";
-        FILE* vf = std::fopen(vertPath.c_str(), "rb");
-        FILE* ff = std::fopen(fragPath.c_str(), "rb");
-        if (!vf || !ff)
+        std::string vertSrc, fragSrc;
+        if (!gpu::loadShaderSource("direct.vert.glsl", &vertSrc, &shaderError) ||
+            !gpu::loadShaderSource("instance.frag.glsl", &fragSrc, &shaderError))
         {
-            std::fprintf(stderr, "[fbx_viewer] cannot open shaders in %s\n", shaderDir.c_str());
-            if (vf) std::fclose(vf);
-            if (ff) std::fclose(ff);
+            std::fprintf(stderr, "[fbx_viewer] %s\n", shaderError.c_str());
             return 6;
         }
-        std::string vertSrc, fragSrc;
-        char buf[4096];
-        size_t got;
-        while ((got = std::fread(buf, 1, sizeof(buf), vf)) > 0) vertSrc.append(buf, got);
-        while ((got = std::fread(buf, 1, sizeof(buf), ff)) > 0) fragSrc.append(buf, got);
-        std::fclose(vf);
-        std::fclose(ff);
         if (!gpu::compileShader(g, GL_VERTEX_SHADER, vertSrc.c_str(), &vert, &shaderError) ||
             !gpu::compileShader(g, GL_FRAGMENT_SHADER, fragSrc.c_str(), &frag, &shaderError) ||
             !gpu::linkProgram(g, vert, frag, &program, &shaderError))
