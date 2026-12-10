@@ -2887,3 +2887,12 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 - 转换器：网格阶段（extract/finalize/split×2/quantize/dedup/materialColor）搬到 `converter_mesh.cpp`，`converter.h` 共享 `RawMesh` 与入口声明；`main.cpp` 只剩编排（实例构建/tile/写出），1399 行。重转 ferrari 深度/颜色哈希与现行官方文件逐位一致。
 - 管线：`pipeline.cpp` 按方法组拆四 TU——`pipeline_cull.cpp`（reset/cull/gather）、`pipeline_readback.cpp`（readback/poll/validate/setVisible/uploadSelection）、`pipeline_effects.cpp`（RT/Hi-Z/SSAO/TAA 目标）、`pipeline_residency.cpp`（实例/几何/纹理驻留）；共享小助手（loadFile/resolveShaderPath/uniformLocation/multiply4/makePickViewProj/boxInFrustum/copyBufferSubData/bindless 常驻两函数）进 `pipeline_internal.h`（inline），`initialize()` 的 59 行 uniform 拷贝改为表驱动。
 - 验证：全目标 Release 编译干净；`run_gates.py` 14/14 PASS；`frame-hash stress_310k = 0xbd2e4a53a1eed5a6`、ferrari depth `0xd682b5546839de6a` / color `0x4774e9f49cd50a37` 与 e5d2e70 基线一致；窗口冒烟（ferrari --benchmark 4）HUD 存活（imguiVtx>0）且干净退出。
+
+## 62. 2026-12-10：Signal/slot 事件解耦（ViewerApp）
+
+基于既有 `fvm::Signal`（core/signals.h）把模块间直连调用改为事件：
+
+- 新增信号（`ViewerApp`）：`selectionChanged`（槽统一做掩码上传 + isolate 标志）、`instanceVisibilityChanged(id, visible)`（槽调 `pipeline->setVisible`）、`modelLoadRequested(path)`（槽调延迟加载队列 `requestModelLoad`）。
+- 全部订阅收敛到 `ViewerApp::connectSlots()`（连接句柄存 `_slotConnections`）：modelLoaded 五槽按序为统计重算、cull 状态、预算复位、相机重拟合（`refitCameraToModel`）、选择复位（`resetSelectionForModel`，内部 emit selectionChanged）；conversionFinished、instancePicked 与三条新信号的槽同在此注册。`main.cpp` 删除三处手写 connect 与对应 Connection 局部。
+- `loadModel` 瘦身为纯生命周期（open/swap/create/applyVram/配置 emit/打印/emit modelLoaded），后置工作全部走槽；选择/输入/HUD 三个文件不再直调 `uploadSelection`/`setVisible`/`setIsolate`/`requestModelLoad`，只 emit（测试驱动代码 app_tests 仍直调管线验证，是有意保留）。
+- 验证：全构建干净；门禁 14/14 PASS（pick-test 命中路径覆盖 instancePicked 槽）；无头 `--switch-to` 端到端触发 loaded 且后续帧正常渲染（8535 帧）。
