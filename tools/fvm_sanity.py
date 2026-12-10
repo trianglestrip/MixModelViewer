@@ -34,12 +34,24 @@ def main(path):
 
     gstride, goff, gsize, gcount = entries[1]
     assert gstride == 56, gstride
+    strings_sec = entries.get(9)
+    soff = strings_sec[1] if strings_sec else None
+    ssize = strings_sec[2] if strings_sec else 0
     geoms = []
     for g in range(gcount):
         raw = struct.unpack_from("<IIIIIIII3f3f", data, goff + g * 56)
         name_off, name_len, v_off, v_count, i_off, i_count = raw[:6]
         gmin, gext = raw[8:11], raw[11:14]
-        geoms.append((v_off, v_count, i_off, i_count, gmin, gext))
+        name = ""
+        if soff is not None and name_len and name_off + name_len <= ssize:
+            name = data[soff + name_off:soff + name_off + name_len].decode(
+                "utf-8", "replace")
+        geoms.append((v_off, v_count, i_off, i_count, gmin, gext, name))
+
+    named = sum(1 for g in geoms if g[6])
+    print(f"geometry names: {named}/{gcount} non-empty")
+    if named:
+        print("  e.g.", [g[6] for g in geoms[:5] if g[6]])
 
     # instance sanity: world AABB per instance
     istride, ioff, isize, icount = entries[5]
@@ -117,7 +129,7 @@ def main(path):
     pstride, poff, psize, pcount = entries[2]
     sat = 0
     sat_geoms = []
-    for gid, (v_off, v_count, i_off, i_count, gmin, gext) in enumerate(geoms):
+    for gid, (v_off, v_count, i_off, i_count, gmin, gext, _name) in enumerate(geoms):
         if v_count == 0:
             continue
         base = poff + v_off * 6
@@ -136,9 +148,10 @@ def main(path):
     # largest geometry extents (flying-vertex candidates)
     big = sorted(geoms, key=lambda g: max(g[5]), reverse=True)[:5]
     print("largest geometry extents:")
-    for gid, (v_off, v_count, i_off, i_count, gmin, gext) in enumerate(big):
-        print(f"  geom {geoms.index((v_off, v_count, i_off, i_count, gmin, gext))}: "
-              f"verts={v_count} min={gmin} ext={gext}")
+    for g in big:
+        gid = geoms.index(g)
+        v_off, v_count, i_off, i_count, gmin, gext, _name = g
+        print(f"  geom {gid}: verts={v_count} min={gmin} ext={gext}")
 
 
 if __name__ == "__main__":

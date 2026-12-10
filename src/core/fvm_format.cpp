@@ -258,6 +258,12 @@ bool writeModel(const std::string& path, const ModelBuild& build, std::string* e
     {
         const GeometryBuild& geom = build.geometries[i];
         GeometryEntry& entry = geometryTable[i];
+        // Geometry names share the property string pool; the entry offsets are
+        // relative to the same section, so Model::geometry() can expose the
+        // source mesh name without another section. Older files keep 0/0 and
+        // read back as an empty view.
+        entry.nameOffset = packString(geom.name);
+        entry.nameLength = static_cast<uint32_t>(geom.name.size());
         entry.vertexOffset = runningVertices;
         entry.vertexCount = static_cast<uint32_t>(geom.positions.size() / 3);
         entry.indexOffset = runningIndices;

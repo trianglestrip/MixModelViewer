@@ -517,6 +517,14 @@ use the Visual Studio generator.
   T ≥ 8192 时重排改用 Taskflow 并行 pdqsort（比较器全序，结果与串行一致）。
   77,500 tiles motion：`sched` 3.72 → 2.42 ms（−35%）。门禁 14/14、哈希不变。
 
+- 第 62 轮：几何名称序列化（2026-12-10）。`writeModel` 把
+  `GeometryBuild.name` 追加到 property strings 池并填
+  `GeometryEntry.nameOffset/nameLength`；旧文件 0/0 仍读为空
+  （`GeometryView.name` 向后兼容）。`tools/fvm_sanity.py` 解析并打印
+  non-empty 计数/示例。验证：occlusion_walls 重转 =>
+  `geometry names: 1/1 non-empty e.g. ['Cube']`；旧 stress_310k 仍
+  0/1；新资产 `--validate` 双 PASS；gates 8/8、frame-hash 不变。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
