@@ -427,6 +427,345 @@ bool uploadTextureLayer(osg::GLExtensions* g, const fvm::Model& model,
     return true;
 }
 
+// Interaction LOD proxy cube: 24 verts (4 per face, flat face normals),
+// 36 indices. Winding is CCW seen from outside, so backface culling
+// (enabled for winding-unified scenes) keeps the boxes visible.
+static void uploadProxyCube(osg::GLExtensions* g, UploadedBuffers* out)
+{
+    // --- Interaction LOD proxy cube ----------------------------------------
+    // 24 verts (4 per face, flat face normals), 36 indices. Winding is CCW
+    // seen from outside, so backface culling (enabled for winding-unified
+    // scenes) keeps the boxes visible. Oct encoding mirrors the converter
+    // (quantizeMesh): e = n.xy / (|x|+|y|+|z|) for z >= 0, the mirrored
+    // hemisphere fold otherwise, both scaled to int8 by 127.
+    {
+        struct CubeFace
+        {
+            float n[3];
+            float v[4][3];
+        };
+        static const CubeFace faces[6] = {
+            {{1.0f, 0.0f, 0.0f},  {{1, 0, 0}, {1, 1, 0}, {1, 1, 1}, {1, 0, 1}}},
+            {{-1.0f, 0.0f, 0.0f}, {{0, 0, 0}, {0, 0, 1}, {0, 1, 1}, {0, 1, 0}}},
+            {{0.0f, 1.0f, 0.0f},  {{0, 1, 0}, {0, 1, 1}, {1, 1, 1}, {1, 1, 0}}},
+            {{0.0f, -1.0f, 0.0f}, {{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1}}},
+            {{0.0f, 0.0f, 1.0f},  {{0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}}},
+            {{0.0f, 0.0f, -1.0f}, {{0, 0, 0}, {0, 1, 0}, {1, 1, 0}, {1, 0, 0}}},
+        };
+        int16_t cubePos[24 * 3];
+        int8_t cubeNrm[24 * 2];
+        uint32_t cubeIdx[36];
+        for (int f = 0; f < 6; ++f)
+        {
+            const float* n = faces[f].n;
+            const float denom = std::fabs(n[0]) + std::fabs(n[1]) + std::fabs(n[2]) + 1e-8f;
+            const float ex = n[0] / denom;
+            const float ey = n[1] / denom;
+            float ox, oy;
+            if (n[2] >= 0.0f)
+            {
+                ox = ex;
+                oy = ey;
+            }
+            else
+            {
+                ox = (1.0f - std::fabs(ey)) * (ex >= 0.0f ? 1.0f : -1.0f);
+                oy = (1.0f - std::fabs(ex)) * (ey >= 0.0f ? 1.0f : -1.0f);
+            }
+            const int8_t nx8 = static_cast<int8_t>(
+                std::lround(std::clamp(ox, -1.0f, 1.0f) * 127.0f));
+            const int8_t ny8 = static_cast<int8_t>(
+                std::lround(std::clamp(oy, -1.0f, 1.0f) * 127.0f));
+            for (int v = 0; v < 4; ++v)
+            {
+                for (int c = 0; c < 3; ++c)
+                {
+                    // Same encoding as the converter: q = round(n*16383)-16384
+                    // (q in {-16384, -1}); decodes to geom.min / min+extent.
+                    cubePos[(f * 4 + v) * 3 + c] = static_cast<int16_t>(
+                        std::lround(faces[f].v[v][c] * 16383.0f) - 16384);
+                }
+                cubeNrm[(f * 4 + v) * 2 + 0] = nx8;
+                cubeNrm[(f * 4 + v) * 2 + 1] = ny8;
+            }
+            static const int kPattern[6] = {0, 1, 2, 0, 2, 3};
+            for (int t = 0; t < 6; ++t)
+                cubeIdx[f * 6 + t] = static_cast<uint32_t>(f * 4 + kPattern[t]);
+        }
+        out->cubePositionVbo = makeBuffer(g, GL_ARRAY_BUFFER,
+                                          sizeof(cubePos), cubePos, GL_STATIC_DRAW);
+        out->cubeNormalVbo = makeBuffer(g, GL_ARRAY_BUFFER,
+                                        sizeof(cubeNrm), cubeNrm, GL_STATIC_DRAW);
+        out->cubeEbo = makeBuffer(g, GL_ELEMENT_ARRAY_BUFFER,
+                                  sizeof(cubeIdx), cubeIdx, GL_STATIC_DRAW);
+        g->glGenVertexArrays(1, &out->cubeVao);
+        g->glBindVertexArray(out->cubeVao);
+        // Same attribute layout as the model VAO, so the shared vertex
+        // shader dequantizes the cube exactly like file geometry.
+        g->glBindBuffer(GL_ARRAY_BUFFER, out->cubePositionVbo);
+        g->glEnableVertexAttribArray(0);
+        g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
+        g->glBindBuffer(GL_ARRAY_BUFFER, out->cubeNormalVbo);
+        g->glEnableVertexAttribArray(1);
+        g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
+        g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out->cubeEbo);
+        g->glBindVertexArray(0);
+    }
+}
+
+// Optional texture pools + their page tables (texture pipeline).
+static void uploadTexturePools(osg::GLExtensions* g, const fvm::Model& model,
+                               UploadedBuffers* out,
+                               std::vector<uint32_t>& poolOfEntry)
+{
+    // Optional texture pools (texture pipeline): GL forbids mixing internal
+    // formats in one texture object, so entries are grouped into pool 0
+    // (uncompressed RGBA8) and pool 1 (compressed, BC1 or BC7). Each pool is a
+    // GL_TEXTURE_2D_ARRAY sized to the largest texture; the material table
+    // below records each material's pool in flags bit 0.
+    if (model.hasTextures())
+    {
+        uint32_t maxW = 0, maxH = 0;
+        for (size_t i = 0; i < model.textureCount(); ++i)
+        {
+            maxW = std::max(maxW, model.textureData()[i].width);
+            maxH = std::max(maxH, model.textureData()[i].height);
+        }
+        GLint glMax = 0;
+        ::glGetIntegerv(GL_MAX_TEXTURE_SIZE, &glMax);
+        if (maxW > 0 && maxH > 0 && maxW <= static_cast<uint32_t>(glMax) &&
+            maxH <= static_cast<uint32_t>(glMax))
+        {
+            // Initial pools: every texture-table entry resident (one layer
+            // each) in the pool matching its storage family. The VRAM budget
+            // can shrink these later via Pipeline::setTexturePoolSlots, which
+            // remaps through each pool's page table.
+            const size_t entries = model.textureCount();
+            out->textureCount = entries;
+            out->textureMaxW = maxW;
+            out->textureMaxH = maxH;
+            poolOfEntry.assign(entries, 0xFFFFFFFFu);
+            for (size_t i = 0; i < entries; ++i)
+            {
+                const fvm::TextureRecord& t = model.textureData()[i];
+                if (t.width == 0 || t.height == 0) continue;
+                poolOfEntry[i] = UploadedBuffers::texturePoolForFormat(t.format);
+            }
+            for (uint32_t p = 0; p < 2; ++p)
+            {
+                UploadedBuffers::TexturePool& pool = out->texturePools[p];
+                pool = UploadedBuffers::TexturePool{};
+                size_t poolLayers = 0;
+                for (size_t i = 0; i < entries; ++i)
+                    if (poolOfEntry[i] == p) ++poolLayers;
+                if (poolLayers == 0) continue;
+                pool.format = 0;
+                if (p == 1)
+                {
+                    // Compressed pool: one family (BC1 or BC7). Entries of the
+                    // other compressed format cannot share the array and stay
+                    // non-resident (their materials fall back to flat color).
+                    pool.format = 2;
+                    for (size_t i = 0; i < entries; ++i)
+                        if (poolOfEntry[i] == 1) { pool.format = model.textureData()[i].format; break; }
+                }
+                pool.layers = poolLayers;
+                pool.entryCount = poolLayers;
+                pool.slotOfEntry.assign(entries, -1);
+                pool.entryOfSlot.assign(poolLayers, -1);
+                pool.lastUse.assign(entries, 0);
+                std::vector<uint32_t> page(entries, 0xFFFFFFFFu);
+                uint32_t layer = 0;
+                for (size_t i = 0; i < entries; ++i)
+                {
+                    if (poolOfEntry[i] != p) continue;
+                    if (pool.format != 0 && model.textureData()[i].format != pool.format) continue;
+                    pool.slotOfEntry[i] = static_cast<int32_t>(layer);
+                    pool.entryOfSlot[layer] = static_cast<int32_t>(i);
+                    page[i] = layer;
+                    ++layer;
+                }
+
+                ::glGenTextures(1, &pool.array);
+                ::glBindTexture(GL_TEXTURE_2D_ARRAY, pool.array);
+                if (pool.format != 0)
+                {
+                    const size_t blockBytes = pool.format == 2 ? 8 : 16;
+                    const size_t layerBytes = ((maxW + 3) / 4) * ((maxH + 3) / 4) * blockBytes;
+                    g->glCompressedTexImage3D(
+                        GL_TEXTURE_2D_ARRAY, 0,
+                        pool.format == 2
+                            ? 0x8C4D /* GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT */
+                            : 0x8E8D /* GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM */,
+                        static_cast<GLsizei>(maxW), static_cast<GLsizei>(maxH),
+                        static_cast<GLsizei>(poolLayers), 0,
+                        static_cast<GLsizei>(layerBytes * poolLayers), nullptr);
+                    out->textureBytes += layerBytes * poolLayers;
+                }
+                else
+                {
+                    // sRGB internal format: the hardware converts to linear on
+                    // sampling, so the shader must NOT decode again.
+                    g->glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_SRGB8_ALPHA8,
+                                    static_cast<GLsizei>(maxW), static_cast<GLsizei>(maxH),
+                                    static_cast<GLsizei>(poolLayers), 0,
+                                    GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+                    out->textureBytes += static_cast<size_t>(maxW) * maxH * 4 * poolLayers;
+                }
+                ::glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+                ::glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                ::glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
+                ::glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
+                ::glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                for (size_t i = 0; i < entries; ++i)
+                {
+                    if (pool.slotOfEntry[i] < 0) continue;
+                    uploadTextureLayer(g, model, pool.array, static_cast<uint32_t>(i),
+                                       static_cast<uint32_t>(pool.slotOfEntry[i]), pool.format);
+                }
+                // Mip chain for minified sampling (filters are mipmap-based).
+                g->glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+                ::glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+                pool.pageSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                           std::max<size_t>(1, entries) * sizeof(uint32_t),
+                                           page.data(), GL_DYNAMIC_DRAW);
+            }
+        }
+    }
+}
+
+// Optional material table; always bound so the shader can read it
+// under a uniform gate.
+static void uploadMaterialTable(osg::GLExtensions* g, const fvm::Model& model,
+                                UploadedBuffers* out,
+                                const std::vector<uint32_t>& poolOfEntry)
+{
+    // Optional material table (texture pipeline). Always bound: one default
+    // entry when the file carries no material section, so the shader can read
+    // it unconditionally under a uniform gate. flags bit 0 selects the texture
+    // pool (0 = RGBA8 array, 1 = compressed array).
+    {
+        const size_t matCount = model.materialCount();
+        std::vector<fvm::MaterialRecord> materials(std::max<size_t>(1, matCount));
+        if (matCount > 0 && model.materialData())
+            std::memcpy(materials.data(), model.materialData(),
+                        matCount * sizeof(fvm::MaterialRecord));
+        for (size_t mi = 1; mi < materials.size(); ++mi)
+        {
+            const uint32_t tid = materials[mi].textureId;
+            if (tid == 0 || tid >= poolOfEntry.size() || poolOfEntry[tid] == 0xFFFFFFFFu)
+                continue;
+            materials[mi].flags = (materials[mi].flags & ~1u) |
+                                  (poolOfEntry[tid] == 1 ? 1u : 0u);
+        }
+        out->materialCount = matCount;
+        out->materialSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                       materials.size() * sizeof(fvm::MaterialRecord),
+                                       materials.data(), GL_STATIC_DRAW);
+    }
+}
+
+// Cull-output ring, pick commands and selection mask.
+static void uploadCommandRing(osg::GLExtensions* g, UploadedBuffers* out,
+                              const std::vector<DrawElementsIndirectCommand>& commands,
+                              size_t geometryCount)
+{
+    // Ring of cull outputs. Each slot owns its own count and command buffer
+    // so that the CPU can read back an older frame while the GPU is still
+    // working on a newer one. Only `instanceCount` is mutated at runtime and
+    // it is zeroed by the reset shader before every cull dispatch.
+    out->countSlotBytes = std::max<size_t>(1, out->countEntryCount()) * sizeof(uint32_t);
+    for (int s = 0; s < UploadedBuffers::kFrameRingSlots; ++s)
+    {
+        out->countSsbo[s] = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                        out->countSlotBytes, nullptr, GL_DYNAMIC_DRAW);
+        out->commandSsbo[s] = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                          commands.size() * sizeof(DrawElementsIndirectCommand),
+                                          commands.empty() ? nullptr : commands.data(), GL_DYNAMIC_DRAW);
+    }
+    out->pickCountSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                     out->countSlotBytes, nullptr, GL_DYNAMIC_DRAW);
+    // The pick program still uses the compact-list path, where baseInstance
+    // carries the geometry id. The main commands now carry the gather offset,
+    // so the pick buffer is a separate copy with the geometry-id value.
+    std::vector<DrawElementsIndirectCommand> pickCommands = commands;
+    for (size_t g = 0; g < geometryCount; ++g)
+        pickCommands[g].baseInstance = static_cast<uint32_t>(g);
+    out->pickCommandSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                       pickCommands.size() * sizeof(DrawElementsIndirectCommand),
+                                       pickCommands.empty() ? nullptr : pickCommands.data(), GL_DYNAMIC_DRAW);
+}
+
+// Geometry/tile tables the cull and draw shaders read every frame.
+static void uploadShaderTables(osg::GLExtensions* g, const fvm::Model& model,
+                               UploadedBuffers* out, uint32_t maxTileId,
+                               const std::vector<GeometryRecord>& geomRecords,
+                               const std::vector<uint32_t>& geomOffsets)
+{
+    out->geometrySsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                   geomRecords.size() * sizeof(GeometryRecord),
+                                   geomRecords.empty() ? nullptr : geomRecords.data(), GL_STATIC_DRAW);
+    out->geomOffsetSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                     geomOffsets.size() * sizeof(uint32_t),
+                                     geomOffsets.empty() ? nullptr : geomOffsets.data(), GL_STATIC_DRAW);
+
+    // Spatial tile table + per-frame visibility flags. The tile record has
+    // the byte layout of the shader's TileRecord, so the mapped bytes go
+    // straight to the GPU.
+    //
+    // Both buffers always exist with at least one entry: accessing an SSBO
+    // binding that has no buffer bound is undefined behaviour, and the cull
+    // shader branches on a uniform rather than on tiles.length() precisely
+    // so that files without a tile table never read an unbound block.
+    out->tileCount = model.tileCount();
+    if (out->tileCount > 0)
+        out->tileSize = model.tileData()[0].instanceCount;
+    {
+        const size_t tileEntries = std::max<size_t>(1, out->tileCount);
+        out->tileSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                   tileEntries * sizeof(fvm::TileRecord),
+                                   out->tileCount > 0 ? model.tileData() : nullptr,
+                                   GL_STATIC_DRAW);
+        out->tileVisibleSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                          tileEntries * sizeof(uint32_t),
+                                          nullptr, GL_DYNAMIC_DRAW);
+    }
+    // Activation flags: one uint per tile, zero-initialized. Written every
+    // frame with glBufferSubData and read by the cull shader through binding
+    // 8. This used to be capped at 1024 entries (the old uniform array
+    // limit); any tile beyond 1024 then had no activation gate at all, which
+    // silently disabled progressive streaming for large tile tables.
+    // The array is sized by the larger of the tile table and the instance
+    // tileId space: legacy files (no tile table) still bucket instances by
+    // tileId and the shader's legacy path gates on
+    // tileActivation[inst.tileId]. Sizing by tileCount alone left that path
+    // reading past a 1-entry buffer, and the per-frame upload failed with
+    // GL_INVALID_BUFFER_SIZE, silently rendering legacy files empty (found
+    // by round 27's legacy-file gate).
+    {
+        const size_t activationEntries = std::max<size_t>(
+            {static_cast<size_t>(1), out->tileCount,
+             static_cast<size_t>(maxTileId) + 1});
+        out->tileActivationSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                             activationEntries * sizeof(uint32_t),
+                                             nullptr, GL_DYNAMIC_DRAW);
+    }
+
+    // Per-tile occlusion proxies. One always-allocated dummy keeps the
+    // binding valid for files from before the section existed.
+    out->proxyCount = model.proxyCount();
+    out->proxySsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                std::max<size_t>(1, out->proxyCount) * sizeof(fvm::ProxyBox),
+                                out->proxyCount > 0 ? model.proxyData() : nullptr,
+                                GL_STATIC_DRAW);
+
+    // LOD classification counters: one uint per geometry, cleared by the
+    // reset pass each frame.
+    out->lodCountSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                   std::max<size_t>(1, out->geometryCount) * sizeof(uint32_t),
+                                   nullptr, GL_DYNAMIC_DRAW);
+}
+
 bool upload(osg::GLExtensions* g, const fvm::Model& model,
             UploadedBuffers* out, std::string* error,
             bool deferGeometry)
@@ -618,85 +957,7 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     setupGatherVao(out->ebo, &out->gatherVao);
     if (out->edgeEbo) setupGatherVao(out->edgeEbo, &out->gatherEdgeVao);
 
-    // --- Interaction LOD proxy cube ----------------------------------------
-    // 24 verts (4 per face, flat face normals), 36 indices. Winding is CCW
-    // seen from outside, so backface culling (enabled for winding-unified
-    // scenes) keeps the boxes visible. Oct encoding mirrors the converter
-    // (quantizeMesh): e = n.xy / (|x|+|y|+|z|) for z >= 0, the mirrored
-    // hemisphere fold otherwise, both scaled to int8 by 127.
-    {
-        struct CubeFace
-        {
-            float n[3];
-            float v[4][3];
-        };
-        static const CubeFace faces[6] = {
-            {{1.0f, 0.0f, 0.0f},  {{1, 0, 0}, {1, 1, 0}, {1, 1, 1}, {1, 0, 1}}},
-            {{-1.0f, 0.0f, 0.0f}, {{0, 0, 0}, {0, 0, 1}, {0, 1, 1}, {0, 1, 0}}},
-            {{0.0f, 1.0f, 0.0f},  {{0, 1, 0}, {0, 1, 1}, {1, 1, 1}, {1, 1, 0}}},
-            {{0.0f, -1.0f, 0.0f}, {{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1}}},
-            {{0.0f, 0.0f, 1.0f},  {{0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}}},
-            {{0.0f, 0.0f, -1.0f}, {{0, 0, 0}, {0, 1, 0}, {1, 1, 0}, {1, 0, 0}}},
-        };
-        int16_t cubePos[24 * 3];
-        int8_t cubeNrm[24 * 2];
-        uint32_t cubeIdx[36];
-        for (int f = 0; f < 6; ++f)
-        {
-            const float* n = faces[f].n;
-            const float denom = std::fabs(n[0]) + std::fabs(n[1]) + std::fabs(n[2]) + 1e-8f;
-            const float ex = n[0] / denom;
-            const float ey = n[1] / denom;
-            float ox, oy;
-            if (n[2] >= 0.0f)
-            {
-                ox = ex;
-                oy = ey;
-            }
-            else
-            {
-                ox = (1.0f - std::fabs(ey)) * (ex >= 0.0f ? 1.0f : -1.0f);
-                oy = (1.0f - std::fabs(ex)) * (ey >= 0.0f ? 1.0f : -1.0f);
-            }
-            const int8_t nx8 = static_cast<int8_t>(
-                std::lround(std::clamp(ox, -1.0f, 1.0f) * 127.0f));
-            const int8_t ny8 = static_cast<int8_t>(
-                std::lround(std::clamp(oy, -1.0f, 1.0f) * 127.0f));
-            for (int v = 0; v < 4; ++v)
-            {
-                for (int c = 0; c < 3; ++c)
-                {
-                    // Same encoding as the converter: q = round(n*16383)-16384
-                    // (q in {-16384, -1}); decodes to geom.min / min+extent.
-                    cubePos[(f * 4 + v) * 3 + c] = static_cast<int16_t>(
-                        std::lround(faces[f].v[v][c] * 16383.0f) - 16384);
-                }
-                cubeNrm[(f * 4 + v) * 2 + 0] = nx8;
-                cubeNrm[(f * 4 + v) * 2 + 1] = ny8;
-            }
-            static const int kPattern[6] = {0, 1, 2, 0, 2, 3};
-            for (int t = 0; t < 6; ++t)
-                cubeIdx[f * 6 + t] = static_cast<uint32_t>(f * 4 + kPattern[t]);
-        }
-        out->cubePositionVbo = makeBuffer(g, GL_ARRAY_BUFFER,
-                                          sizeof(cubePos), cubePos, GL_STATIC_DRAW);
-        out->cubeNormalVbo = makeBuffer(g, GL_ARRAY_BUFFER,
-                                        sizeof(cubeNrm), cubeNrm, GL_STATIC_DRAW);
-        out->cubeEbo = makeBuffer(g, GL_ELEMENT_ARRAY_BUFFER,
-                                  sizeof(cubeIdx), cubeIdx, GL_STATIC_DRAW);
-        g->glGenVertexArrays(1, &out->cubeVao);
-        g->glBindVertexArray(out->cubeVao);
-        // Same attribute layout as the model VAO, so the shared vertex
-        // shader dequantizes the cube exactly like file geometry.
-        g->glBindBuffer(GL_ARRAY_BUFFER, out->cubePositionVbo);
-        g->glEnableVertexAttribArray(0);
-        g->glVertexAttribPointer(0, 3, GL_SHORT, GL_FALSE, 6, reinterpret_cast<void*>(0));
-        g->glBindBuffer(GL_ARRAY_BUFFER, out->cubeNormalVbo);
-        g->glEnableVertexAttribArray(1);
-        g->glVertexAttribPointer(1, 2, GL_BYTE, GL_FALSE, 2, reinterpret_cast<void*>(0));
-        g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out->cubeEbo);
-        g->glBindVertexArray(0);
-    }
+    uploadProxyCube(g, out);
 
     // The instance array has exactly the std430 layout of InstanceRecord, so
     // the mapped bytes go straight to the GPU with no conversion step.
@@ -770,145 +1031,10 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
             triSrc, deferGeometry ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW);
     }
 
-    // Optional texture pools (texture pipeline): GL forbids mixing internal
-    // formats in one texture object, so entries are grouped into pool 0
-    // (uncompressed RGBA8) and pool 1 (compressed, BC1 or BC7). Each pool is a
-    // GL_TEXTURE_2D_ARRAY sized to the largest texture; the material table
-    // below records each material's pool in flags bit 0.
     std::vector<uint32_t> poolOfEntry;
-    if (model.hasTextures())
-    {
-        uint32_t maxW = 0, maxH = 0;
-        for (size_t i = 0; i < model.textureCount(); ++i)
-        {
-            maxW = std::max(maxW, model.textureData()[i].width);
-            maxH = std::max(maxH, model.textureData()[i].height);
-        }
-        GLint glMax = 0;
-        ::glGetIntegerv(GL_MAX_TEXTURE_SIZE, &glMax);
-        if (maxW > 0 && maxH > 0 && maxW <= static_cast<uint32_t>(glMax) &&
-            maxH <= static_cast<uint32_t>(glMax))
-        {
-            // Initial pools: every texture-table entry resident (one layer
-            // each) in the pool matching its storage family. The VRAM budget
-            // can shrink these later via Pipeline::setTexturePoolSlots, which
-            // remaps through each pool's page table.
-            const size_t entries = model.textureCount();
-            out->textureCount = entries;
-            out->textureMaxW = maxW;
-            out->textureMaxH = maxH;
-            poolOfEntry.assign(entries, 0xFFFFFFFFu);
-            for (size_t i = 0; i < entries; ++i)
-            {
-                const fvm::TextureRecord& t = model.textureData()[i];
-                if (t.width == 0 || t.height == 0) continue;
-                poolOfEntry[i] = UploadedBuffers::texturePoolForFormat(t.format);
-            }
-            for (uint32_t p = 0; p < 2; ++p)
-            {
-                UploadedBuffers::TexturePool& pool = out->texturePools[p];
-                pool = UploadedBuffers::TexturePool{};
-                size_t poolLayers = 0;
-                for (size_t i = 0; i < entries; ++i)
-                    if (poolOfEntry[i] == p) ++poolLayers;
-                if (poolLayers == 0) continue;
-                pool.format = 0;
-                if (p == 1)
-                {
-                    // Compressed pool: one family (BC1 or BC7). Entries of the
-                    // other compressed format cannot share the array and stay
-                    // non-resident (their materials fall back to flat color).
-                    pool.format = 2;
-                    for (size_t i = 0; i < entries; ++i)
-                        if (poolOfEntry[i] == 1) { pool.format = model.textureData()[i].format; break; }
-                }
-                pool.layers = poolLayers;
-                pool.entryCount = poolLayers;
-                pool.slotOfEntry.assign(entries, -1);
-                pool.entryOfSlot.assign(poolLayers, -1);
-                pool.lastUse.assign(entries, 0);
-                std::vector<uint32_t> page(entries, 0xFFFFFFFFu);
-                uint32_t layer = 0;
-                for (size_t i = 0; i < entries; ++i)
-                {
-                    if (poolOfEntry[i] != p) continue;
-                    if (pool.format != 0 && model.textureData()[i].format != pool.format) continue;
-                    pool.slotOfEntry[i] = static_cast<int32_t>(layer);
-                    pool.entryOfSlot[layer] = static_cast<int32_t>(i);
-                    page[i] = layer;
-                    ++layer;
-                }
+    uploadTexturePools(g, model, out, poolOfEntry);
 
-                ::glGenTextures(1, &pool.array);
-                ::glBindTexture(GL_TEXTURE_2D_ARRAY, pool.array);
-                if (pool.format != 0)
-                {
-                    const size_t blockBytes = pool.format == 2 ? 8 : 16;
-                    const size_t layerBytes = ((maxW + 3) / 4) * ((maxH + 3) / 4) * blockBytes;
-                    g->glCompressedTexImage3D(
-                        GL_TEXTURE_2D_ARRAY, 0,
-                        pool.format == 2
-                            ? 0x8C4D /* GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT */
-                            : 0x8E8D /* GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM */,
-                        static_cast<GLsizei>(maxW), static_cast<GLsizei>(maxH),
-                        static_cast<GLsizei>(poolLayers), 0,
-                        static_cast<GLsizei>(layerBytes * poolLayers), nullptr);
-                    out->textureBytes += layerBytes * poolLayers;
-                }
-                else
-                {
-                    // sRGB internal format: the hardware converts to linear on
-                    // sampling, so the shader must NOT decode again.
-                    g->glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_SRGB8_ALPHA8,
-                                    static_cast<GLsizei>(maxW), static_cast<GLsizei>(maxH),
-                                    static_cast<GLsizei>(poolLayers), 0,
-                                    GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-                    out->textureBytes += static_cast<size_t>(maxW) * maxH * 4 * poolLayers;
-                }
-                ::glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-                ::glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                ::glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
-                ::glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
-                ::glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-                for (size_t i = 0; i < entries; ++i)
-                {
-                    if (pool.slotOfEntry[i] < 0) continue;
-                    uploadTextureLayer(g, model, pool.array, static_cast<uint32_t>(i),
-                                       static_cast<uint32_t>(pool.slotOfEntry[i]), pool.format);
-                }
-                // Mip chain for minified sampling (filters are mipmap-based).
-                g->glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
-                ::glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
-                pool.pageSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                           std::max<size_t>(1, entries) * sizeof(uint32_t),
-                                           page.data(), GL_DYNAMIC_DRAW);
-            }
-        }
-    }
-
-    // Optional material table (texture pipeline). Always bound: one default
-    // entry when the file carries no material section, so the shader can read
-    // it unconditionally under a uniform gate. flags bit 0 selects the texture
-    // pool (0 = RGBA8 array, 1 = compressed array).
-    {
-        const size_t matCount = model.materialCount();
-        std::vector<fvm::MaterialRecord> materials(std::max<size_t>(1, matCount));
-        if (matCount > 0 && model.materialData())
-            std::memcpy(materials.data(), model.materialData(),
-                        matCount * sizeof(fvm::MaterialRecord));
-        for (size_t mi = 1; mi < materials.size(); ++mi)
-        {
-            const uint32_t tid = materials[mi].textureId;
-            if (tid == 0 || tid >= poolOfEntry.size() || poolOfEntry[tid] == 0xFFFFFFFFu)
-                continue;
-            materials[mi].flags = (materials[mi].flags & ~1u) |
-                                  (poolOfEntry[tid] == 1 ? 1u : 0u);
-        }
-        out->materialCount = matCount;
-        out->materialSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                       materials.size() * sizeof(fvm::MaterialRecord),
-                                       materials.data(), GL_STATIC_DRAW);
-    }
+    uploadMaterialTable(g, model, out, poolOfEntry);
 
     // Selection mask: one uint per instance, zero-initialised. Uploaded on
     // selection changes only (see Pipeline::uploadSelection); the cull pass
@@ -917,93 +1043,9 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
                                     std::max<size_t>(1, model.instanceCount()) * sizeof(uint32_t),
                                     nullptr, GL_DYNAMIC_DRAW);
 
-    // Ring of cull outputs. Each slot owns its own count and command buffer
-    // so that the CPU can read back an older frame while the GPU is still
-    // working on a newer one. Only `instanceCount` is mutated at runtime and
-    // it is zeroed by the reset shader before every cull dispatch.
-    out->countSlotBytes = std::max<size_t>(1, out->countEntryCount()) * sizeof(uint32_t);
-    for (int s = 0; s < UploadedBuffers::kFrameRingSlots; ++s)
-    {
-        out->countSsbo[s] = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                        out->countSlotBytes, nullptr, GL_DYNAMIC_DRAW);
-        out->commandSsbo[s] = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                          commands.size() * sizeof(DrawElementsIndirectCommand),
-                                          commands.empty() ? nullptr : commands.data(), GL_DYNAMIC_DRAW);
-    }
-    out->pickCountSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                     out->countSlotBytes, nullptr, GL_DYNAMIC_DRAW);
-    // The pick program still uses the compact-list path, where baseInstance
-    // carries the geometry id. The main commands now carry the gather offset,
-    // so the pick buffer is a separate copy with the geometry-id value.
-    std::vector<DrawElementsIndirectCommand> pickCommands = commands;
-    for (size_t g = 0; g < model.geometryCount(); ++g)
-        pickCommands[g].baseInstance = static_cast<uint32_t>(g);
-    out->pickCommandSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                       pickCommands.size() * sizeof(DrawElementsIndirectCommand),
-                                       pickCommands.empty() ? nullptr : pickCommands.data(), GL_DYNAMIC_DRAW);
+    uploadCommandRing(g, out, commands, model.geometryCount());
 
-    out->geometrySsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                   geomRecords.size() * sizeof(GeometryRecord),
-                                   geomRecords.empty() ? nullptr : geomRecords.data(), GL_STATIC_DRAW);
-    out->geomOffsetSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                     geomOffsets.size() * sizeof(uint32_t),
-                                     geomOffsets.empty() ? nullptr : geomOffsets.data(), GL_STATIC_DRAW);
-
-    // Spatial tile table + per-frame visibility flags. The tile record has
-    // the byte layout of the shader's TileRecord, so the mapped bytes go
-    // straight to the GPU.
-    //
-    // Both buffers always exist with at least one entry: accessing an SSBO
-    // binding that has no buffer bound is undefined behaviour, and the cull
-    // shader branches on a uniform rather than on tiles.length() precisely
-    // so that files without a tile table never read an unbound block.
-    out->tileCount = model.tileCount();
-    if (out->tileCount > 0)
-        out->tileSize = model.tileData()[0].instanceCount;
-    {
-        const size_t tileEntries = std::max<size_t>(1, out->tileCount);
-        out->tileSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                   tileEntries * sizeof(fvm::TileRecord),
-                                   out->tileCount > 0 ? model.tileData() : nullptr,
-                                   GL_STATIC_DRAW);
-        out->tileVisibleSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                          tileEntries * sizeof(uint32_t),
-                                          nullptr, GL_DYNAMIC_DRAW);
-    }
-    // Activation flags: one uint per tile, zero-initialized. Written every
-    // frame with glBufferSubData and read by the cull shader through binding
-    // 8. This used to be capped at 1024 entries (the old uniform array
-    // limit); any tile beyond 1024 then had no activation gate at all, which
-    // silently disabled progressive streaming for large tile tables.
-    // The array is sized by the larger of the tile table and the instance
-    // tileId space: legacy files (no tile table) still bucket instances by
-    // tileId and the shader's legacy path gates on
-    // tileActivation[inst.tileId]. Sizing by tileCount alone left that path
-    // reading past a 1-entry buffer, and the per-frame upload failed with
-    // GL_INVALID_BUFFER_SIZE, silently rendering legacy files empty (found
-    // by round 27's legacy-file gate).
-    {
-        const size_t activationEntries = std::max<size_t>(
-            {static_cast<size_t>(1), out->tileCount,
-             static_cast<size_t>(maxTileId) + 1});
-        out->tileActivationSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                             activationEntries * sizeof(uint32_t),
-                                             nullptr, GL_DYNAMIC_DRAW);
-    }
-
-    // Per-tile occlusion proxies. One always-allocated dummy keeps the
-    // binding valid for files from before the section existed.
-    out->proxyCount = model.proxyCount();
-    out->proxySsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                std::max<size_t>(1, out->proxyCount) * sizeof(fvm::ProxyBox),
-                                out->proxyCount > 0 ? model.proxyData() : nullptr,
-                                GL_STATIC_DRAW);
-
-    // LOD classification counters: one uint per geometry, cleared by the
-    // reset pass each frame.
-    out->lodCountSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
-                                   std::max<size_t>(1, out->geometryCount) * sizeof(uint32_t),
-                                   nullptr, GL_DYNAMIC_DRAW);
+    uploadShaderTables(g, model, out, maxTileId, geomRecords, geomOffsets);
 
     // Exact accounting of every byte we asked the driver to allocate. This
     // is the authoritative device-memory metric on iGPUs (no NVX/ATI
