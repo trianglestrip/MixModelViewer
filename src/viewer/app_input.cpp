@@ -217,7 +217,7 @@ void ViewerApp::processEvents() {
                         if (selectionMask[i] == 0u) { selectionMask[i] = 1u; ++selectionCount; selectedId = static_cast<uint32_t>(i); }
                     }
                 }
-                if (pipeline) pipeline->uploadSelection(g, selectionMask.data(), selectionMask.size());
+                selectionChanged.emit();
                 std::printf("[select] box (%d,%d)-(%d,%d) selected=%zu\n", (int)x0,(int)y0,(int)x1,(int)y1, selectionCount);
             }
             // A click (press+release at the same position) commits the
@@ -275,13 +275,13 @@ void ViewerApp::processEvents() {
                 {
                     for (uint32_t i = 0; i < model.instanceCount(); ++i)
                         if (selectionMask[i] != 0u)
-                            pipeline->setVisible(i, false, g);
+                            instanceVisibilityChanged.emit(i, false);
                     std::printf("[input] hid %zu selected instance(s)\n",
                                 selectionCount);
                 }
                 else if (selectedId != 0xffffffffu && pipeline)
                 {
-                    pipeline->setVisible(selectedId, false, g);
+                    instanceVisibilityChanged.emit(selectedId, false);
                     std::printf("[input] hid instance %u\n", selectedId);
                 }
                 break;
@@ -290,7 +290,7 @@ void ViewerApp::processEvents() {
                 // selection. Highlight-only when off; the mask itself is
                 // untouched, so toggling back restores the full scene.
                 isolateMode = !isolateMode;
-                if (pipeline) pipeline->setIsolate(isolateMode);
+                selectionChanged.emit();
                 std::printf("[input] isolate %s (%zu selected)\n",
                             isolateMode ? "on" : "off", selectionCount);
                 break;
@@ -299,16 +299,14 @@ void ViewerApp::processEvents() {
                     std::fill(selectionMask.begin(), selectionMask.end(), 0u);
                 selectionCount = 0;
                 selectedId = 0xffffffffu;
-                if (pipeline)
-                    pipeline->uploadSelection(g, selectionMask.data(),
-                                              selectionMask.size());
+                selectionChanged.emit();
                 std::printf("[input] selection cleared\n");
                 break;
             case 'r': case 'R':
                 if (pipeline)
                 {
                     for (uint32_t i = 0; i < model.instanceCount(); ++i)
-                        pipeline->setVisible(i, true, g);
+                        instanceVisibilityChanged.emit(i, true);
                     std::printf("[input] restored %zu instances\n", model.instanceCount());
                 }
                 break;

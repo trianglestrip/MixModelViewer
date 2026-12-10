@@ -303,47 +303,14 @@ bool ViewerApp::loadModel(const std::string& path) {
     }
     applyVramBudget(g);
     bus.configChanged.emit(features);
-    // The new model may have different header flags (e.g. a legacy file
-    // without the winding flag) - culling follows the model.
-    updateCullState(model);
-    budgetController.reset();
-    const viewer::vec3 c = {
-        (model.header().min[0] + model.header().max[0]) * 0.5f,
-        (model.header().min[1] + model.header().max[1]) * 0.5f,
-        (model.header().min[2] + model.header().max[2]) * 0.5f
-    };
-    radius = 0.5f * std::sqrt(
-        (model.header().max[0] - model.header().min[0]) * (model.header().max[0] - model.header().min[0]) +
-        (model.header().max[1] - model.header().min[1]) * (model.header().max[1] - model.header().min[1]) +
-        (model.header().max[2] - model.header().min[2]) * (model.header().max[2] - model.header().min[2]));
-    minDistance = std::max(radius * 0.01f, 0.001f);
-    camera.focus = c;
-    camera.pivot = c;
-    camera.distance = std::max(
-        viewer::fitViewDistance(model.header().min, model.header().max,
-                                static_cast<float>(width),
-                                static_cast<float>(height), 0.9f, camera.pitch) *
-            orbitDistanceScale,
-        1.0f);
-    modelCenter = c;
-    modelDefaultDistance = camera.distance;
-    selectedId = 0xffffffffu;
-    // Multi-select belongs to the previous model: drop the mask and the
-    // isolate flag so the scene never opens half-selected.
-    selectionMask.assign(model.instanceCount(), 0);
-    selectionCount = 0;
-    isolateMode = false;
-    if (pipeline)
-    {
-        pipeline->setIsolate(false);
-        pipeline->uploadSelection(g, selectionMask.data(), selectionMask.size());
-    }
     modelPath = path;
     const double loadTotalMs = std::chrono::duration<double, std::milli>(
         std::chrono::high_resolution_clock::now() - loadStart).count();
     std::printf("[hud] loaded %s (instances=%zu tiles=%zu) in %.1f ms\n",
                 std::filesystem::path(path).filename().string().c_str(),
                 model.instanceCount(), model.tileCount(), loadTotalMs);
+    // Post-load work (cull state, budget reset, camera refit, selection
+    // reset, stats) runs in modelLoaded slots - see connectSlots().
     modelLoaded.emit(path);
     return true;
 }
@@ -360,6 +327,91 @@ std::string ViewerApp::takeLoadRequest() {
     std::string path = std::move(loadRequestPath);
     loadRequestPath.clear();
     return path;
+}
+
+void ViewerApp::refitCameraToModel()
+{
+    const vec3 c = {
+        (model.header().min[0] + model.header().max[0]) * 0.5f,
+        (model.header().min[1] + model.header().max[1]) * 0.5f,
+        (model.header().min[2] + model.header().max[2]) * 0.5f
+    };
+    radius = 0.5f * std::sqrt(
+        (model.header().max[0] - model.header().min[0]) * (model.header().max[0] - model.header().min[0]) +
+        (model.header().max[1] - model.header().min[1]) * (model.header().max[1] - model.header().min[1]) +
+        (model.header().max[2] - model.header().min[2]) * (model.header().max[2] - model.header().min[2]));
+    minDistance = std::max(radius * 0.01f, 0.001f);
+    camera.focus = c;
+    camera.pivot = c;
+    camera.distance = std::max(
+        fitViewDistance(model.header().min, model.header().max,
+                        static_cast<float>(width),
+                        static_cast<float>(height), 0.9f, camera.pitch) *
+            orbitDistanceScale,
+        1.0f);
+    modelCenter = c;
+    modelDefaultDistance = camera.distance;
+}
+
+void ViewerApp::resetSelectionForModel()
+{
+    selectedId = 0xffffffffu;
+    // Multi-select belongs to the previous model: drop the mask and the
+    // isolate flag so the scene never opens half-selected. The pipeline
+    // upload + isolate flag ride on selectionChanged.
+    selectionMask.assign(model.instanceCount(), 0);
+    selectionCount = 0;
+    isolateMode = false;
+    selectionChanged.emit();
+}
+
+void ViewerApp::connectSlots()
+{
+    // All signal subscriptions in one place. Connection order = emit order
+    // for modelLoaded: stats first, then cull state, budget, camera, selection.
+    _slotConnections.push_back(modelLoaded.connect([this](const std::string&) {
+        // Recompute the cached triangle count for the newly loaded model and
+        // clear counters that still describe the previous frame/model.
+        modelStats = computeModelStats(model);
+        lastFrameVisible = 0;
+    }));
+    _slotConnections.push_back(modelLoaded.connect([this](const std::string&) {
+        // The new model may have different header flags (e.g. a legacy file
+        // without the winding flag) - culling follows the model.
+        updateCullState(model);
+    }));
+    _slotConnections.push_back(modelLoaded.connect([this](const std::string&) {
+        budgetController.reset();
+    }));
+    _slotConnections.push_back(modelLoaded.connect([this](const std::string&) {
+        refitCameraToModel();
+    }));
+    _slotConnections.push_back(modelLoaded.connect([this](const std::string&) {
+        resetSelectionForModel();
+    }));
+    _slotConnections.push_back(conversionFinished.connect([this]() {
+        // The poll block only reports completion; the output path travels
+        // through the captured convertJob, which is why the signal carries
+        // no arguments.
+        refreshFileLists();
+        modelLoadRequested.emit(convertJob.outputPath);
+    }));
+    _slotConnections.push_back(instancePicked.connect([this](uint32_t id) {
+        if (properties) printProperties(*properties, id);
+    }));
+    _slotConnections.push_back(selectionChanged.connect([this]() {
+        if (pipeline)
+        {
+            pipeline->uploadSelection(g, selectionMask.data(), selectionMask.size());
+            pipeline->setIsolate(isolateMode);
+        }
+    }));
+    _slotConnections.push_back(instanceVisibilityChanged.connect(
+        [this](uint32_t id, bool visible) {
+            if (pipeline) pipeline->setVisible(id, visible, g);
+        }));
+    _slotConnections.push_back(modelLoadRequested.connect(
+        [this](const std::string& path) { requestModelLoad(path); }));
 }
 
 } // namespace viewer

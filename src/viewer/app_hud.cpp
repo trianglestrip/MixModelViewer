@@ -168,11 +168,11 @@ if (frameTimes.size() > 2)
                         if (selectionMask.size() != model.instanceCount()) selectionMask.assign(model.instanceCount(), 0);
                         std::fill(selectionMask.begin(), selectionMask.end(), 0u); selectionCount = 0;
                         for (uint32_t id : node.ids) { if (id < selectionMask.size() && selectionMask[id]==0u){ selectionMask[id]=1u; ++selectionCount; selectedId=id; } }
-                        if (pipeline) pipeline->uploadSelection(g, selectionMask.data(), selectionMask.size());
+                        selectionChanged.emit();
                     }
                     ImGui::SameLine();
                     if (ImGui::SmallButton("H")) {
-                        for (uint32_t id : node.ids) if (id < model.instanceCount()) pipeline->setVisible(id, false, g);
+                        for (uint32_t id : node.ids) if (id < model.instanceCount()) instanceVisibilityChanged.emit(id, false);
                     }
                     ImGui::SameLine();
                     if (ImGui::SmallButton("Iso")) {
@@ -180,11 +180,11 @@ if (frameTimes.size() > 2)
                         std::fill(selectionMask.begin(), selectionMask.end(), 0u); selectionCount = 0;
                         for (uint32_t id : node.ids) { if (id < selectionMask.size() && selectionMask[id]==0u){ selectionMask[id]=1u; ++selectionCount; selectedId=id; } }
                         isolateMode = true;
-                        if (pipeline) { pipeline->uploadSelection(g, selectionMask.data(), selectionMask.size()); pipeline->setIsolate(true); }
+                        selectionChanged.emit();
                     }
                     ImGui::SameLine();
                     if (ImGui::SmallButton("Sh")) {
-                        for (uint32_t id : node.ids) if (id < model.instanceCount()) pipeline->setVisible(id, true, g);
+                        for (uint32_t id : node.ids) if (id < model.instanceCount()) instanceVisibilityChanged.emit(id, true);
                     }
                     ImGui::SameLine();
                     if (node.kids.empty())
@@ -247,17 +247,17 @@ if (frameTimes.size() > 2)
                         if (selectionMask.size() != model.instanceCount()) selectionMask.assign(model.instanceCount(), 0);
                         std::fill(selectionMask.begin(), selectionMask.end(), 0u); selectionCount = 0;
                         for (uint32_t id : n.instanceIds) { if (id < selectionMask.size() && selectionMask[id]==0u){ selectionMask[id]=1u; ++selectionCount; selectedId=id; } }
-                        if (pipeline) pipeline->uploadSelection(g, selectionMask.data(), selectionMask.size());
+                        selectionChanged.emit();
                     }
                     ImGui::SameLine();
-                    if (ImGui::SmallButton("H")) { for (uint32_t id : n.instanceIds) if (id < model.instanceCount()) pipeline->setVisible(id, false, g); }
+                    if (ImGui::SmallButton("H")) { for (uint32_t id : n.instanceIds) if (id < model.instanceCount()) instanceVisibilityChanged.emit(id, false); }
                     ImGui::SameLine();
                     if (ImGui::SmallButton("Iso")) {
                         if (selectionMask.size() != model.instanceCount()) selectionMask.assign(model.instanceCount(), 0);
                         std::fill(selectionMask.begin(), selectionMask.end(), 0u); selectionCount = 0;
                         for (uint32_t id : n.instanceIds) { if (id < selectionMask.size() && selectionMask[id]==0u){ selectionMask[id]=1u; ++selectionCount; selectedId=id; } }
                         isolateMode = true;
-                        if (pipeline) { pipeline->uploadSelection(g, selectionMask.data(), selectionMask.size()); pipeline->setIsolate(true); }
+                        selectionChanged.emit();
                     }
                     ImGui::SameLine();
                     const bool open = ImGui::TreeNodeEx("##sgn", ImGuiTreeNodeFlags_SpanAvailWidth,
@@ -371,7 +371,7 @@ if (frameTimes.size() > 2)
             for (const ModelEntry& e : fvmFiles)
             {
                 if (ImGui::Selectable(e.label.c_str(), false) && !convertJob.active)
-                    requestModelLoad(e.path);
+                    modelLoadRequested.emit(e.path);
             }
         }
         if (ImGui::CollapsingHeader("FBX (转换后加载)"))

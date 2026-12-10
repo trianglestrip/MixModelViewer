@@ -122,6 +122,14 @@ struct ViewerApp : CliOptions
     fvm::Signal<const std::string&> modelLoaded;
     fvm::Signal<> conversionFinished;
     fvm::Signal<uint32_t> instancePicked;
+    // Decoupling signals: producers emit, connectSlots() subscribes.
+    // selectionChanged -> mask upload + isolate flag applied to the pipeline.
+    fvm::Signal<> selectionChanged;
+    // instanceVisibilityChanged -> pipeline->setVisible for one instance.
+    fvm::Signal<uint32_t, bool> instanceVisibilityChanged;
+    // modelLoadRequested -> deferred load queue (requestModelLoad).
+    fvm::Signal<std::string> modelLoadRequested;
+    std::vector<fvm::Connection> _slotConnections;
 
     // --- selection / hierarchy (app_selection.cpp) ---
     void selectInstance(uint32_t id, bool additive);
@@ -159,6 +167,12 @@ struct ViewerApp : CliOptions
     bool loadModel(const std::string& path);
     void requestModelLoad(const std::string& path);
     std::string takeLoadRequest();
+
+    // Signal slot wiring (viewer_app.cpp): all subscriptions live here so
+    // producers (input/HUD/lifecycle) never call each other directly.
+    void connectSlots();
+    void refitCameraToModel();
+    void resetSelectionForModel();
 
     // --- hud (app_hud.cpp) ---
     void drawHud();

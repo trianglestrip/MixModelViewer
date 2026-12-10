@@ -688,15 +688,10 @@ int main(int argc, char** argv)
     // Number of completed profiled frames (one endFrame() per iteration).
     auto& profileFrames = app.profileFrames;
 
-    // Slot wiring. The Connection handles sit in main's scope so they live
-    // for the whole program duration; an earlier scope exit would RAII-
-    // disconnect the slots while the frame loop still needs them.
-    fvm::Connection connModelLoaded = modelLoaded.connect([&](const std::string&) {
-        // Recompute the cached triangle count for the newly loaded model and
-        // clear counters that still describe the previous frame/model.
-        modelStats = computeModelStats(model);
-        lastFrameVisible = 0;
-    });
+    // Slot wiring lives in ViewerApp::connectSlots() (called below); the
+    // Connection handles are kept in app._slotConnections for the whole
+    // program duration, since an earlier scope exit would RAII-disconnect
+    // the slots while the frame loop still needs them.
     // HUD clicks must not rebuild the GPU pipeline inline: doing GL work in
     // the middle of ImGui's frame construction stalls the window (the old
     // "select an FVM and it freezes" bug). Instead the click only publishes
@@ -713,16 +708,10 @@ int main(int argc, char** argv)
     auto& loadArmed = app.loadArmed; // request has spent one frame showing the hint
     auto& clearLoadLatchNextFrame = app.clearLoadLatchNextFrame;
 
-    fvm::Connection connConversionFinished = conversionFinished.connect([&]() {
-        // The poll block only reports completion; the output path travels
-        // through the captured convertJob, which is why the signal carries
-        // no arguments.
-        app.refreshFileLists();
-        app.requestModelLoad(convertJob.outputPath);
-    });
-    fvm::Connection connInstancePicked = instancePicked.connect([&](uint32_t id) {
-        printProperties(*properties, id);
-    });
+    // All signal subscriptions (modelLoaded/conversionFinished/
+    // instancePicked/selectionChanged/visibility/load-requested) live in
+    // ViewerApp::connectSlots(); connections are kept in app._slotConnections.
+    app.connectSlots();
 
     if (!profileLogPath.empty())
         fvm::profile::enableFrameLog(true);
@@ -745,7 +734,7 @@ int main(int argc, char** argv)
                 switchTriggered = true;
                 std::printf("[switch-to] t=%.2fs queueing %s (infinite budget for load)\n",
                             elapsed, switchToPath.c_str());
-                app.requestModelLoad(switchToPath);
+                app.modelLoadRequested.emit(switchToPath);
             }
         }
         const auto frameStart = std::chrono::high_resolution_clock::now();

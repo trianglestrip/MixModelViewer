@@ -24,8 +24,7 @@ void ViewerApp::selectInstance(uint32_t id, bool additive) {
         ++selectionCount;
     }
     selectedId = id;
-    if (pipeline)
-        pipeline->uploadSelection(g, selectionMask.data(), selectionMask.size());
+    selectionChanged.emit();
     std::printf("[select] instance %u %s, selected=%zu%s\n", id,
                 additive ? "toggled" : "replaced", selectionCount,
                 isolateMode ? " (isolate on)" : "");
@@ -152,7 +151,7 @@ size_t ViewerApp::selectByName(const std::string& needle, bool additive) {
         if (!match) continue;
         if (selectionMask[i] == 0u) { selectionMask[i] = 1u; ++selectionCount; ++hits; selectedId = (uint32_t)i; }
     }
-    pipeline->uploadSelection(g, selectionMask.data(), selectionMask.size());
+    selectionChanged.emit();
     std::printf("[select] name='%s' hits=%zu selected=%zu\n", needle.c_str(), hits, selectionCount);
     return hits;
 }

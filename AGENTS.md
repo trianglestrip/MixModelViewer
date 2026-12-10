@@ -432,6 +432,13 @@ use the Visual Studio generator.
   常驻对移入 `pipeline_internal.h`；`pipeline.cpp` 4882→1148 行。门禁
   14/14、stress/ferrari 哈希与 e5d2e70 基线一致。文件级解耦全部完成。
 
+- 第 49 轮：Signal/slot 事件解耦（2026-12-10，`BENCHMARK §62`）。新增
+  `selectionChanged` / `instanceVisibilityChanged` / `modelLoadRequested`
+  三信号，全部订阅收敛到 `ViewerApp::connectSlots()`；`loadModel` 瘦身为纯
+  生命周期，后置工作（统计/cull 状态/预算复位/相机重拟合/选择复位）全走
+  modelLoaded 槽；选择/输入/HUD 只 emit 不再直调管线上传/可见性/加载队列。
+  门禁 14/14；无头 `--switch-to` 端到端验证信号链（loaded + 8535 帧）。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
