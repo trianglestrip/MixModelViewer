@@ -183,6 +183,8 @@ struct ViewerApp : CliOptions
     void drawHud();
     void drawStatisticsPanel();
     void drawLoadPanel();
+    void drawHierarchyPanel();
+    void drawSceneGraphPanel();
     void runLodProbe();
 
     // --- frame hash + exit summary + headless tests (app_tests.cpp) ---

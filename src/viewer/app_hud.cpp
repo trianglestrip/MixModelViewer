@@ -148,129 +148,8 @@ void ViewerApp::drawStatisticsPanel()
         ImGui::SameLine();
         if (ImGui::Button("+##namesel")) selectByName(nameFilter, true);
     }
-    if (ImGui::CollapsingHeader("Hierarchy (subtree)"))
-    {
-        static HNode hroot;
-        static size_t hForCount = 0;
-        if (hForCount != model.instanceCount())
-        {
-            hroot = buildHierarchy();
-            hForCount = model.instanceCount();
-        }
-        std::function<void(const std::string&, const HNode&)> drawNode;
-        drawNode = [&](const std::string& label, const HNode& node) {
-            ImGui::PushID(label.c_str());
-            if (ImGui::SmallButton("S")) {
-                if (selectionMask.size() != model.instanceCount()) selectionMask.assign(model.instanceCount(), 0);
-                std::fill(selectionMask.begin(), selectionMask.end(), 0u); selectionCount = 0;
-                for (uint32_t id : node.ids) { if (id < selectionMask.size() && selectionMask[id]==0u){ selectionMask[id]=1u; ++selectionCount; selectedId=id; } }
-                selectionChanged.emit();
-            }
-            ImGui::SameLine();
-            if (ImGui::SmallButton("H")) {
-                for (uint32_t id : node.ids) if (id < model.instanceCount()) instanceVisibilityChanged.emit(id, false);
-            }
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Iso")) {
-                if (selectionMask.size() != model.instanceCount()) selectionMask.assign(model.instanceCount(), 0);
-                std::fill(selectionMask.begin(), selectionMask.end(), 0u); selectionCount = 0;
-                for (uint32_t id : node.ids) { if (id < selectionMask.size() && selectionMask[id]==0u){ selectionMask[id]=1u; ++selectionCount; selectedId=id; } }
-                isolateMode = true;
-                selectionChanged.emit();
-            }
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Sh")) {
-                for (uint32_t id : node.ids) if (id < model.instanceCount()) instanceVisibilityChanged.emit(id, true);
-            }
-            ImGui::SameLine();
-            if (node.kids.empty())
-            {
-                ImGui::Text("%s (%zu)", label.c_str(), node.ids.size());
-            }
-            else
-            {
-                const bool open = ImGui::TreeNodeEx("##n", ImGuiTreeNodeFlags_SpanAvailWidth, "%s (%zu)", label.c_str(), node.ids.size());
-                if (open)
-                {
-                    int shown = 0;
-                    for (const auto& kv : node.kids)
-                    {
-                        if (shown++ > 500) { ImGui::Text("..."); break; }
-                        drawNode(kv.first, kv.second);
-                    }
-                    ImGui::TreePop();
-                }
-            }
-            ImGui::PopID();
-        };
-        ImGui::BeginChild("##tree", ImVec2(0, 180), true);
-        int shown = 0;
-        for (const auto& kv : hroot.kids)
-        {
-            if (shown++ > 500) { ImGui::Text("... (%zu more)", hroot.kids.size() - 500); break; }
-            drawNode(kv.first, kv.second);
-        }
-        if (hroot.kids.empty() && !hroot.ids.empty())
-            ImGui::Text("(flat) %zu instances", hroot.ids.size());
-        ImGui::EndChild();
-    }
-    if (ImGui::CollapsingHeader("SceneGraph (nodeId)"))
-    {
-        static SceneGraph sgHud;
-        static std::string sgHudForPath;
-        static size_t sgHudForCount = 0;
-        // Key on the model path AND instance count: two different
-        // models can share an instance count, and keying only on
-        // the count reused the previous model's scene graph.
-        if (sgHudForPath != modelPath || sgHudForCount != model.instanceCount())
-        {
-            sgHud = buildSceneGraph(nullptr);
-            sgHudForPath = modelPath;
-            sgHudForCount = model.instanceCount();
-        }
-        ImGui::Text("nodes=%zu (DFS ids)", sgHud.nodes.size());
-        ImGui::BeginChild("##sg", ImVec2(0, 160), true);
-        // Real path-tree: recurse through the children instead of
-        // a flat list of numeric node ids.
-        const int maxShow = 400;
-        int shownN = 0;
-        std::function<void(int)> drawSgNode = [&](int ni) {
-            if (shownN >= maxShow) return;
-            const auto& n = sgHud.nodes[ni];
-            if (n.instanceIds.empty() && n.children.empty()) return;
-            ImGui::PushID(ni);
-            if (ImGui::SmallButton("S")) {
-                if (selectionMask.size() != model.instanceCount()) selectionMask.assign(model.instanceCount(), 0);
-                std::fill(selectionMask.begin(), selectionMask.end(), 0u); selectionCount = 0;
-                for (uint32_t id : n.instanceIds) { if (id < selectionMask.size() && selectionMask[id]==0u){ selectionMask[id]=1u; ++selectionCount; selectedId=id; } }
-                selectionChanged.emit();
-            }
-            ImGui::SameLine();
-            if (ImGui::SmallButton("H")) { for (uint32_t id : n.instanceIds) if (id < model.instanceCount()) instanceVisibilityChanged.emit(id, false); }
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Iso")) {
-                if (selectionMask.size() != model.instanceCount()) selectionMask.assign(model.instanceCount(), 0);
-                std::fill(selectionMask.begin(), selectionMask.end(), 0u); selectionCount = 0;
-                for (uint32_t id : n.instanceIds) { if (id < selectionMask.size() && selectionMask[id]==0u){ selectionMask[id]=1u; ++selectionCount; selectedId=id; } }
-                isolateMode = true;
-                selectionChanged.emit();
-            }
-            ImGui::SameLine();
-            const bool open = ImGui::TreeNodeEx("##sgn", ImGuiTreeNodeFlags_SpanAvailWidth,
-                "[%d] inst=%zu %s", ni, n.instanceIds.size(),
-                n.path.empty() ? "(root)" : n.path.c_str());
-            ++shownN;
-            if (open) {
-                for (int child : n.children) drawSgNode(child);
-                ImGui::TreePop();
-            }
-            ImGui::PopID();
-        };
-        if (sgHud.root >= 0) drawSgNode(sgHud.root);
-        if ((int)sgHud.nodes.size() > shownN)
-            ImGui::Text("... (%zu more)", sgHud.nodes.size() - (size_t)shownN);
-        ImGui::EndChild();
-    }
+    drawHierarchyPanel();
+    drawSceneGraphPanel();
     // Display mode (roadmap P1): shaded / wireframe / monochrome,
     // plus an independent feature-edge overlay checkbox.
     ImGui::Separator();
@@ -382,6 +261,137 @@ void ViewerApp::drawLoadPanel()
         }
     }
     ImGui::End();
+}
+
+void ViewerApp::drawHierarchyPanel()
+{
+    if (ImGui::CollapsingHeader("Hierarchy (subtree)"))
+    {
+        static HNode hroot;
+        static size_t hForCount = 0;
+        if (hForCount != model.instanceCount())
+        {
+            hroot = buildHierarchy();
+            hForCount = model.instanceCount();
+        }
+        std::function<void(const std::string&, const HNode&)> drawNode;
+        drawNode = [&](const std::string& label, const HNode& node) {
+            ImGui::PushID(label.c_str());
+            if (ImGui::SmallButton("S")) {
+                if (selectionMask.size() != model.instanceCount()) selectionMask.assign(model.instanceCount(), 0);
+                std::fill(selectionMask.begin(), selectionMask.end(), 0u); selectionCount = 0;
+                for (uint32_t id : node.ids) { if (id < selectionMask.size() && selectionMask[id]==0u){ selectionMask[id]=1u; ++selectionCount; selectedId=id; } }
+                selectionChanged.emit();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("H")) {
+                for (uint32_t id : node.ids) if (id < model.instanceCount()) instanceVisibilityChanged.emit(id, false);
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Iso")) {
+                if (selectionMask.size() != model.instanceCount()) selectionMask.assign(model.instanceCount(), 0);
+                std::fill(selectionMask.begin(), selectionMask.end(), 0u); selectionCount = 0;
+                for (uint32_t id : node.ids) { if (id < selectionMask.size() && selectionMask[id]==0u){ selectionMask[id]=1u; ++selectionCount; selectedId=id; } }
+                isolateMode = true;
+                selectionChanged.emit();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Sh")) {
+                for (uint32_t id : node.ids) if (id < model.instanceCount()) instanceVisibilityChanged.emit(id, true);
+            }
+            ImGui::SameLine();
+            if (node.kids.empty())
+            {
+                ImGui::Text("%s (%zu)", label.c_str(), node.ids.size());
+            }
+            else
+            {
+                const bool open = ImGui::TreeNodeEx("##n", ImGuiTreeNodeFlags_SpanAvailWidth, "%s (%zu)", label.c_str(), node.ids.size());
+                if (open)
+                {
+                    int shown = 0;
+                    for (const auto& kv : node.kids)
+                    {
+                        if (shown++ > 500) { ImGui::Text("..."); break; }
+                        drawNode(kv.first, kv.second);
+                    }
+                    ImGui::TreePop();
+                }
+            }
+            ImGui::PopID();
+        };
+        ImGui::BeginChild("##tree", ImVec2(0, 180), true);
+        int shown = 0;
+        for (const auto& kv : hroot.kids)
+        {
+            if (shown++ > 500) { ImGui::Text("... (%zu more)", hroot.kids.size() - 500); break; }
+            drawNode(kv.first, kv.second);
+        }
+        if (hroot.kids.empty() && !hroot.ids.empty())
+            ImGui::Text("(flat) %zu instances", hroot.ids.size());
+        ImGui::EndChild();
+    }
+}
+
+void ViewerApp::drawSceneGraphPanel()
+{
+    if (ImGui::CollapsingHeader("SceneGraph (nodeId)"))
+    {
+        static SceneGraph sgHud;
+        static std::string sgHudForPath;
+        static size_t sgHudForCount = 0;
+        // Key on the model path AND instance count: two different
+        // models can share an instance count, and keying only on
+        // the count reused the previous model's scene graph.
+        if (sgHudForPath != modelPath || sgHudForCount != model.instanceCount())
+        {
+            sgHud = buildSceneGraph(nullptr);
+            sgHudForPath = modelPath;
+            sgHudForCount = model.instanceCount();
+        }
+        ImGui::Text("nodes=%zu (DFS ids)", sgHud.nodes.size());
+        ImGui::BeginChild("##sg", ImVec2(0, 160), true);
+        // Real path-tree: recurse through the children instead of
+        // a flat list of numeric node ids.
+        const int maxShow = 400;
+        int shownN = 0;
+        std::function<void(int)> drawSgNode = [&](int ni) {
+            if (shownN >= maxShow) return;
+            const auto& n = sgHud.nodes[ni];
+            if (n.instanceIds.empty() && n.children.empty()) return;
+            ImGui::PushID(ni);
+            if (ImGui::SmallButton("S")) {
+                if (selectionMask.size() != model.instanceCount()) selectionMask.assign(model.instanceCount(), 0);
+                std::fill(selectionMask.begin(), selectionMask.end(), 0u); selectionCount = 0;
+                for (uint32_t id : n.instanceIds) { if (id < selectionMask.size() && selectionMask[id]==0u){ selectionMask[id]=1u; ++selectionCount; selectedId=id; } }
+                selectionChanged.emit();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("H")) { for (uint32_t id : n.instanceIds) if (id < model.instanceCount()) instanceVisibilityChanged.emit(id, false); }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Iso")) {
+                if (selectionMask.size() != model.instanceCount()) selectionMask.assign(model.instanceCount(), 0);
+                std::fill(selectionMask.begin(), selectionMask.end(), 0u); selectionCount = 0;
+                for (uint32_t id : n.instanceIds) { if (id < selectionMask.size() && selectionMask[id]==0u){ selectionMask[id]=1u; ++selectionCount; selectedId=id; } }
+                isolateMode = true;
+                selectionChanged.emit();
+            }
+            ImGui::SameLine();
+            const bool open = ImGui::TreeNodeEx("##sgn", ImGuiTreeNodeFlags_SpanAvailWidth,
+                "[%d] inst=%zu %s", ni, n.instanceIds.size(),
+                n.path.empty() ? "(root)" : n.path.c_str());
+            ++shownN;
+            if (open) {
+                for (int child : n.children) drawSgNode(child);
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        };
+        if (sgHud.root >= 0) drawSgNode(sgHud.root);
+        if ((int)sgHud.nodes.size() > shownN)
+            ImGui::Text("... (%zu more)", sgHud.nodes.size() - (size_t)shownN);
+        ImGui::EndChild();
+    }
 }
 
 void ViewerApp::drawHud()
