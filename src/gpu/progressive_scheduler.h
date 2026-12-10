@@ -5,6 +5,7 @@
 
 #include "fvm_format.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -29,7 +30,20 @@ class ProgressiveScheduler
 public:
     ProgressiveScheduler(const fvm::Model& model, size_t budget = 4096);
 
-    void setBudget(size_t budget) { _budget = budget; }
+    // Streaming budget for this frame, in INSTANCE-equivalents (the unit the
+    // BudgetController's AIMD window is tuned in). The activation walk charges
+    // cost when cost-weighted budgeting is on, so the value is converted to
+    // cost units here - the single place where the two units meet - and the
+    // sustained cost cap and the per-frame budget always share one unit.
+    void setBudget(size_t instances)
+    {
+        _budgetInstances = instances;
+        const size_t instanceCount = _model.instanceCount();
+        const size_t avgCost = instanceCount > 0
+            ? std::max<size_t>(1, _totalCost / instanceCount) : 1;
+        _budget = _costWeightedBudget ? instances * avgCost : instances;
+    }
+    size_t budgetInstances() const { return _budgetInstances; }
 
     // Working-set cap (0 = unlimited). Once the active instance count exceeds
     // the cap, tiles that are outside the frustum and have not been visible
@@ -130,6 +144,8 @@ public:
 private:
     const fvm::Model& _model;
     size_t _budget;
+    // Last budget in instance-equivalents, before the cost conversion.
+    size_t _budgetInstances = 0;
     size_t _activeInstances = 0;
     size_t _activeTiles = 0;
     size_t _maxActive = 0;

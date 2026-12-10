@@ -3004,4 +3004,19 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 - 结果（`stress_1m.fvm`，离屏 5 s）：gl-buffer **111.3 → 103.6 MB（−7.7 MB，−6.9%）**；fps 75.6 → 75.1、p50 13.9 → 15.0 ms（本机噪声内）；active 428,608 → 424,000（cap 轨迹噪声）。
 - 正确性：`run_gates.py` 14/14；`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 与 TAA 哈希均不变，证明渲染逐位一致。
 
+## 74. 2026-12-10：预算单位统一（流式预算与成本上限同为成本）
+
+- 问题：`BudgetController` 的 AIMD 预算以**实例**为单位（1024–8192），而激活遍历在 cost-weighted 模式下累计的是**成本**（三角等效），`activatedCost < _budget` 实际是两套单位相比；sustained cost cap 也是成本口径。
+- 实现：`ProgressiveScheduler::setBudget(instances)` 现在在唯一交汇点做换算：`_budget = instances * avgCost`（`avgCost = max(1, totalCost / instanceCount)`，非 cost-weighted 时保持 1:1），并保留 `budgetInstances()` 供遥测。控制器的调参窗口仍是模型无关的实例等效值，不再需要知道任何模型。
+- 结果（`stress_1m.fvm`，离屏 5 s）：
+
+| 指标 | 前（两套单位） | 后（统一成本） |
+|---|---:|---:|
+| active instances | 424,000 | **442,432（+4.3%）** |
+| fps | 75.1 | 75.4 |
+| p50 / p95 ms | 14.95 / 34.8 | 14.83 / 34.8 |
+
+  同一帧时间下多激活 4.3% 的实例：预算不再因单位差被“悄悄砍半”。
+- 验证：`run_gates.py` 14/14、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 不变。
+
 

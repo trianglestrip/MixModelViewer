@@ -508,6 +508,11 @@ use the Visual Studio generator.
   std430 stride=40（含 vec4 会被抬回 48）；1M gl-buffer 111.3→103.6 MB。
   不做到 32 B：只能有损压缩四元数，会改变帧哈希基线。门禁 14/14、哈希不变。
 
+- 第 60 轮：预算单位统一（2026-12-10，`BENCHMARK §74`）。`setBudget()` 在
+  唯一交汇点把控制器的实例等效预算换算成成本（`instances * totalCost /
+  instanceCount`），与 sustained cost cap 同单位。1M：active 424,000 →
+  442,432（+4.3%），fps/p95 持平。门禁 14/14、帧哈希不变。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
