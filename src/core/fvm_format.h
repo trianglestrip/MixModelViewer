@@ -157,6 +157,9 @@ struct SceneNodeSectionHeader
 //
 // 8 proxies per tile, 32 bytes each (vec4 min / vec4 max for clean std430
 // addressing). Empty cells keep min > max and are skipped by the shader.
+// (A 4x4x4 = 64-cell variant was measured on S1_Combined: identical drawn
+// triangles and fps, because the per-instance AABBs already span several
+// cells, so the tighter grid never isolates hidden content. Kept at 8.)
 constexpr uint32_t kProxiesPerTile = 8;
 
 struct ProxyBox

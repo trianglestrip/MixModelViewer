@@ -270,12 +270,22 @@ bool Pipeline::validateVisibleCounts(osg::GLExtensions* g, std::string* error,
                           counts.size() * sizeof(uint32_t), counts.data());
     g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 
-    std::vector<DrawElementsIndirectCommand> commands(_buffers.geometryCount);
+    // The full array is 3G+1 entries: G triangles, G edges, one proxy, G
+    // rescue triangles. Older notes said 3G+2; the rescue segment ends at
+    // index 3G inclusive, so 3G+1 is the exact count. Reading commandCount()
+    // bytes therefore never overruns the allocation (an off-by-one here made
+    // glGetBufferSubData fail with GL_INVALID_OPERATION and zeroed the read).
+    std::vector<DrawElementsIndirectCommand> commands(_buffers.commandCount());
     g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.commandSsbo[slot]);
     g->glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                           commands.size() * sizeof(DrawElementsIndirectCommand),
                           commands.data());
     g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+    const bool edgesExpected = _edgesEnabled && _buffers.hasEdges;
+    const size_t edgeBase = _buffers.geometryCount;
+    const size_t proxyBase = _buffers.proxyCommandIndex();
+    const size_t rescueBase = _buffers.rescueTriangleCommandIndex();
 
     uint64_t total = 0;
     uint64_t submitted = 0;
@@ -305,7 +315,101 @@ bool Pipeline::validateVisibleCounts(osg::GLExtensions* g, std::string* error,
                          std::to_string(capacity);
             return false;
         }
+
+        // Edge segment: the cull pass mirrors the visible count into the
+        // second half only while the edge draw will run. When the feature is
+        // off (or the file has no edges) the reset must leave it at zero.
+        const uint32_t edgeCount = commands[edgeBase + gi].instanceCount;
+        if (edgesExpected)
+        {
+            if (edgeCount != count)
+            {
+                if (error)
+                    *error = "geometry " + std::to_string(gi) +
+                             ": edge command.instanceCount " +
+                             std::to_string(edgeCount) +
+                             " differs from the triangle count " +
+                             std::to_string(count);
+                return false;
+            }
+        }
+        else if (edgeCount != 0)
+        {
+            if (error)
+                *error = "geometry " + std::to_string(gi) +
+                         ": edge command.instanceCount " + std::to_string(edgeCount) +
+                         " is non-zero while the edge pass is disabled";
+            return false;
+        }
+
+        // Rescue segment: the pass-1 and rescued instances share the compact
+        // list, so their sum can never exceed the geometry's capacity.
+        const uint32_t rescueCount = commands[rescueBase + gi].instanceCount;
+        if (count + rescueCount > capacity)
+        {
+            if (error)
+                *error = "geometry " + std::to_string(gi) + ": pass-1 count " +
+                         std::to_string(count) + " + rescue count " +
+                         std::to_string(rescueCount) + " exceeds the compact-list capacity " +
+                         std::to_string(capacity);
+            return false;
+        }
     }
+
+    // Proxy command: the shared proxy list is bounded by the instance count
+    // (one entry per routed instance), so the command cannot exceed it.
+    const uint32_t proxyInstances = commands[proxyBase].instanceCount;
+    if (proxyInstances > _buffers.instanceCount)
+    {
+        if (error)
+            *error = "proxy command.instanceCount " + std::to_string(proxyInstances) +
+                     " exceeds the instance count " +
+                     std::to_string(_buffers.instanceCount);
+        return false;
+    }
+
+    // Transparent scratch segment: the copy pass mirrors commands[order[j]]
+    // into a compact list, one entry per transparent geometry. A mismatch
+    // means the permutation is stale (wrong slot, stale order buffer, or a
+    // command patched after the copy), which would draw the wrong instances.
+    if (_alphaBlend && _buffers.hasTransparency() && !_transparentOrder.empty() &&
+        _buffers.transparentCmdSsbo != 0)
+    {
+        const size_t n = std::min(_transparentOrder.size(),
+                                  _buffers.transparentGeometries.size());
+        std::vector<DrawElementsIndirectCommand> scratch(n);
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.transparentCmdSsbo);
+        g->glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                              static_cast<GLsizeiptr>(n * sizeof(DrawElementsIndirectCommand)),
+                              scratch.data());
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        for (size_t j = 0; j < n; ++j)
+        {
+            const uint32_t g = _transparentOrder[j];
+            if (g >= _buffers.geometryCount)
+            {
+                if (error)
+                    *error = "transparent order[" + std::to_string(j) +
+                             "] references geometry " + std::to_string(g) +
+                             " past the geometry count";
+                return false;
+            }
+            const DrawElementsIndirectCommand& s = scratch[j];
+            const DrawElementsIndirectCommand& c = commands[g];
+            if (s.instanceCount != c.instanceCount || s.count != c.count ||
+                s.firstIndex != c.firstIndex || s.baseVertex != c.baseVertex ||
+                s.baseInstance != c.baseInstance)
+            {
+                if (error)
+                    *error = "transparent command " + std::to_string(j) +
+                             " does not mirror geometry " + std::to_string(g) +
+                             " (instanceCount " + std::to_string(s.instanceCount) +
+                             " vs " + std::to_string(c.instanceCount) + ")";
+                return false;
+            }
+        }
+    }
+
     if (visibleTotal) *visibleTotal = total;
     if (submittedTotal) *submittedTotal = submitted;
     return true;

@@ -17,6 +17,10 @@ namespace viewer {
 using glm::mat4;
 using glm::vec3;
 
+// Maximum orbit elevation, shared by the camera clamp and the CLI parser
+// (--orbit-pitch at exactly +/-90 deg makes the orbit basis degenerate).
+constexpr float kOrbitMaxPitch = 89.0f * 3.14159265358979323846f / 180.0f;
+
 // Orbit camera state shared by both viewers.
 //
 // The look target (`focus`) and the orbit centre (`pivot`) are independent:
@@ -55,7 +59,7 @@ struct OrbitCamera
         // does NOT change during the drag: the camera rotates rigidly around
         // it (Navisworks focus-on-pick).
         constexpr float kSensitivity = 0.006f; // radians per pixel
-        constexpr float kMaxPitch = 89.0f * 3.14159265358979323846f / 180.0f;
+        constexpr float kMaxPitch = kOrbitMaxPitch;
         const float dyaw = dxPixels * kSensitivity;
         const float dpitch = -dyPixels * kSensitivity;
         // Turntable: yaw about world up, then pitch about the camera's right

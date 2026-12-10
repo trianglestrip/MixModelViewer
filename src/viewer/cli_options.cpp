@@ -1,6 +1,8 @@
 #include "cli_options.h"
+#include "viewer_common.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 
 namespace viewer {
@@ -67,7 +69,10 @@ void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& feat
         else if (arg == "--orbit-distance-scale" && i + 1 < argc)
             opt.orbitDistanceScale = static_cast<float>(std::atof(argv[++i]));
         else if (arg == "--orbit-pitch" && i + 1 < argc)
-            opt.orbitPitch = static_cast<float>(std::atof(argv[++i]));
+            // Same clamp the camera enforces; at exactly +/-90 deg the orbit
+            // basis is degenerate (NaN).
+            opt.orbitPitch = std::clamp(static_cast<float>(std::atof(argv[++i])),
+                                        -kOrbitMaxPitch, kOrbitMaxPitch);
         else if (arg == "--hud-font-size" && i + 1 < argc)
             opt.hudFontSize = std::max(8.0f, std::min(32.0f, static_cast<float>(std::atof(argv[++i]))));
         else if (arg == "--pick-xy" && i + 2 < argc)
@@ -113,6 +118,13 @@ void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& feat
         {
             // Positional: the model file (first one wins).
             if (opt.modelPath.empty()) opt.modelPath = arg;
+        }
+        else if (!arg.empty() && arg[0] == '-')
+        {
+            // Unknown flag, or a known flag whose value is missing (the
+            // condition above requires i + 1 < argc). Surface it instead of
+            // silently ignoring a typo that changes benchmark semantics.
+            std::fprintf(stderr, "[cli] unknown option or missing value: %s\n", arg.c_str());
         }
     }
 }

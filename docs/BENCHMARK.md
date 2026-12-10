@@ -3035,3 +3035,68 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 - 正确性：比较器全序 ⇒ 排序前缀与串行一致；`run_gates.py` 14/14、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 与 TAA 哈希不变。
 
 
+
+
+## 76. 2026-12-10: correctness batch, S1 same-caliber A/B, 64-proxy negative result
+
+### 76.1 Validate now covers every command segment
+`Pipeline::validateVisibleCounts` used to read only the triangle segment
+(`commands[0..G)`). It now reads the whole `commandCount()` array and checks:
+- edge segment `[G..2G)`: equals the visible count while `--edges` runs, zero
+  otherwise (the reset must clear it);
+- rescue segment `[2G+1..3G+1)`: pass-1 + rescue instances never exceed the
+  geometry's compact-list capacity;
+- proxy command `[2G]`: instanceCount <= total instances;
+- transparent scratch commands: each entry mirrors `commands[order[j]]`
+  (instanceCount/count/firstIndex/baseVertex/baseInstance).
+
+This exposed a latent off-by-one: `UploadedBuffers::commandCount()` returned
+`3G+2` while the uploader allocates `3G+1` entries (G triangles + G edges + 1
+proxy + G rescue). The over-read made `glGetBufferSubData` fail with
+`GL_INVALID_OPERATION` and zeroed the readback (visible 299728 vs command 0).
+Fixed to `3G+1`; the reset dispatch still covers every entry because it uses
+the same helper.
+
+Other correctness fixes in the same batch:
+- HUD Hierarchy cache keys on model path + instance count (same-count model
+  switches no longer show the previous tree);
+- CLI prints `[cli] unknown option or missing value: <arg>` instead of silently
+  swallowing typos;
+- `--orbit-pitch` clamps to the camera's +/-89 deg limit (the orbit basis is
+  degenerate at exactly +/-90).
+
+Evidence: `run_gates.py` 8/8 PASS (2 fixture gates SKIP), frame-hash
+`0xbd2e4a53a1eed5a6`, TAA `0xb30498aa1713d8fe`; `--edges` validate PASS;
+`--hiz-rescue` validate PASS; S1_Combined `--validate --all-tiles` PASS
+(cull-outputs 140105, hide-instance 140104).
+
+### 76.2 S1_Combined same-caliber A/B
+Same binary, same default fit camera, offscreen, `--benchmark 4`:
+
+| mode | fps | p50 ms | p95 ms | active | drawn tris |
+|---|---:|---:|---:|---:|---:|
+| default (cost cap) | **59.5** | 16.64 | 18.09 | 108,361 / 140,105 | 46.1 M |
+| `--all-tiles` | 47.5 | 20.87 | 28.77 | 140,105 | 59.9 M |
+
+The 23% instance difference is exactly the cap, not occlusion: the Hi-Z tile
+test culls **zero** tiles on this asset at the fit camera (drawn == total under
+`--all-tiles`). S1 is vertex-throughput bound (179.7 M vertex invocations =
+3 x drawn triangles, 20.9 ms), so without LOD the 60 fps target is met by the
+scheduling cap, not by culling more triangles. This confirms the §57.8 plateau
+is a different camera/asset measurement and is not a regression.
+
+### 76.3 Denser occlusion proxies: measured, no gain, reverted
+Hypothesis: 2x2x2 per-tile proxies cannot separate a visible facade from the
+interior behind it; 4x4x4 (64 boxes) should. Implemented a variable per-tile
+proxy count (reader derived it from the section size, shader took a uniform,
+converter wrote 64), reconverted S1 from the identical twin FBX, and A/B'd:
+
+| proxies/tile | fps | drawn tris | file |
+|---|---:|---:|---:|
+| 8 (2x2x2) | 47.5 | 59,912,534 | 331.2 MB |
+| 64 (4x4x4) | 48.1 | 59,912,534 | 331.2 MB |
+
+Identical drawn triangles. The per-instance transformed AABBs already span
+several cells (large wall/slab meshes), so a tighter grid never isolates
+hidden content. Reverted to the fixed 8-proxy format; the negative result is
+recorded in `fvm_format.h` so it is not retried blindly.

@@ -152,15 +152,15 @@
 
 | 上层能力 | 现状（来源） | 对调度的影响 | 下一步 |
 |---|---|---|---|
-| 纹理 / 材质管线 | 未做：无 UV、无纹理 section，实例颜色取首个材质（TODO (1)、PARITY §2 P1） | 成本模型缺纹理带宽项；驻留需纹理 chunk 与预算；激活优先级应感知材质成本 | 先完成 UV/材质/纹理 section，再给 `tileCost` 增加纹理项、驻留状态机增加纹理层级 |
-| 排序透明 | 未做（P2）：近似 alpha 混合、深度写入、无排序（PARITY §2） | 透明子集通常需按 tile 眼距序提交，与“单调激活、乱序提交”冲突，可能需不透明/透明两个 pass | 先实测透明实例占比，再决定是否值得排期 |
+| 纹理 / 材质管线 | 已落地：UV/材质/纹理 section、RGBA8/zlib/BC1/BC7、mipmap、双池、逐层 LRU、VRAM 预算、UV slab 驻留；`tileCost` 已带材质权重（TODO (1)、PARITY §2 P1） | 成本模型已有材质/纹理权重；纹理驻留参与 VRAM 预算 | 仅剩转换器从 FBX 提取内嵌纹理（阻塞：无资产/解码器） |
+| 排序透明 | 两趟已落地（第 42 轮）：不透明 → 透明（按几何中心远到近，深度写关）；逐实例排序仍开放（PARITY §2） | 透明趟仍跟随激活集，排序粒度是几何而非实例 | 需要时再做逐实例/逐 tile 排序 |
 | 大网格拆分 | 部分：转换器 `--split-tris` 八叉树拆分已有；流形优先拆分 + tile AABB 紧致化仍缺（PARITY §2 P1） | 单个大网格会撑大 tile AABB，使 V/A 优先级失真、视锥/遮挡剔除收益下降 | 先流形拆分，再接空间拆分，使 tile AABB 紧致 |
 | VRAM cap 验证 | 部分：实例池自动 sizing + 几何 slab；1M 资产 256/512/1024/2048 MB 已验证；大资产 512MB/1GB/2GB 待验证（TODO (3)） | cap 触发时会关闭 Hi-Z/SSAO 并下压 `maxActive`，直接改变遮挡提示与激活上限 | 大资产 cap 验证 + 预算化驻留策略 |
 | LOD | 不采用（用户决策，见 AGENTS §4/§6） | 超预算场景靠 `activeCostCap` + 渐进激活，无低模替代；交互期仍用 AABB 代理盒降载 | 维持现状，定期复核预算策略 |
 | TAA / MRT | 已接线，可选（TODO Arch-3） | **TAA 抖动让 `viewProj` 每帧变化，会令调度每帧重排**（O(T log T)）；已加重排节流缓解，仍需在 77.5k-tile 场景实测 | 在 tinytiles 上对比 TAA 开/关的 sched 时间 |
 | 深度预通道 | 已做，可选（TODO Arch-2） | 减少过绘，draw 成本下降，cost cap 可放宽 | 与 cost cap 联动评估 |
-| 选择 / 隔离 | 已做（TODO (4)） | isolate 时激活集合由选择掩码决定，调度预算仍适用 | 保持 |
-| 逐面材质 | 部分：多材质网格已按面材质拆分（TODO (1)） | 几何分段增多，tile 内几何更异质，`tileCost` 更接近真实差异 | 纹理管线落地后统一评估 |
+| 选择 / 隔离 | 已做（TODO (4)）：多选、隔离、隐藏、近似框选、子树 S/H/Iso | isolate 时激活集合由选择掩码决定，调度预算仍适用 | 精确像素框选可选 |
+| 逐面材质 | 已做：多材质网格按面材质拆分并写材质表（TODO (1)） | 几何分段增多，tile 内几何更异质，`tileCost` 已带材质权重 | 保持 |
 
 ## 9. 设计草案：最小 GPU 两阶段遮挡救援
 
@@ -196,7 +196,7 @@
 - 救援 cull 的 slot 从 pass 1 计数继续，因此 compact list 只是追加，`gather` 重跑后救援条目就位；
 - 救援命令的 `baseInstance` 写为 `geomOffset[g] + pass1Count`、`instanceCount = rescueIdx + 1`，所以第二次 MDI 只读救援条目，不会重画 pass 1。
 
-**已完成（2026-12-08）**：命令/计数布局扩展。`commandSsbo` 每槽从 `2G+1` 扩到 `3G+2`（[2G+1..3G+1) 为救援三角形），`countSsbo` 从 G 扩到 2G；`reset.comp.glsl` 按数组长度自动清零新段，`patchCmdBuf` 同步几何 slab 重映射。gates 6/6、frame-hash 不变。剩余：`uCommandBase/uCountBase` 着色器写入、救援列表 dispatch（pass 1 后、HZB 重建后）、第二次 MDI 与 gather 重跑。
+**已完成（2026-12-08）**：命令/计数布局扩展。`commandSsbo` 每槽从 `2G+1` 扩到 `3G+1`（`[2G+1..3G+1)` 为救援三角形），`countSsbo` 从 G 扩到 2G；`reset.comp.glsl` 按数组长度自动清零新段，`patchCmdBuf` 同步几何 slab 重映射。gates 6/6、frame-hash 不变。剩余：`uCommandBase/uCountBase` 着色器写入、救援列表 dispatch（pass 1 后、HZB 重建后）、第二次 MDI 与 gather 重跑。
 
 ## 10. 变更记录（简）
 

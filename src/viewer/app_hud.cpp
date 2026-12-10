@@ -269,9 +269,14 @@ void ViewerApp::drawHierarchyPanel()
     {
         static HNode hroot;
         static size_t hForCount = 0;
-        if (hForCount != model.instanceCount())
+        static std::string hForPath;
+        // Key on the model path AND instance count: two different models can
+        // share an instance count, and keying only on the count reused the
+        // previous model's hierarchy (same fix as the SceneGraph panel).
+        if (hForPath != modelPath || hForCount != model.instanceCount())
         {
             hroot = buildHierarchy();
+            hForPath = modelPath;
             hForCount = model.instanceCount();
         }
         std::function<void(const std::string&, const HNode&)> drawNode;

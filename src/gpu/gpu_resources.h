@@ -256,7 +256,9 @@ struct UploadedBuffers
     // here so the pass-1 commands stay intact for the first draw. Triangles
     // only; edges and the proxy have no rescue segment.
     size_t rescueTriangleCommandIndex() const { return 2 * geometryCount + 1; }
-    size_t commandCount() const { return 3 * geometryCount + 2; }
+    // Full command array: G triangles + G edges + 1 proxy + G rescue
+    // triangles = 3G+1 entries (the last rescue entry is index 3G).
+    size_t commandCount() const { return 3 * geometryCount + 1; }
     // Count buffer: [0..G) pass-1 visible counts, [G..2G) rescue counts
     // (initialised from the pass-1 counts before the rescue cull so both use
     // the same compact-list slots without overwriting).

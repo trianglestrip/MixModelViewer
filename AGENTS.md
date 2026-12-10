@@ -83,6 +83,10 @@ use the Visual Studio generator.
 - Per-frame reset: a reset compute shader zeroes only the field the cull
   shader mutates (`commands[g].instanceCount`). Doing it on the CPU stalls the
   pipeline on the in-flight draw.
+- Command layout: `[0..G)` triangles, `[G..2G)` edges, `[2G]` proxy,
+  `[2G+1..3G+1)` rescue triangles; `commandCount() = 3G+1` is the exact
+  allocation. Never read back more (an oversized `glGetBufferSubData` fails
+  with `GL_INVALID_OPERATION` and zeroes the destination).
 - Cull outputs live in an 8-slot ring; the HUD reads a slot whose
   `glFenceSync` has already signalled, so the readback never stalls the loop.
 - Picking: a **1x1** R32UI target with a projection skewed onto the cursor
@@ -93,9 +97,10 @@ use the Visual Studio generator.
   instance stages. `UfbxThreadPool` bridges ufbx's own thread pool to
   `std::thread`.
 - Correctness gate: `fvm_viewer --validate` asserts that the per-geometry
-  visible counts agree with the indirect draw commands and that no geometry
-  overflows its compact list. Run it after any change to the cull or reset
-  path.
+  visible counts agree with the indirect draw commands, that no geometry
+  overflows its compact list, and that the edge/proxy/rescue/transparent
+  command segments agree with the triangle segment. Run it after any change
+  to the cull or reset path.
 - Code/comment language: English. User-facing replies: Simplified Chinese.
 
 ## 5. User preferences
@@ -524,6 +529,17 @@ use the Visual Studio generator.
   non-empty 计数/示例。验证：occlusion_walls 重转 =>
   `geometry names: 1/1 non-empty e.g. ['Cube']`；旧 stress_310k 仍
   0/1；新资产 `--validate` 双 PASS；gates 8/8、frame-hash 不变。
+
+- 第 63 轮：正确性批量 + S1 同口径 A/B + 64 代理负结果（2026-12-10）。
+  `validateVisibleCounts` 扩展到边/救援/代理/透明命令段；由此发现
+  `commandCount()` 少算一（返回 `3G+2`，实际分配 `3G+1`），越界读取触发
+  `GL_INVALID_OPERATION` 导致校验读回全零，已修为 `3G+1`。HUD Hierarchy
+  缓存改为 path+count 键；CLI 未知参数/缺值打印警告；`--orbit-pitch` 钳制
+  到 ±89°。S1_Combined 同口径：默认 cap 59.5 fps（108,361/140,105），
+  `--all-tiles` 47.5 fps（140,105、59.9M tris）；Hi-Z 在该视角剔除 0 tile，
+  说明 S1 是顶点吞吐受限，默认靠 cap 保 60。4x4x4=64 代理盒实验：drawn
+  三角形与 fps 完全不变（大构件 AABB 跨多个 cell），已回退并记录负结果。
+  门禁 8/8、frame-hash `0xbd2e4a53a1eed5a6` 不变。
 
 ## 7. Git workflow
 

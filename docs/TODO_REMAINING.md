@@ -1,10 +1,21 @@
 # TODO / Remaining (recorded 2026-12-07, updated 2026-12-08)
 
-Baseline: `python tools/run_gates.py` = 14/14 PASS, frame-hash `0xbd2e4a53a1eed5a6` (stress_310k, offscreen-default path)。
+Baseline: `python tools/run_gates.py` = 8/8 PASS with the two fixture gates SKIP (14/14 when `assets/output/fixtures/*.fvm` exist), frame-hash `0xbd2e4a53a1eed5a6` (stress_310k, offscreen-default path)。
 
 调度相关的现状与对照 Navisworks 见 `docs/SCHEDULING.md`（本文件仅保留条目式 TODO）。
 
 ## Done (verified slices)
+- Correctness batch 2026-12-10: `validateVisibleCounts` now checks the edge,
+  proxy, rescue and transparent command segments in addition to the triangle
+  segment. This exposed an off-by-one in `commandCount()` (3G+2 vs the 3G+1
+  allocated): the oversized readback failed with GL_INVALID_OPERATION and
+  zeroed the validation data. Fixed. The HUD Hierarchy cache keys on model path
+  + instance count; CLI unknown flags / missing values print
+  `[cli] unknown option or missing value`; `--orbit-pitch` is clamped to the
+  camera's +/-89 deg limit. S1 same-caliber A/B: default cap 59.5 fps
+  (108,361/140,105) vs --all-tiles 47.5 fps (140,105); Hi-Z culls 0 tiles on
+  S1, so it is vertex-throughput bound. 4x4x4 proxies measured identical
+  drawn tris/fps, reverted. Verified: gates 8/8, frame-hash unchanged.
 - Geometry names 2026-12-10: the writer packs `GeometryBuild.name` into the
   property string pool and fills `GeometryEntry.nameOffset/nameLength`; old
   files keep 0/0 and read an empty name. `fvm_sanity.py` prints the non-empty
@@ -58,7 +69,7 @@ over-budget scenes. No LOD (user decision). VRAM cost +52 B/instance
 pipeline, geometry chunk LRU/VRAM budget, selection completeness; optional
 instance-attribute compression (q -> mat3) for more vertex headroom.
 
-### (1) End-to-end texture pipeline (PARTIAL: format first step done)
+### (1) End-to-end texture pipeline (PARTIAL: only converter extraction blocked)
 - [x] Format/loader first step (2026-12-08): optional sections `kSectionUvRanges=18` / `kSectionUvs=19` / `kSectionMaterialTable=20`; `GeometryView` gains `uvs/uvCount/materialId` (material id stored in `GeometryEntry.pad0`); `Model` accessors `hasUvs/uvRanges/uvData/materialData/materialCount`; writer support via `GeometryBuild.uvs/materialId` and `ModelBuild.materials`. Old files load unchanged (sections absent) and the converter does not write them yet, so gates and frame-hash are unaffected. Round-trip verified with a standalone temp test (write -> open -> check UV range/value, material table, per-geometry material id, geometry without UVs) - all checks PASS.
 
 - [x] Converter writes UVs/materials (2026-12-08): `GeometryBuild.uvs` is filled from ufbx `vertex_uv` per corner (swapped with the winding flip, carried through material/spatial splits, copied in `quantizeMesh`); `ModelBuild.materials` gets one record per distinct face color with `GeometryBuild.materialId` referencing it (entry 0 = default). The geometry dedup hash/equality now include UVs so UV seams cannot be merged. Evidence: `ferrari.fbx` reconverts with `[fbx2fvm] materials: 16 (from face colors)`, 51 geometries; `ferrari.fvm` (24.1 MB) loads offscreen in `fvm_viewer` and renders (`[verify] depth-hash=0xb1ed120349194786`), and offscreen gates stay 7/7 with `stress_310k` frame-hash `0xbd2e4a53a1eed5a6` unchanged.
@@ -215,6 +226,6 @@ Derived from `docs/SCHEDULING.md` “对齐 Navisworks：劣势/差距”。用�
 - Model-selection refit (2026-12-09): `fitViewDistance` grew by `1/cos(pitch)`, which diverges near the pole - selecting a model while pitched up threw the camera very far away. The pitch factor is now clamped to 5x: fit at 89° is 34.158 vs 6.832 at 0° (ratio 5.00) instead of ~57x.
 - Offscreen testing (2026-12-08): `--offscreen` creates a pbuffer context instead of a window (no HUD, no input pump), for background/CI runs. Verified: stress_310k `--all-tiles --benchmark 3 --frame-hash --no-hud --offscreen` => `depth-hash=0xbd2e4a53a1eed5a6` (same as the windowed baseline), 65.4 fps offscreen. `tools/run_gates.py` now appends `--offscreen` to every gate command: whole suite runs without a window and still reports 6/6 PASS with frame-hash `0xbd2e4a53a1eed5a6`.
 - Transparency two-pass (2026-12-09): ferrari alpha was present at all three layers (instance colors, triColors, materials; 9/51 geometries transparent) but dropped at render: AlphaBlend defaulted off, the vertex stage let material RGBA wholly override instance color, and the fragment stage ignored triColor/texture alpha. Now: upload-time per-geometry classification (`classifyTransparency`), opaque runs first with depth writes on, transparent geometries far-to-near by geometry center with blend on and depth writes off (incl. rescue segment); alpha = instance x material x triColor x texture. `AlphaBlend` defaults on; `--no-alpha-blend` restores the legacy opaque path bit-identically (ferrari depth-hash `0xb1ed120349194786`). Default ferrari: depth `0xd682b5546839de6a`, color `0x1fd47975257d1f2a`. Limits: per-geometry (not per-instance) sorting, mixed-alpha geometries classified whole, no feature edges on transparent geometries. Evidence: BENCHMARK §51.
-- Deep-review deferred items (2026-12-09, §52 fixed the rest): FVM reader does not bounds-check section sizes against header counts or uint64 offset overflow (corrupt files can read out of the mapping instead of erroring); HUD Hierarchy/SceneGraph cache keyed only by instanceCount (same-count model switch shows stale tree; H/Iso buttons deref pipeline without guard); `--pick-test` passes on full miss (drift-only); interaction LOD proxy draws transparent geometries as opaque solid boxes (temporary during drag); bindless buffers/textures are deleted without making them non-resident first; per-frame tile priority sort runs even when fully resident and unchanged; MRT transparent pass blends only attachment 0 semantics (normal/velocity overwritten after glass); validate checks only the main command segment (edge/rescue/proxy/transparent segments unchecked); patchCmdBuf does synchronous readbacks per chunk load; VRAM over-budget permanently rewrites the global feature config across models; geometry names are now serialized (2026-12-10); `--orbit-pitch` unclamped (NaN at exactly ±90); CLI silently swallows unknown flags / missing values; vertex colors and embedded textures are dropped by the converter without per-material warnings.
+- Deep-review deferred items (2026-12-09, §52 fixed the rest; 2026-12-10 batch fixed several): FVM reader does not bounds-check section sizes against header counts or uint64 offset overflow (corrupt files can read out of the mapping instead of erroring); `--pick-test` passes on full miss (drift-only); interaction LOD proxy draws transparent geometries as opaque solid boxes (temporary during drag); per-frame tile priority sort runs even when fully resident and unchanged; MRT transparent pass blends only attachment 0 semantics (normal/velocity overwritten after glass); patchCmdBuf does synchronous readbacks per chunk load; VRAM over-budget permanently rewrites the global feature config across models; vertex colors and embedded textures are dropped by the converter without per-material warnings. Fixed 2026-12-10: geometry names serialized; validate covers edge/proxy/rescue segments; HUD Hierarchy/SceneGraph keyed on path + count; bindless buffers made non-resident before delete; `--orbit-pitch` clamped; CLI warns on unknown flags / missing values.
 - No push. Changes are local/uncommitted.
 - Do not break gates/hashes when adding format features (optional sections only).

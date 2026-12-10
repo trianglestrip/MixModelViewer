@@ -12,7 +12,7 @@
 
 | Navisworks 阶段 | 本实现 | 状态 |
 |---|---|---|
-| 准备（细分、清理、拆分） | `fbx2fvm` 抽取 + 退化剔除 + 绕序统一 + 量化（`ARCHITECTURE §6`） | 基本对齐；大网格拆分仍缺 |
+| 准备（细分、清理、拆分） | `fbx2fvm` 抽取 + 退化剔除 + 绕序统一 + 量化 + 索引去重（`ARCHITECTURE §6`） | 基本对齐；`--split-tris` 空间拆分已有，流形优先拆分仍缺 |
 | 加载（流式、异步 IO） | mmap 零拷贝整文件（`ARCHITECTURE §3.3`） | 本地快速路径；out-of-core 未做 |
 | 扁平化（实例列表、BVH） | 扁平实例表 + 物理 Cell 网格 + Morton + tile 表（`ARCHITECTURE §6`） | 已对齐；无 R-tree 层级 |
 | 剔除——视锥 | GPU 两阶段：tile AABB 预 pass + 逐实例 pass（`ARCHITECTURE §8`） | 已对齐 |
@@ -20,7 +20,7 @@
 | 剔除——遮挡 | GPU Hi-Z 最大深度金字塔 + per-tile 代理盒；默认开启（`ARCHITECTURE §5.4`） | 部分对齐；10M 保守收益约 6%，稀疏构件 bbox 级收益有限 |
 | 简化（VBO 池） | 单次 `glMultiDrawElementsIndirect`（`ARCHITECTURE §8`） | 已超越 |
 | 顶点（烘焙变换） | `gl_BaseInstance` + 顶点着色器反量化 | 已超越 |
-| 交互（选择/隐藏/属性） | 1x1 pick FBO、单实例隐藏、扁平属性、多选掩码 + 隔离 | 逐点多选/隔离已对齐；矩形框选/子树见 §2 |
+| 交互（选择/隐藏/属性） | 1x1 pick FBO、单实例隐藏、扁平属性、多选掩码 + 隔离 + 近似框选 + 子树选择 | 已对齐（框选为 AABB 中心近似，精确像素框选见 §2） |
 
 ### 1.2 能力矩阵
 
@@ -38,7 +38,7 @@
 | 渐进式显示 | 导航降细节、静止回填 | 优先级流入预算 + 交互代理降载 + 静止全量恢复 | 已对齐 |
 | 加载 | 懒加载块、预测性 IO | 整文件 mmap | 本地快；out-of-core 缺 |
 | 属性 | 64 KB 块、遍历顺序 | 属性 blob 随 tile 序置换；source_mesh 自检 | 已对齐；分页就绪 |
-| 选择/隐藏/隔离 | 树语义、隔离集、多选 | 多选掩码、隔离、隐藏、单实例 pick | 逐点多选/隔离已对齐；框选/子树缺 |
+| 选择/隐藏/隔离 | 树语义、隔离集、多选 | 多选掩码、隔离、隐藏、单实例 pick、Shift+LMB 近似框选、SceneGraph 子树 S/H/Iso | 逐点多选/隔离/子树已对齐；精确像素框选仍缺 |
 | 剖切/测量/碰撞 | 产品功能 | 无 | 超出渲染器范围；剖切列 P2 |
 
 ## 2. 差距清单（P0/P1/P2）
@@ -50,13 +50,13 @@
 | **P0** | **V 项遮挡回流** —— 已落地（第 26 轮） | Hi-Z `tileVisible` 经 8 槽 staging 环（WGL 解析 `glCopyBufferSubData`）非阻塞回流；调度两趟遍历，mask!=0 先、mask==0 后 | **只重排不丢弃**，回填始终覆盖全模型；导航期 V 项仍由视锥优先级 0 覆盖；allVisible 短路帧掩码全零只损失一次排序 | 无格式改动；详见 `BENCHMARK §33` |
 | **P0** | **渲染级降载** —— 已落地（第 27 轮） | 交互帧（idle<300 ms）低于 `--lod-proxy-px`（默认 2.0）的实例路由到共享代理列表，第二条 MDI 绘制单位立方体；静止帧恢复全量 | 降精度不减内容；`renderPick` 永不降级；静止图像位级不变（`--frame-hash` 同哈希） | 无格式改动；详见 `BENCHMARK §34` |
 | **P1** | 显示模式切换 —— 已落地（第 35 轮） | `gpu::DisplayMode`：Shaded / Wireframe（`glPolygonMode GL_LINE`）/ Mono（`uMono` 中性 albedo）；`--display` + HUD 单选；特征边为独立叠加开关 | 纯输出端状态：不改 FVM、剔除与调度；线框自动跳过特征边叠加 | 无格式改动；详见 `BENCHMARK §42` |
-| **P1** | 多选 / 选择集 / 隔离 —— 部分落地（第 36 轮） | per-instance uint 掩码 SSBO（binding 11），仅在选择变化时上传；fragment 按实例 id 做高亮 tint，cull 按 `uIsolate` 丢弃非选中；点击替换、Ctrl+点击切换、`I` 隔离、`C` 清空、`H` 隐藏选中；`--isolate-test` 门禁 | 矩形框选与子树选择仍开放（需全尺寸 id pass、转换器节点路径）；选择集持久化未做 | 详见 `BENCHMARK §43` |
+| **P1** | 多选 / 选择集 / 隔离 —— 已落地（第 36 轮 + 第 39/43 轮） | per-instance uint 掩码 SSBO（binding 11）；点击替换、Ctrl+点击切换、`I` 隔离、`C` 清空、`H` 隐藏选中；Shift+LMB 近似框选（投影 AABB 中心）；SceneGraph 子树 S/H/Iso；`--isolate-test` 门禁 | 精确像素级框选（全尺寸 id pass）与选择集持久化仍开放 | 详见 `BENCHMARK §43` |
 | **P1** | SSAO / 环境光遮蔽 —— 已落地（第 37 轮） | 深度-only：`ssao.comp.glsl` 重建世界坐标/法线，8 样本 R8 AO；全屏三角形以 `DST_COLOR/ ZERO` 乘到帧缓冲（无离屏颜色）；`captureDepth` 与 Hi-Z 共用深度拷贝；`--ssao`、`--ssao-radius`（默认 0.6 m） | 世界半径按 `r*pixelScale/d` 换算像素，近强远淡；MSAA 下关闭；`--ssao-test` 门禁 | 详见 `BENCHMARK §44` |
-| **P1** | 逐面材质 / 纹理（完整渲染模式） | 实例颜色取首个材质 base color；无纹理 | 按材质分片几何（face group → sub-geometry）；纹理需 atlas/bindless 材质表；dedup 键需纳入材质 id | 影响几何分段与去重键 |
-| **P1** | 大网格拆分 | tile 粒度受单个大网格限制 | 先流形拆分再空间拆分，使真实 CAD 资产的 tile AABB 保持紧致 | 转换器；边抽取可复用邻接分析 |
+| **P1** | 逐面材质 / 纹理（完整渲染模式） —— 已落地（格式/GPU/压缩/驻留） | 转换器按 `face_material` 拆片并写材质表；UV + 材质 + 纹理 section（18–22）；RGBA8/zlib/BC1/BC7、mipmap、双池、逐层 LRU、VRAM 预算、UV slab 驻留全部接通；dedup 键含 UV | 仅剩转换器从 FBX 提取内嵌纹理：本地无带内嵌纹理的资产、无 PNG/JPEG 解码器（阻塞，需资产或解码器决策） | 详见 `TODO (1)`、`BENCHMARK §68` |
+| **P1** | 大网格拆分 | `--split-tris` 八叉树空间拆分已有；流形优先拆分仍缺 | 先流形拆分再空间拆分，使真实 CAD 资产的 tile AABB 保持紧致 | 转换器；边抽取可复用邻接分析 |
 | **P1** | 预测性 IO / out-of-core | 整文件 mmap；无按需分页、无轨道预测 | 几何/属性已按 tile 序落盘；差分段容器 + 轨道预测（下一视角 tile 提前 IO） | 需目标 GPU 内存上限场景验证 |
 | **P1** | **`--target-fps` 默认 60** —— 已落地（第 25 轮） | 默认 60；死区 = `0.78/0.63 × 1000/fps`，60 fps 精确复现旧 13.0/10.5 ms | 帧时 AIMD 退役；`--no-target-fps`/`--target-fps 0` 回退固定死区 | 无结构改动；见 `BENCHMARK §32` |
-| **P2** | 排序透明 | 近似 alpha 混合，深度写入开启，无排序 | 两 pass：不透明 MDI + 透明子集按 tile 眼距序提交；先实测透明实例占比 | 当前资产大多 alpha=1 |
+| **P2** | 排序透明 | 两趟绘制已落地（第 42 轮）：不透明深度写开 → 透明按几何中心远到近 blend、深度写关；alpha = 实例×材质×三色×贴图 | 同几何实例仍按 compact 顺序，逐实例排序开放 | 见 `BENCHMARK §51` |
 | **P2** | 剖切（Section planes） | 无 | `gl_ClipDistance` + cull 每 tile AABB-平面测试；pick/属性不受影响 | 若产品化则移出非目标 |
 | **P2** | 背景 / 雾 / 光源控制 —— 部分落地（第 38 轮） | `--bg <r> <g> <b>` 控制 clear color，`--light-dir` / `--light-intensity` 驱动 PBR 主光 uniform；HUD 提供取色器与滑杆 | 雾（大气深度衰减）仍开放；纯 cosmetic，深度哈希不受影响 | 详见 `BENCHMARK §45` |
 | **P2** | 驱逐不回收显存 | 驱逐只停用激活；GL 缓冲全量常驻 | tile 级缓冲池 + 驻留 LRU，属 out-of-core | P1 out-of-core |
@@ -106,14 +106,35 @@
 | 多选掩码 + 隔离（`--isolate-test` 门禁） | 第 36 轮 | `BENCHMARK §43` |
 | 深度-only SSAO（`--ssao` + `--ssao-test` 门禁） | 第 37 轮 | `BENCHMARK §44` |
 | 背景色 / 主光控制（`--bg`、`--light-dir`/`--light-intensity`） | 第 38 轮 | `BENCHMARK §45` |
+| rebase 合并 + 边/三色/scene node 段（13–17） | 第 39 轮 | `BENCHMARK §47` |
+| sustained cost cap（不采用 LOD） | 第 40 轮 | `BENCHMARK §48` |
+| per-instance attribute gather | 第 41 轮 | `BENCHMARK §49` |
+| 透明两趟绘制（几何远到近） | 第 42 轮 | `BENCHMARK §51` |
+| 双路深审修复 + 大模型测试集 | 第 43 轮 | `BENCHMARK §52` |
+| 索引去重（顶点吞吐 +34–50%） | 第 44 轮 | `BENCHMARK §57` |
+| cost-weighted budget 默认 + tile 粒度研究 | 第 45 轮 | `BENCHMARK §58` |
+| 文件级解耦（main/pipeline/converter） | 第 46–48 轮 | `BENCHMARK §59–61` |
+| Signal/slot 事件解耦 | 第 49 轮 | `BENCHMARK §62` |
+| `fbx_viewer` 更名/UI/操作器/材质 | 第 50–53 轮 | `BENCHMARK §62–67` |
+| models 目录扁平化与小件清理 | 第 54 轮 | `BENCHMARK §68` |
+| 结构审计后的复用/解耦 | 第 55 轮 | `BENCHMARK §69` |
+| 调度小步（continue/p90） | 第 56 轮 | `BENCHMARK §70` |
+| 透明几何绘制合并（1 次 MDI） | 第 57 轮 | `BENCHMARK §71` |
+| 子 tile 激活（尝试后回退） | 第 58 轮 | `BENCHMARK §72` |
+| gather 记录 48→40 B | 第 59 轮 | `BENCHMARK §73` |
+| 预算单位统一（成本） | 第 60 轮 | `BENCHMARK §74` |
+| 大 tile 数并行排序 | 第 61 轮 | `BENCHMARK §75` |
+| 几何名称序列化 | 第 62 轮 | `BENCHMARK §76`（本轮附带） |
+| validate 全命令段 + S1 A/B + 64 代理负结果 | 第 63 轮 | `BENCHMARK §76` |
 
 **持久决策（不要重新讨论）**
 
 - **WGL 动态解析 `glCopyBufferSubData`**：OSG 3.6.5 的 `GLExtensions`
   不暴露该入口点；解析失败应静默关闭回流，因为这是排序提示而非正确性
   路径。不要为此升级 OSG 或引入 GL loader。
-- **reset 派发规模 = `max(commandCount, tileCount)`，`commandCount = 2*G+1`**：
-  命令数组为 `[0..G)` 三角形、`[G..2G)` 边、`[2G]` 代理盒；漏掉任一尾部
+- **reset 派发规模 = `max(commandCount, tileCount)`，`commandCount = 3*G+2`**：
+  命令数组为 `[0..G)` 三角形、`[G..2G)` 边、`[2G]` 代理盒、
+  `[2G+1..3G+1)` 救援三角形；漏掉任一尾部
   命令都会让它的 `instanceCount` 永不清零、逐帧累加。新的代理/边命令一律
   经 `UploadedBuffers::proxyCommandIndex()` / `commandCount()` 取址。
 - **legacy 激活 SSBO = `max(tileCount, maxTileId + 1)`**：无 tile 表文件
