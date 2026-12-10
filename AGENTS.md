@@ -498,6 +498,11 @@ use the Visual Studio generator.
   hitos 真实 MDI 204→84、draw 0.231→0.075 ms；ferrari 11→7、0.094→0.063 ms；
   ferrari 帧哈希逐位不变，门禁 14/14。
 
+- 第 58 轮：子 tile 激活（尝试后回退，2026-12-10，`BENCHMARK §72`）。
+  按 tile 前缀长度门控实例；1M 上 active 428,608 → 418,880（−2.3%），fps
+  持平，cull 派发开销抵消收益。另发现 MX550 驱动对 cull 快速路径的等价重构
+  敏感（300752 → 299800），故整项回退；门禁 14/14、帧哈希恢复。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
