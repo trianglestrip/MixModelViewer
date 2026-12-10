@@ -846,6 +846,8 @@ void viewer::ViewerApp::run()
                 FVM_SCOPED_TIMER("render");
                 const gpu::Pipeline::PbrStyle pbr{pbrRoughness, pbrMetalness};
                 pipeline->setLighting(lightDirection, lightIntensity);
+                pipeline->setFog(fogEnabled, fogStart, fogEnd, fogColor);
+                pipeline->setClipPlane(clipEnabled, clipAxis, clipValue, clipInvert);
                 // Cross-module residency priority: instance chunk loading
                 // follows the scheduler's tile order (screen priority).
                 pipeline->setTileLoadPriority(&scheduler->tilePriorities());

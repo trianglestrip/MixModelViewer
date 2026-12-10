@@ -94,7 +94,13 @@ uniform uint  uUseBindlessBuffers;
 
 uniform vec4 uFrustum[6];
 uniform uint uDisableFrustum;
-uniform uint uHasTiles;        // 1 = tile table present, 0 = legacy path
+uniform uint uHasTiles;
+// Section plane (roadmap P2): reject instances whose whole world sphere is on
+// the removed side. The fragment stage discards the remaining clipped pixels.
+uniform uint uClipEnabled;
+uniform vec3 uClipAxis;
+uniform float uClipValue;
+uniform uint uClipInvert;        // 1 = tile table present, 0 = legacy path
 uniform uint uAllVisible;      // 1 = the whole scene is inside the frustum,
 uniform uint uRetestOccluded; // 1 = second pass: process only Hi-Z-occluded tiles
                                //     tile gating is skipped in phase 2
@@ -188,6 +194,11 @@ void appendVisible(const InstanceRecord inst, uint i)
             }
         }
         if (!inside) return;
+    }
+
+    if (uClipEnabled != 0u) {
+        const float c = dot(worldCenter, uClipAxis) - uClipValue;
+        if (uClipInvert != 0u ? (c < -radius) : (c > radius)) return;
     }
 
     uint g = inst.geometryId;

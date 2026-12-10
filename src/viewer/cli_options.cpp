@@ -114,6 +114,33 @@ void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& feat
         }
         else if (arg == "--light-intensity" && i + 1 < argc)
             opt.lightIntensity = static_cast<float>(std::atof(argv[++i]));
+        else if (arg == "--fog" && i + 2 < argc)
+        {
+            opt.fogEnabled = true;
+            opt.fogStart = static_cast<float>(std::atof(argv[++i]));
+            opt.fogEnd = static_cast<float>(std::atof(argv[++i]));
+        }
+        else if (arg == "--fog-color" && i + 3 < argc)
+        {
+            opt.fogColor[0] = static_cast<float>(std::atof(argv[++i]));
+            opt.fogColor[1] = static_cast<float>(std::atof(argv[++i]));
+            opt.fogColor[2] = static_cast<float>(std::atof(argv[++i]));
+        }
+        else if (arg == "--no-fog") opt.fogEnabled = false;
+        else if (arg == "--clip-axis" && i + 1 < argc)
+        {
+            const std::string axis = argv[++i];
+            opt.clipEnabled = true;
+            opt.clipAxis = (axis == "y" || axis == "Y") ? 1
+                         : (axis == "z" || axis == "Z") ? 2 : 0;
+        }
+        else if (arg == "--clip-value" && i + 1 < argc)
+        {
+            opt.clipEnabled = true;
+            opt.clipValue = static_cast<float>(std::atof(argv[++i]));
+        }
+        else if (arg == "--clip-invert") opt.clipInvert = true;
+        else if (arg == "--no-clip") opt.clipEnabled = false;
         else if (!arg.empty() && arg[0] != '-')
         {
             // Positional: the model file (first one wins).

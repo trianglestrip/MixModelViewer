@@ -42,6 +42,18 @@ struct CliOptions
     vec3 backgroundColor = {0.055f, 0.065f, 0.085f};
     float lightDirection[3] = {0.45f, 0.8f, 0.35f};
     float lightIntensity = 2.6f;
+    // Distance fog (roadmap P2). Disabled by default; --fog <start> <end>.
+    bool fogEnabled = false;
+    float fogStart = 50.0f;
+    float fogEnd = 200.0f;
+    float fogColor[3] = {0.055f, 0.065f, 0.085f};
+    // Section plane (roadmap P2). Disabled by default; --clip-axis x|y|z
+    // enables it, --clip-value sets the world coordinate, --clip-invert flips
+    // which side is removed.
+    bool clipEnabled = false;
+    int clipAxis = 0;
+    float clipValue = 0.0f;
+    bool clipInvert = false;
     // Test hook: drive the exact same deferred HUD-click load path with a
     // real mouse omitted. After `--after` seconds the frame loop queues
     // `--switch-to <path>` through requestModelLoad(), so a headless/CI run

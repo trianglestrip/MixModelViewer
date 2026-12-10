@@ -209,6 +209,18 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
         if (sp.uPixelScale >= 0) g->glUniform1f(sp.uPixelScale, _pixelScale);
         if (sp.uCameraPosCull >= 0)
             g->glUniform3fv(sp.uCameraPosCull, 1, _lastCameraPos);
+        if (sp.uClipEnabledCull >= 0)
+            g->glUniform1ui(sp.uClipEnabledCull, _clipEnabled ? 1u : 0u);
+        if (sp.uClipAxisCull >= 0)
+        {
+            const float axis[3] = {_clipAxis == 0 ? 1.0f : 0.0f,
+                                   _clipAxis == 1 ? 1.0f : 0.0f,
+                                   _clipAxis == 2 ? 1.0f : 0.0f};
+            g->glUniform3fv(sp.uClipAxisCull, 1, axis);
+        }
+        if (sp.uClipValueCull >= 0) g->glUniform1f(sp.uClipValueCull, _clipValue);
+        if (sp.uClipInvertCull >= 0)
+            g->glUniform1ui(sp.uClipInvertCull, _clipInvert ? 1u : 0u);
         if (sp.uProxyCmdIndex >= 0)
             g->glUniform1ui(sp.uProxyCmdIndex,
                             proxyActive

@@ -276,8 +276,14 @@ void ViewerApp::testValidate()
 
     // Hide one instance and check that the visible count drops by one.
     // A stale instance count would keep the old value and the draw would
-    // still submit the hidden instance.
-    if (ok && model.instanceCount() > 0)
+    // still submit the hidden instance. A section plane can remove the
+    // chosen victim, so the drop check is skipped while clipping is active
+    // (the cull-output consistency check above still runs).
+    if (clipEnabled)
+    {
+        std::printf("[validate] hide-instance SKIP (section plane active)\n");
+    }
+    else if (ok && model.instanceCount() > 0)
     {
         const uint32_t victim = static_cast<uint32_t>(model.instanceCount() / 2);
         pipeline->setVisible(victim, false, g);

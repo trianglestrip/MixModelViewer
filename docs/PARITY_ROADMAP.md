@@ -57,8 +57,8 @@
 | **P1** | 预测性 IO / out-of-core | 整文件 mmap；无按需分页、无轨道预测 | 几何/属性已按 tile 序落盘；差分段容器 + 轨道预测（下一视角 tile 提前 IO） | 需目标 GPU 内存上限场景验证 |
 | **P1** | **`--target-fps` 默认 60** —— 已落地（第 25 轮） | 默认 60；死区 = `0.78/0.63 × 1000/fps`，60 fps 精确复现旧 13.0/10.5 ms | 帧时 AIMD 退役；`--no-target-fps`/`--target-fps 0` 回退固定死区 | 无结构改动；见 `BENCHMARK §32` |
 | **P2** | 排序透明 | 已落地：两趟绘制（第 42 轮）+ 逐实例远到近 GPU 排序（第 65 轮，512 条/几何上限）；alpha = 实例×材质×三色×贴图 | >512 可见实例的透明几何退化为 compact 顺序；救援段仍不排序 | 见 `BENCHMARK §51/§78` |
-| **P2** | 剖切（Section planes） | 无 | `gl_ClipDistance` + cull 每 tile AABB-平面测试；pick/属性不受影响 | 若产品化则移出非目标 |
-| **P2** | 背景 / 雾 / 光源控制 —— 部分落地（第 38 轮） | `--bg <r> <g> <b>` 控制 clear color，`--light-dir` / `--light-intensity` 驱动 PBR 主光 uniform；HUD 提供取色器与滑杆 | 雾（大气深度衰减）仍开放；纯 cosmetic，深度哈希不受影响 | 详见 `BENCHMARK §45` |
+| **P2** | 剖切（Section planes） | 已落地（第 66 轮）：轴对齐剖切面（X/Y/Z + value + invert），fragment discard + cull 实例球剔除；`--clip-axis/--clip-value/--clip-invert` + HUD | 任意法线平面仍开放；pick/属性不受影响 | 见 `BENCHMARK §79` |
+| **P2** | 背景 / 雾 / 光源控制 —— 已落地 | `--bg`、`--light-dir/--light-intensity`；距离雾 `--fog <start> <end>` + `--fog-color`（第 66 轮）；HUD 提供取色器/滑杆 | 纯 cosmetic：雾不改变深度哈希，剖切会改变 | 详见 `BENCHMARK §45/§79` |
 | **P2** | 驱逐不回收显存 | 驱逐只停用激活；GL 缓冲全量常驻 | tile 级缓冲池 + 驻留 LRU，属 out-of-core | P1 out-of-core |
 
 排序依据：视觉影响优先（边线/AA > 显示模式/交互语义 > 工作量或收益未证实项）；

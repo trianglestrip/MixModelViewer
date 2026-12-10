@@ -177,6 +177,25 @@ void ViewerApp::drawStatisticsPanel()
     ImGui::ColorEdit3("Background", &backgroundColor.x,
                       ImGuiColorEditFlags_NoInputs);
     ImGui::SliderFloat("Light intensity", &lightIntensity, 0.0f, 6.0f, "%.2f");
+    ImGui::Checkbox("Fog", &fogEnabled);
+    if (fogEnabled)
+    {
+        ImGui::SliderFloat("Fog start", &fogStart, 0.0f, 5000.0f, "%.1f");
+        ImGui::SliderFloat("Fog end", &fogEnd, 1.0f, 10000.0f, "%.1f");
+        ImGui::ColorEdit3("Fog color", fogColor, ImGuiColorEditFlags_NoInputs);
+    }
+    ImGui::Checkbox("Section plane", &clipEnabled);
+    if (clipEnabled)
+    {
+        int axis = clipAxis;
+        if (ImGui::RadioButton("X", axis == 0)) clipAxis = 0;
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Y", axis == 1)) clipAxis = 1;
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Z", axis == 2)) clipAxis = 2;
+        ImGui::SliderFloat("Clip value", &clipValue, -10000.0f, 10000.0f, "%.2f");
+        ImGui::Checkbox("Invert", &clipInvert);
+    }
     ImGui::Text("Shading        PBR (GGX+ACES)");
     ImGui::Text("PBR            rough=%.2f metal=%.2f", pbrRoughness, pbrMetalness);
     if (scheduler)

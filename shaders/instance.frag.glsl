@@ -33,6 +33,17 @@ layout(std430, binding = 9) readonly buffer TriColors {
 };
 
 uniform vec3 uCameraPos;
+// Distance fog (roadmap P2): blend toward uFogColor between start and end.
+uniform bool uFogEnabled;
+uniform float uFogStart;
+uniform float uFogEnd;
+uniform vec3 uFogColor;
+// Section plane (roadmap P2): discard the positive side of
+// dot(world, uClipAxis) == uClipValue (inverted by uClipInvert).
+uniform bool uClipEnabled;
+uniform vec3 uClipAxis;
+uniform float uClipValue;
+uniform bool uClipInvert;
 // Key light (roadmap P2 view controls): direction is normalized in the
 // shader, intensity scales the light color. Defaults reproduce the previous
 // hardcoded values exactly.
@@ -117,6 +128,10 @@ vec3 linearToSrgb(vec3 c)
 
 void main()
 {
+    if (uClipEnabled) {
+        const float c = dot(vWorldPos, uClipAxis) - uClipValue;
+        if (uClipInvert ? (c < 0.0) : (c > 0.0)) discard;
+    }
     vec3 Nout = normalize(vNormal);
     if (!gl_FrontFacing) Nout = -Nout;
     vec2 ndc = vClip.xy / max(abs(vClip.w), 1e-6);
@@ -221,6 +236,12 @@ void main()
 
     // Tone map and encode gamma; alpha stays authored sRGB.
     vec3 color = linearToSrgb(acesTonemap(linear));
+
+    if (uFogEnabled) {
+        const float dist = length(vWorldPos - uCameraPos);
+        const float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1e-4), 0.0, 1.0);
+        color = mix(color, uFogColor, f);
+    }
 
     if (selection[vInstanceId] != 0u) {
         color = mix(color, vec3(1.0, 0.65, 0.15), 0.65);

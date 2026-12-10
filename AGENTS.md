@@ -569,6 +569,16 @@ use the Visual Studio generator.
   VRAM +126 KB 数据 +101 KB 偏移表（S1）；门禁 8/8、frame-hash
   `0xbd2e4a53a1eed5a6` 不变（BENCHMARK §78）。
 
+- 第 66 轮：距离雾 + 轴对齐剖切面（2026-12-10）。雾：
+  `--fog <start> <end>` / `--fog-color` / `--no-fog`，fragment 按相机距离
+  mix，深度哈希不变（stress 仍 `0xbd2e4a53a1eed5a6`，颜色
+  `0xa16f75e1a294dc83` → `0xe4175583d32ed2da`）。剖切：
+  `--clip-axis x|y|z` / `--clip-value` / `--clip-invert`，fragment discard
+  正侧 + cull 按实例世界球整体剔除；stress x=0 可见 299,728 → 4,423，
+  深度 `0xd23252c247217858`。HUD 增加 Fog 与 Section plane 控件。
+  `--validate` 在剖切开启时跳过 hide-instance（受害者可能被剖掉，
+  cull-outputs 仍 PASS）。两项默认关；门禁 8/8（BENCHMARK §79）。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

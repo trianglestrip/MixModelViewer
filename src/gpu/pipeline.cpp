@@ -207,6 +207,10 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
         {s.cull, "uLodPx", &s.uLodPx},
         {s.cull, "uPixelScale", &s.uPixelScale},
         {s.cull, "uCameraPos", &s.uCameraPosCull},
+        {s.cull, "uClipEnabled", &s.uClipEnabledCull},
+        {s.cull, "uClipAxis", &s.uClipAxisCull},
+        {s.cull, "uClipValue", &s.uClipValueCull},
+        {s.cull, "uClipInvert", &s.uClipInvertCull},
         {s.cull, "uProxyCmdIndex", &s.uProxyCmdIndex},
         {s.draw, "uProxyDraw", &s.uProxyDraw},
         {s.pick, "uProxyDraw", &s.uProxyDrawPick},
@@ -216,6 +220,14 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
         {s.draw, "uMonoAlbedo", &s.uMonoAlbedo},
         {s.draw, "uLightDir", &s.uLightDir},
         {s.draw, "uLightIntensity", &s.uLightIntensity},
+        {s.draw, "uFogEnabled", &s.uFogEnabled},
+        {s.draw, "uFogStart", &s.uFogStart},
+        {s.draw, "uFogEnd", &s.uFogEnd},
+        {s.draw, "uFogColor", &s.uFogColor},
+        {s.draw, "uClipEnabled", &s.uClipEnabled},
+        {s.draw, "uClipAxis", &s.uClipAxis},
+        {s.draw, "uClipValue", &s.uClipValue},
+        {s.draw, "uClipInvert", &s.uClipInvert},
         {s.cull, "uIsolate", &s.uIsolate},
         {s.draw, "uRoughness", &s.uRoughness},
         {s.draw, "uMetalness", &s.uMetalness},
@@ -311,6 +323,10 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
             {&Pipeline::_uFrustumTile, &SharedPrograms::uFrustumTile},
             {&Pipeline::_uDisableFrustumTile, &SharedPrograms::uDisableFrustumTile},
             {&Pipeline::_uHasTiles, &SharedPrograms::uHasTiles},
+            {&Pipeline::_uClipEnabledCull, &SharedPrograms::uClipEnabledCull},
+            {&Pipeline::_uClipAxisCull, &SharedPrograms::uClipAxisCull},
+            {&Pipeline::_uClipValueCull, &SharedPrograms::uClipValueCull},
+            {&Pipeline::_uClipInvertCull, &SharedPrograms::uClipInvertCull},
             {&Pipeline::_uAllVisible, &SharedPrograms::uAllVisible},
             {&Pipeline::_uRetestOccluded, &SharedPrograms::uRetestOccluded},
             {&Pipeline::_uCommandBase, &SharedPrograms::uCommandBase},
@@ -365,6 +381,14 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
             {&Pipeline::_uMonoAlbedo, &SharedPrograms::uMonoAlbedo},
             {&Pipeline::_uLightDir, &SharedPrograms::uLightDir},
             {&Pipeline::_uLightIntensity, &SharedPrograms::uLightIntensity},
+            {&Pipeline::_uFogEnabled, &SharedPrograms::uFogEnabled},
+            {&Pipeline::_uFogStart, &SharedPrograms::uFogStart},
+            {&Pipeline::_uFogEnd, &SharedPrograms::uFogEnd},
+            {&Pipeline::_uFogColor, &SharedPrograms::uFogColor},
+            {&Pipeline::_uClipEnabled, &SharedPrograms::uClipEnabled},
+            {&Pipeline::_uClipAxis, &SharedPrograms::uClipAxis},
+            {&Pipeline::_uClipValue, &SharedPrograms::uClipValue},
+            {&Pipeline::_uClipInvert, &SharedPrograms::uClipInvert},
             {&Pipeline::_uIsolate, &SharedPrograms::uIsolate},
         };
         for (const UniformCopy& c : uniformCopies) this->*c.dst = s.*c.src;
@@ -822,6 +846,20 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     }
     if (_uLightDir >= 0) g->glUniform3fv(_uLightDir, 1, _lightDir);
     if (_uLightIntensity >= 0) g->glUniform1f(_uLightIntensity, _lightIntensity);
+    if (_uFogEnabled >= 0) g->glUniform1i(_uFogEnabled, _fogEnabled ? 1 : 0);
+    if (_uFogStart >= 0) g->glUniform1f(_uFogStart, _fogStart);
+    if (_uFogEnd >= 0) g->glUniform1f(_uFogEnd, _fogEnd);
+    if (_uFogColor >= 0) g->glUniform3fv(_uFogColor, 1, _fogColor);
+    if (_uClipEnabled >= 0) g->glUniform1i(_uClipEnabled, _clipEnabled ? 1 : 0);
+    if (_uClipAxis >= 0)
+    {
+        const float axis[3] = {_clipAxis == 0 ? 1.0f : 0.0f,
+                               _clipAxis == 1 ? 1.0f : 0.0f,
+                               _clipAxis == 2 ? 1.0f : 0.0f};
+        g->glUniform3fv(_uClipAxis, 1, axis);
+    }
+    if (_uClipValue >= 0) g->glUniform1f(_uClipValue, _clipValue);
+    if (_uClipInvert >= 0) g->glUniform1i(_uClipInvert, _clipInvert ? 1 : 0);
 
     bindDrawBuffers(g);
 

@@ -5,6 +5,13 @@ Baseline: `python tools/run_gates.py` = 8/8 PASS with the two fixture gates SKIP
 调度相关的现状与对照 Navisworks 见 `docs/SCHEDULING.md`（本文件仅保留条目式 TODO）。
 
 ## Done (verified slices)
+- Fog + section plane 2026-12-10: `--fog <start> <end>` / `--fog-color`
+  blend the tone-mapped color by camera distance (depth hash unchanged,
+  color hash changes); `--clip-axis x|y|z` / `--clip-value` / `--clip-invert`
+  discard one side in the fragment stage and reject fully clipped instances
+  in the cull pass (stress visible 299,728 -> 4,423 at x=0). HUD controls for
+  both. `--validate` skips hide-instance while clipping is active (the victim
+  may be clipped; cull-outputs still passes). Default off; gates 8/8.
 - Per-instance transparency sort 2026-12-10: `transparent_sort.comp.glsl`
   sorts each transparent geometry's visible gather records far-to-near on the
   GPU (bitonic, 512-record shared-memory cap), writes them to a separate

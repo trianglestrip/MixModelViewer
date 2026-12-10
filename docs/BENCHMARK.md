@@ -3238,3 +3238,41 @@ frame-hash `0xbd2e4a53a1eed5a6` and TAA `0xb30498aa1713d8fe`.
   compact order (still correct, just unsorted).
 - The sort runs every frame; a static camera could reuse the previous order,
   but visibility changes per frame, so the records must be re-read anyway.
+
+
+## 79. 2026-12-10: distance fog + axis-aligned section plane (P2)
+
+### 79.1 Distance fog
+`instance.frag.glsl` blends the tone-mapped color toward `uFogColor` using
+`clamp((dist - start) / (end - start), 0, 1)`. Uniforms are fed from
+`Pipeline::setFog`; CLI `--fog <start> <end>` (enables), `--fog-color r g b`,
+`--no-fog`; HUD has a Fog checkbox, start/end sliders and a color picker.
+Default off, so the baseline image and hashes are unchanged.
+
+Evidence (`stress_310k`, `--all-tiles --benchmark-frames 2 --frame-hash`):
+- baseline: depth `0xbd2e4a53a1eed5a6`, color `0xa16f75e1a294dc83`;
+- `--fog 10 100 --fog-color 1 0 0`: depth **unchanged**
+  `0xbd2e4a53a1eed5a6`, color `0xe4175583d32ed2da`. Fog is a pure fragment
+  blend, so the depth image cannot change.
+
+### 79.2 Section plane
+`--clip-axis x|y|z` enables the plane, `--clip-value <world>` sets its
+position, `--clip-invert` flips the removed side (`--no-clip` disables).
+The fragment stage discards `dot(world, axis) > value` (or `< value` when
+inverted); `cull.comp.glsl` rejects instances whose whole world sphere is on
+the removed side, so clipped geometry does not even enter the compact list.
+HUD has a Section plane checkbox, X/Y/Z radio buttons, a value slider and an
+Invert checkbox. The section is axis-aligned (arbitrary plane normals are a
+future extension).
+
+Evidence (`stress_310k`, `--all-tiles`):
+- `--clip-axis x --clip-value 0`: visible 299,728 -> **4,423**, depth
+  `0xd23252c247217858`, color `0xae6fa2b0adfdf538`;
+- `--validate --all-tiles --clip-axis x --clip-value 0`: cull-outputs PASS
+  (visible=4,423 submitted=4,423); the hide-instance check is SKIP because the
+  plane can remove the chosen victim (cull-output consistency still runs).
+
+### 79.3 Gates
+Both features default off. `run_gates.py` stays 8/8 PASS with frame-hash
+`0xbd2e4a53a1eed5a6` and TAA `0xb30498aa1713d8fe`; the HUD-only paths are
+windowed, so the offscreen suite is unaffected.

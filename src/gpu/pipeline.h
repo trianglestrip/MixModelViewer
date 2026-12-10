@@ -291,6 +291,28 @@ public:
         _lightDir[2] = dir[2];
         _lightIntensity = intensity;
     }
+    // Distance fog (roadmap P2): blends the shaded color toward fogColor
+    // between start and end (world units). Disabled by default, so the
+    // baseline image and hashes are unchanged.
+    void setFog(bool enabled, float start, float end, const float color[3])
+    {
+        _fogEnabled = enabled;
+        _fogStart = start;
+        _fogEnd = end;
+        _fogColor[0] = color[0];
+        _fogColor[1] = color[1];
+        _fogColor[2] = color[2];
+    }
+    // Section plane (roadmap P2): discards world positions on one side of
+    // dot(world, axis) == value. The cull pass rejects instances whose whole
+    // sphere is on the removed side; the fragment stage discards the rest.
+    void setClipPlane(bool enabled, int axis, float value, bool invert)
+    {
+        _clipEnabled = enabled;
+        _clipAxis = axis;
+        _clipValue = value;
+        _clipInvert = invert;
+    }
     // Test hook: min/mean/max of the AO factor texture produced by the most
     // recent render (0 = fully occluded, 1 = open sky). Used by --ssao-test.
     // Unified render targets (forward + post-process / UE-style buffer set).
@@ -385,6 +407,7 @@ private:
         int uTextures0 = -1, uTextures1 = -1, uHasTextures = -1;
         int uRoughness = -1, uMetalness = -1;
         int uLodPx = -1, uPixelScale = -1, uCameraPosCull = -1;
+        int uClipEnabledCull = -1, uClipAxisCull = -1, uClipValueCull = -1, uClipInvertCull = -1;
         int uProxyCmdIndex = -1;   // cull: proxy command slot, 0xFFFFFFFFu = off
         int uProxyDraw = -1;       // draw: 0 = proxy pass, -1 = full pass
         int uProxyDrawPick = -1;   // pick program copy of uProxyDraw
@@ -393,6 +416,8 @@ private:
         int uMono = -1;            // draw: 1 = neutral albedo (monochrome mode)
         int uMonoAlbedo = -1;      // draw: monochrome albedo value
         int uLightDir = -1, uLightIntensity = -1;
+        int uFogEnabled = -1, uFogStart = -1, uFogEnd = -1, uFogColor = -1;
+        int uClipEnabled = -1, uClipAxis = -1, uClipValue = -1, uClipInvert = -1;
         int uIsolate = -1;         // cull: 1 = draw only selected instances
         // Hi-Z uniforms.
         int uHizDepth = -1, uHizOut = -1, uHizSize = -1;
@@ -473,6 +498,14 @@ private:
     float _lastCameraPos[3] = {0.0f, 0.0f, 0.0f};
     float _lightDir[3] = {0.45f, 0.8f, 0.35f};
     float _lightIntensity = 2.6f;
+    bool _fogEnabled = false;
+    float _fogStart = 50.0f;
+    float _fogEnd = 200.0f;
+    float _fogColor[3] = {0.055f, 0.065f, 0.085f};
+    bool _clipEnabled = false;
+    int _clipAxis = 0;
+    float _clipValue = 0.0f;
+    bool _clipInvert = false;
     bool _hizEnabled = false;
     bool _hizRetest = false;
     bool _hizRescue = false;
@@ -571,6 +604,7 @@ private:
     int _uFrustumTile = -1;
     int _uDisableFrustumTile = -1;
     int _uHasTiles = -1;
+    int _uClipEnabledCull = -1, _uClipAxisCull = -1, _uClipValueCull = -1, _uClipInvertCull = -1;
     int _uAllVisible = -1;
     int _uRetestOccluded = -1;
     int _uCommandBase = -1;
@@ -617,6 +651,8 @@ private:
     int _uMonoAlbedo = -1;
     int _uLightDir = -1;
     int _uLightIntensity = -1;
+    int _uFogEnabled = -1, _uFogStart = -1, _uFogEnd = -1, _uFogColor = -1;
+    int _uClipEnabled = -1, _uClipAxis = -1, _uClipValue = -1, _uClipInvert = -1;
     int _uIsolate = -1;
     bool _isolate = false;
     bool _texturesActive = false;
