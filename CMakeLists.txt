@@ -212,6 +212,7 @@ add_custom_command(TARGET fvm_viewer POST_BUILD
 # -----------------------------------------------------------------------------
 add_executable(fbx_viewer
     src/viewer/fbx_viewer.cpp
+    src/viewer/fbx_bake.cpp
 )
 target_link_libraries(fbx_viewer PRIVATE gl_core viewer_math imgui_core ufbx_lib comdlg32)
 
