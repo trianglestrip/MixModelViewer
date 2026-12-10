@@ -3103,3 +3103,78 @@ Identical drawn triangles. The per-instance transformed AABBs already span
 several cells (large wall/slab meshes), so a tighter grid never isolates
 hidden content. Reverted to the fixed 8-proxy format; the negative result is
 recorded in `fvm_format.h` so it is not retried blindly.
+
+
+## 77. 2026-12-10: manifold-first connected-component split (converter)
+
+### 77.1 Implementation
+`fbx2fvm` gains an opt-in component pass before the spatial (`--split-tris`)
+split. `splitByComponents` builds position adjacency (the corner stream is
+unindexed, so it hashes positions exactly like `finalizeMesh`), unions
+triangles that share an edge, and emits one `RawMesh` per connected shell.
+Pieces keep the source mesh's material and per-triangle colors; `finalizeMesh`
+recomputes feature edges but skips the closed-volume orientation flip (a
+hollow solid's inner shell has negative volume on its own and must not be
+inverted).
+
+Flags:
+- `--manifold-split` (default off; output is byte-identical when off),
+- `--manifold-min-tris <n>` (default 512): smaller shells merge into one
+  `_rest` piece so a mesh of thousands of slivers cannot explode the geometry
+  count,
+- `--manifold-max-pieces <n>` (default 64, 0 = unlimited): caps large shells,
+  leaving one slot for the remainder.
+
+The instance builder already creates one instance per geometry piece with the
+node's full transform, so a split mesh becomes N instances at the same
+translation. Combined path verified: `--manifold-split --split-tris 1000` on
+the GNI city logs `component split: 7 meshes -> +230 pieces` followed by
+`spatial split: 50 source meshes -> 2444 pieces`, and validate passes.
+
+### 77.2 A/B on real assets
+
+**S1_Combined** (same twin FBX, same binary, offscreen, `--all-tiles`):
+
+| camera | build | geometries | instances | tiles | drawn tris | fps |
+|---|---|---:|---:|---:|---:|---:|
+| fit | default | 25,248 | 140,105 | 137 | 59,912,534 | 47.7 |
+| fit | manifold | 25,625 | 155,009 | 152 | 59,912,534 | 47.6 |
+| 0.25x | default | | | | 38,482,708 | 69.5 |
+| 0.25x | manifold | | | | 38,659,130 | 68.5 |
+| 0.1x | default | | | | 14,192,214 | 161.6 |
+| 0.1x | manifold | | | | 14,135,935 | 159.3 |
+
+No gain: S1's IFC tessellation is already per-element. The +10.6% instances
+only add cull work.
+
+**GNI city** (real IFC-derived city model, 50 source meshes):
+
+| build | geometries | instances | drawn tris | fps |
+|---|---:|---:|---:|---:|
+| default | 50 | 50 | 482,089 | 2,408 |
+| manifold (`--manifold-min-tris 12 --manifold-max-pieces 0`) | 280 | 280 | 455,292 | 2,454 |
+
+**Synthetic city block** (3x3 blocks, each building a body + 480 window boxes
+in one mesh; the extreme case):
+
+| build | geometries | instances | drawn tris | fps |
+|---|---:|---:|---:|---:|
+| default | 3 | 81 | 273,300 | 2,436 |
+| manifold (minTris 12) | 881 | 23,787 | 242,688 | 2,201 |
+
+Drawn/vertex work drops 11.2%, but the 0.4 ms frame is dominated by per-draw
+and per-instance overhead, so fps falls. On a geometry-bound frame the 11%
+reduction is the relevant number.
+
+### 77.3 Why the tile AABB does not get tighter
+All pieces of one source mesh share the node transform, so the union of their
+world AABBs is exactly the original mesh AABB. Tile AABBs (built from instance
+AABBs) are therefore unchanged; the benefit is per-instance frustum culling
+only. Tightening tile AABBs would require baking each piece's centroid into
+the instance translation (`t_piece = t_node + R*(c*scale)`), which changes the
+instance builder's mesh->geometry mapping and is left as future work.
+
+Correctness: `--validate --all-tiles` PASS on S1_manifold (155,009 visible),
+GNI manifold (201 visible), city manifold (20,224 visible) and the combined
+GNI build (1,641 visible). With the flag off the occlusion_walls FVM is
+SHA-256-identical to the previous converter output.

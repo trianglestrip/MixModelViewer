@@ -542,6 +542,20 @@ use the Visual Studio generator.
   bindless 纹理（Hi-Z/SSAO/depth）删除前补做 non-resident（缓冲此前已做）。
   门禁 8/8、frame-hash `0xbd2e4a53a1eed5a6` 不变。
 
+- 第 64 轮：转换器流形优先连通分量拆分（2026-12-10）。新增
+  `--manifold-split`（默认关，关闭时输出逐字节不变）、
+  `--manifold-min-tris`（默认 512，小碎片并入 `_rest`）、
+  `--manifold-max-pieces`（默认 64，0=不限）。`splitByComponents` 按共享
+  位置并查集求连通分量，先于 `--split-tris` 八叉树执行；分量重建
+  `finalizeMesh` 时跳过闭合体积定向，避免空心体内壳被翻转。实例构建本就
+  按 piece 展开，故一个网格拆成 N 个同变换实例。实测：S1 25,248→25,625
+  geometries、140,105→155,009 instances，drawn/fps 不变（IFC 已按构件
+  分网格）；GNI 城市 drawn 482,089→455,292（−5.6%）、fps 2,408→2,454；
+  合成城市块 drawn −11.2% 但 0.4 ms 帧由开销主导，fps −9.6%。分量共用
+  实例变换，tile AABB 并集不变，收益只在逐实例视锥剔除；要让 tile AABB
+  变紧需把分量质心烘焙进实例平移（未做）。三资产 validate PASS；
+  `--manifold-split --split-tris 1000` 组合路径 PASS（BENCHMARK §77）。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

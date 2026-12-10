@@ -154,7 +154,7 @@
 |---|---|---|---|
 | 纹理 / 材质管线 | 已落地：UV/材质/纹理 section、RGBA8/zlib/BC1/BC7、mipmap、双池、逐层 LRU、VRAM 预算、UV slab 驻留；`tileCost` 已带材质权重（TODO (1)、PARITY §2 P1） | 成本模型已有材质/纹理权重；纹理驻留参与 VRAM 预算 | 仅剩转换器从 FBX 提取内嵌纹理（阻塞：无资产/解码器） |
 | 排序透明 | 两趟已落地（第 42 轮）：不透明 → 透明（按几何中心远到近，深度写关）；逐实例排序仍开放（PARITY §2） | 透明趟仍跟随激活集，排序粒度是几何而非实例 | 需要时再做逐实例/逐 tile 排序 |
-| 大网格拆分 | 部分：转换器 `--split-tris` 八叉树拆分已有；流形优先拆分 + tile AABB 紧致化仍缺（PARITY §2 P1） | 单个大网格会撑大 tile AABB，使 V/A 优先级失真、视锥/遮挡剔除收益下降 | 先流形拆分，再接空间拆分，使 tile AABB 紧致 |
+| 大网格拆分 | 已落地：`--manifold-split` 连通分量 + `--split-tris` 空间拆分；实测 S1 无收益、GNI 城市 drawn −5.6%（BENCHMARK §77） | 分量共用实例变换，tile AABB 并集不变；仅逐实例视锥剔除受益 | 若需 tile AABB 紧致，把分量质心烘焙进实例平移（未来项） |
 | VRAM cap 验证 | 部分：实例池自动 sizing + 几何 slab；1M 资产 256/512/1024/2048 MB 已验证；大资产 512MB/1GB/2GB 待验证（TODO (3)） | cap 触发时会关闭 Hi-Z/SSAO 并下压 `maxActive`，直接改变遮挡提示与激活上限 | 大资产 cap 验证 + 预算化驻留策略 |
 | LOD | 不采用（用户决策，见 AGENTS §4/§6） | 超预算场景靠 `activeCostCap` + 渐进激活，无低模替代；交互期仍用 AABB 代理盒降载 | 维持现状，定期复核预算策略 |
 | TAA / MRT | 已接线，可选（TODO Arch-3） | **TAA 抖动让 `viewProj` 每帧变化，会令调度每帧重排**（O(T log T)）；已加重排节流缓解，仍需在 77.5k-tile 场景实测 | 在 tinytiles 上对比 TAA 开/关的 sched 时间 |

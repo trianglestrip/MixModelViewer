@@ -96,6 +96,163 @@ std::vector<RawMesh> splitRawMesh(RawMesh src, size_t maxTris)
     return splitRawMeshDepth(std::move(src), maxTris, 0);
 }
 
+// Split by connected components (manifold-first, roadmap P1): a single FBX
+// mesh can contain many disjoint shells (a floor slab with openings, a pipe
+// rack, a whole city block). One instance of that mesh gets one huge AABB, so
+// tile/frustum culling can never reject the hidden shells. Splitting the mesh
+// into connected components before the spatial split gives every piece its own
+// tight AABB (one instance per piece, same transform).
+//
+// Adjacency is by identical positions, matching finalizeMesh (the corner
+// stream is unindexed). Components below minTris are merged into one remainder
+// piece so a mesh made of thousands of slivers cannot explode the geometry
+// count; maxPieces caps the large components (0 = unlimited).
+std::vector<RawMesh> splitByComponents(RawMesh src, size_t minTris, size_t maxPieces)
+{
+    const size_t triCount = src.indices.size() / 3;
+    if (triCount < 2) return {std::move(src)};
+
+    std::unordered_map<std::uint64_t, std::uint32_t> uniquePositions;
+    std::vector<std::uint32_t> posIds(src.indices.size());
+    uniquePositions.reserve(src.indices.size());
+    for (size_t i = 0; i < src.indices.size(); ++i)
+    {
+        const float* p = &src.positions[src.indices[i] * 3];
+        std::uint64_t h = 1469598103934665603ull;
+        for (int c = 0; c < 3; ++c)
+        {
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, &p[c], sizeof(bits));
+            h ^= bits;
+            h *= 1099511628211ull;
+        }
+        const auto inserted = uniquePositions.emplace(
+            h, static_cast<std::uint32_t>(uniquePositions.size()));
+        posIds[i] = inserted.first->second;
+    }
+
+    // Union-find over triangles: two triangles that share an edge belong to
+    // the same connected surface.
+    std::vector<std::uint32_t> parent(triCount);
+    for (size_t t = 0; t < triCount; ++t) parent[t] = static_cast<std::uint32_t>(t);
+    auto find = [&](std::uint32_t x) {
+        while (parent[x] != x)
+        {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        return x;
+    };
+    auto unite = [&](std::uint32_t a, std::uint32_t b) {
+        a = find(a);
+        b = find(b);
+        if (a != b) parent[b] = a;
+    };
+    std::unordered_map<std::uint64_t, std::uint32_t> edgeOwner;
+    edgeOwner.reserve(triCount * 2 + 16);
+    for (size_t t = 0; t < triCount; ++t)
+    {
+        for (int e = 0; e < 3; ++e)
+        {
+            std::uint32_t a = posIds[t * 3 + e];
+            std::uint32_t b = posIds[t * 3 + (e + 1) % 3];
+            if (a > b) std::swap(a, b);
+            const std::uint64_t key = (static_cast<std::uint64_t>(a) << 32) |
+                                      static_cast<std::uint64_t>(b);
+            const auto inserted = edgeOwner.emplace(key, static_cast<std::uint32_t>(t));
+            if (!inserted.second) unite(static_cast<std::uint32_t>(t), inserted.first->second);
+        }
+    }
+
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> groups;
+    groups.reserve(triCount);
+    for (size_t t = 0; t < triCount; ++t)
+        groups[find(static_cast<std::uint32_t>(t))].push_back(static_cast<std::uint32_t>(t));
+    if (groups.size() <= 1) return {std::move(src)};
+
+    std::vector<std::vector<std::uint32_t>> comps;
+    comps.reserve(groups.size());
+    for (auto& kv : groups) comps.push_back(std::move(kv.second));
+    // Deterministic order: largest first, ties by first triangle.
+    std::sort(comps.begin(), comps.end(), [](const auto& a, const auto& b) {
+        if (a.size() != b.size()) return a.size() > b.size();
+        return a.front() < b.front();
+    });
+
+    std::vector<std::vector<std::uint32_t>> pieces;
+    std::vector<std::uint32_t> remainder;
+    size_t largeCount = 0;
+    for (const auto& c : comps)
+        if (c.size() >= minTris) ++largeCount;
+    size_t keepLarge = maxPieces == 0 ? largeCount : std::min(maxPieces, largeCount);
+    // Leave one slot for the remainder when small/overflow components exist,
+    // so the cap is the real piece count, not cap+1.
+    if (maxPieces > 0 && keepLarge == maxPieces &&
+        (largeCount > keepLarge || largeCount < comps.size()))
+        keepLarge = maxPieces - 1;
+    for (size_t c = 0; c < comps.size(); ++c)
+    {
+        const bool large = comps[c].size() >= minTris;
+        if (large && pieces.size() < keepLarge) pieces.push_back(std::move(comps[c]));
+        else remainder.insert(remainder.end(), comps[c].begin(), comps[c].end());
+    }
+    if (!remainder.empty()) pieces.push_back(std::move(remainder));
+    if (pieces.size() <= 1) return {std::move(src)};
+
+    auto buildPiece = [&](const std::vector<std::uint32_t>& tris, size_t pieceIndex,
+                          bool isRemainder) {
+        RawMesh out;
+        out.name = src.name + (isRemainder ? "_rest" : "_c" + std::to_string(pieceIndex));
+        out.materialIndex = src.materialIndex;
+        out.degenerate = 0;
+        out.flipped = 0;
+        out.min[0] = out.min[1] = out.min[2] = 1e30f;
+        out.max[0] = out.max[1] = out.max[2] = -1e30f;
+        out.indices.reserve(tris.size() * 3);
+        for (uint32_t t : tris)
+        {
+            const std::uint32_t base = static_cast<std::uint32_t>(out.positions.size() / 3);
+            for (int k = 0; k < 3; ++k)
+            {
+                const std::uint32_t idx = src.indices[t * 3 + k];
+                for (int c = 0; c < 3; ++c)
+                {
+                    const float v = src.positions[idx * 3 + c];
+                    out.positions.push_back(v);
+                    out.normals.push_back(src.normals[idx * 3 + c]);
+                    out.min[c] = std::min(out.min[c], v);
+                    out.max[c] = std::max(out.max[c], v);
+                }
+                if (idx * 2 + 1 < src.uvs.size())
+                {
+                    out.uvs.push_back(src.uvs[idx * 2 + 0]);
+                    out.uvs.push_back(src.uvs[idx * 2 + 1]);
+                }
+                else
+                {
+                    out.uvs.push_back(0.0f);
+                    out.uvs.push_back(0.0f);
+                }
+                out.indices.push_back(base + static_cast<std::uint32_t>(k));
+            }
+            if (t < src.triColors.size()) out.triColors.push_back(src.triColors[t]);
+            if (t < src.triMaterial.size()) out.triMaterial.push_back(src.triMaterial[t]);
+        }
+        // The source mesh was already oriented as a whole; re-running the
+        // closed-volume flip per component would invert cavity shells (a
+        // hollow solid's inner shell has negative volume on its own). Only
+        // rebuild the feature edges.
+        finalizeMesh(out, /*fixOrientation=*/false);
+        return out;
+    };
+
+    std::vector<RawMesh> out;
+    out.reserve(pieces.size());
+    for (size_t p = 0; p < pieces.size(); ++p)
+        out.push_back(buildPiece(pieces[p], p, p + 1 == pieces.size()));
+    return out;
+}
+
 // Split by per-triangle material index (per-face material). Preserves
 // material grouping so each resulting geometry maps to one material color.
 std::vector<RawMesh> splitByMaterial(RawMesh src)
@@ -295,7 +452,7 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
 
 // Orientation fix + feature edges for a raw mesh (shared by extract and split).
 
-void finalizeMesh(RawMesh& dst)
+void finalizeMesh(RawMesh& dst, bool fixOrientation)
 {
     // Whole-mesh orientation for CLOSED meshes: the per-triangle pass above
     // aligns winding with the SHADING normals, but IFC exporters can hand
@@ -353,7 +510,7 @@ void finalizeMesh(RawMesh& dst)
                 break;
             }
         }
-        if (closed)
+        if (closed && fixOrientation)
         {
             double volume = 0.0;
             for (size_t t = 0; t + 2 < dst.indices.size(); t += 3)

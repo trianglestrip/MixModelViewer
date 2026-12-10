@@ -36,8 +36,12 @@ struct RawMesh
 };
 
 
-void finalizeMesh(RawMesh& dst);
+void finalizeMesh(RawMesh& dst, bool fixOrientation = true);
 std::vector<RawMesh> splitRawMesh(RawMesh src, size_t maxTris);
+// Manifold-first split: connected components (shared positions) before the
+// spatial split. minTris keeps tiny shells in one remainder piece; maxPieces
+// caps the large components (0 = unlimited).
+std::vector<RawMesh> splitByComponents(RawMesh src, size_t minTris, size_t maxPieces);
 std::vector<RawMesh> splitByMaterial(RawMesh src);
 void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst);
 void quantizeMesh(const RawMesh& raw, fvm::GeometryBuild* out, bool dedupVerts);

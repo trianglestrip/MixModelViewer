@@ -12,7 +12,7 @@
 
 | Navisworks 阶段 | 本实现 | 状态 |
 |---|---|---|
-| 准备（细分、清理、拆分） | `fbx2fvm` 抽取 + 退化剔除 + 绕序统一 + 量化 + 索引去重（`ARCHITECTURE §6`） | 基本对齐；`--split-tris` 空间拆分已有，流形优先拆分仍缺 |
+| 准备（细分、清理、拆分） | `fbx2fvm` 抽取 + 退化剔除 + 绕序统一 + 量化 + 索引去重 + 连通分量/空间拆分（`ARCHITECTURE §6`） | 已对齐（分量拆分默认关，按资产开启） |
 | 加载（流式、异步 IO） | mmap 零拷贝整文件（`ARCHITECTURE §3.3`） | 本地快速路径；out-of-core 未做 |
 | 扁平化（实例列表、BVH） | 扁平实例表 + 物理 Cell 网格 + Morton + tile 表（`ARCHITECTURE §6`） | 已对齐；无 R-tree 层级 |
 | 剔除——视锥 | GPU 两阶段：tile AABB 预 pass + 逐实例 pass（`ARCHITECTURE §8`） | 已对齐 |
@@ -53,7 +53,7 @@
 | **P1** | 多选 / 选择集 / 隔离 —— 已落地（第 36 轮 + 第 39/43 轮） | per-instance uint 掩码 SSBO（binding 11）；点击替换、Ctrl+点击切换、`I` 隔离、`C` 清空、`H` 隐藏选中；Shift+LMB 近似框选（投影 AABB 中心）；SceneGraph 子树 S/H/Iso；`--isolate-test` 门禁 | 精确像素级框选（全尺寸 id pass）与选择集持久化仍开放 | 详见 `BENCHMARK §43` |
 | **P1** | SSAO / 环境光遮蔽 —— 已落地（第 37 轮） | 深度-only：`ssao.comp.glsl` 重建世界坐标/法线，8 样本 R8 AO；全屏三角形以 `DST_COLOR/ ZERO` 乘到帧缓冲（无离屏颜色）；`captureDepth` 与 Hi-Z 共用深度拷贝；`--ssao`、`--ssao-radius`（默认 0.6 m） | 世界半径按 `r*pixelScale/d` 换算像素，近强远淡；MSAA 下关闭；`--ssao-test` 门禁 | 详见 `BENCHMARK §44` |
 | **P1** | 逐面材质 / 纹理（完整渲染模式） —— 已落地（格式/GPU/压缩/驻留） | 转换器按 `face_material` 拆片并写材质表；UV + 材质 + 纹理 section（18–22）；RGBA8/zlib/BC1/BC7、mipmap、双池、逐层 LRU、VRAM 预算、UV slab 驻留全部接通；dedup 键含 UV | 仅剩转换器从 FBX 提取内嵌纹理：本地无带内嵌纹理的资产、无 PNG/JPEG 解码器（阻塞，需资产或解码器决策） | 详见 `TODO (1)`、`BENCHMARK §68` |
-| **P1** | 大网格拆分 | `--split-tris` 八叉树空间拆分已有；流形优先拆分仍缺 | 先流形拆分再空间拆分，使真实 CAD 资产的 tile AABB 保持紧致 | 转换器；边抽取可复用邻接分析 |
+| **P1** | 大网格拆分 | 已落地（2026-12-10）：`--manifold-split` 先按共享位置拆连通分量，再跑 `--split-tris` 八叉树；`--manifold-min-tris`/`--manifold-max-pieces` 控制碎片 | 分量与源网格共用实例变换，tile AABB 并集不变；收益仅在逐实例视锥剔除。若要让 tile AABB 变紧，需把分量质心烘焙进实例平移（未来项） | 见 `BENCHMARK §77`；默认关闭，输出逐字节不变 |
 | **P1** | 预测性 IO / out-of-core | 整文件 mmap；无按需分页、无轨道预测 | 几何/属性已按 tile 序落盘；差分段容器 + 轨道预测（下一视角 tile 提前 IO） | 需目标 GPU 内存上限场景验证 |
 | **P1** | **`--target-fps` 默认 60** —— 已落地（第 25 轮） | 默认 60；死区 = `0.78/0.63 × 1000/fps`，60 fps 精确复现旧 13.0/10.5 ms | 帧时 AIMD 退役；`--no-target-fps`/`--target-fps 0` 回退固定死区 | 无结构改动；见 `BENCHMARK §32` |
 | **P2** | 排序透明 | 两趟绘制已落地（第 42 轮）：不透明深度写开 → 透明按几何中心远到近 blend、深度写关；alpha = 实例×材质×三色×贴图 | 同几何实例仍按 compact 顺序，逐实例排序开放 | 见 `BENCHMARK §51` |

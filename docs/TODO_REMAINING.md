@@ -5,6 +5,16 @@ Baseline: `python tools/run_gates.py` = 8/8 PASS with the two fixture gates SKIP
 调度相关的现状与对照 Navisworks 见 `docs/SCHEDULING.md`（本文件仅保留条目式 TODO）。
 
 ## Done (verified slices)
+- Manifold-first split 2026-12-10: `--manifold-split` (default off) splits
+  a mesh into connected components by shared positions before the
+  `--split-tris` octree. `--manifold-min-tris` (512) merges slivers into one
+  remainder, `--manifold-max-pieces` (64) caps the large shells. Real S1:
+  25,248 -> 25,625 geometries, 140,105 -> 155,009 instances, drawn/fps
+  unchanged (already per-element). GNI city: drawn 482,089 -> 455,292
+  (-5.6%), fps 2,408 -> 2,454. Synthetic city block: drawn -11.2% but fps
+  -9.6% (0.4 ms frames are overhead-bound). Pieces share the node transform,
+  so tile AABBs are unchanged; only per-instance frustum culling benefits.
+  Validate PASS on all three; flag off is byte-identical.
 - Correctness batch 2026-12-10: `validateVisibleCounts` now checks the edge,
   proxy, rescue and transparent command segments in addition to the triangle
   segment. This exposed an off-by-one in `commandCount()` (3G+2 vs the 3G+1

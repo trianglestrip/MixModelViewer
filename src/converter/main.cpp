@@ -62,7 +62,8 @@ int main(int argc, char** argv)
     {
         std::fprintf(stderr, "Usage: fbx2fvm <input.fbx> <output.fvm> "
                              "[--instances <count>] [--threads <n>] [--ufbx-threads <n>] "
-                             "[--tile-size <n|auto>] [--legacy-morton] [--no-colors] [--no-dedup] [--no-index-dedup] [--split-tris <n>]\n");
+                             "[--tile-size <n|auto>] [--legacy-morton] [--no-colors] [--no-dedup] [--no-index-dedup] [--split-tris <n>] "
+                             "[--manifold-split] [--manifold-min-tris <n>] [--manifold-max-pieces <n>]\n");
         return 1;
     }
     const std::string input = argv[1];
@@ -77,6 +78,9 @@ int main(int argc, char** argv)
     bool dedupGeometries = true; // merge byte-identical quantized meshes
     bool dedupVerts = true;      // merge identical quantized corners (--no-index-dedup to disable)
     size_t splitTris = 0;        // split meshes larger than N triangles (0 = off)
+    bool manifoldSplit = false;  // connected-component split before the spatial split
+    size_t manifoldMinTris = 512; // components below this merge into one remainder
+    size_t manifoldMaxPieces = 64; // cap on large components per source mesh (0 = unlimited)
     for (int i = 3; i < argc; ++i)
     {
         if (std::string(argv[i]) == "--instances" && i + 1 < argc)
@@ -105,6 +109,12 @@ int main(int argc, char** argv)
             dedupVerts = false;
         else if (std::string(argv[i]) == "--split-tris" && i + 1 < argc)
             splitTris = std::strtoull(argv[i + 1], nullptr, 10);
+        else if (std::string(argv[i]) == "--manifold-split")
+            manifoldSplit = true;
+        else if (std::string(argv[i]) == "--manifold-min-tris" && i + 1 < argc)
+            manifoldMinTris = std::strtoull(argv[i + 1], nullptr, 10);
+        else if (std::string(argv[i]) == "--manifold-max-pieces" && i + 1 < argc)
+            manifoldMaxPieces = std::strtoull(argv[i + 1], nullptr, 10);
     }
     if (threadCount == 0)
     {
@@ -210,19 +220,42 @@ int main(int argc, char** argv)
     std::vector<Piece> pieces;
     pieces.reserve(scene->meshes.count);
     size_t materialSplitCount = 0;
-    for (size_t i = 0; i < scene->meshes.count; ++i)
+    size_t componentSplitCount = 0;
+    size_t componentSplitMeshes = 0;
     {
-        if (raw[i].indices.empty()) continue;
-        std::vector<RawMesh> byMat = splitByMaterial(std::move(raw[i]));
-        if (byMat.size() > 1) materialSplitCount += byMat.size() - 1;
-        for (auto& m : byMat)
+        FVM_SCOPED_TIMER("component_split");
+        for (size_t i = 0; i < scene->meshes.count; ++i)
         {
-            std::vector<RawMesh> split = splitRawMesh(std::move(m), splitTris);
-            for (auto& s : split) pieces.push_back({std::move(s), i});
+            if (raw[i].indices.empty()) continue;
+            std::vector<RawMesh> byMat = splitByMaterial(std::move(raw[i]));
+            if (byMat.size() > 1) materialSplitCount += byMat.size() - 1;
+            for (auto& m : byMat)
+            {
+                std::vector<RawMesh> comps;
+                if (manifoldSplit)
+                    comps = splitByComponents(std::move(m), manifoldMinTris, manifoldMaxPieces);
+                else
+                    comps.push_back(std::move(m));
+                if (comps.size() > 1)
+                {
+                    componentSplitCount += comps.size() - 1;
+                    ++componentSplitMeshes;
+                }
+                for (auto& c : comps)
+                {
+                    std::vector<RawMesh> split = splitRawMesh(std::move(c), splitTris);
+                    for (auto& s : split) pieces.push_back({std::move(s), i});
+                }
+            }
         }
     }
     if (materialSplitCount > 0)
         std::printf("[fbx2fvm] material split: +%zu pieces from per-face materials\n", materialSplitCount);
+    if (manifoldSplit)
+        std::printf("[fbx2fvm] component split: %zu meshes -> +%zu pieces "
+                    "(minTris=%zu maxPieces=%zu)\n",
+                    componentSplitMeshes, componentSplitCount,
+                    manifoldMinTris, manifoldMaxPieces);
     if (splitTris > 0)
         std::printf("[fbx2fvm] spatial split: %zu source meshes -> %zu pieces (splitTris=%zu)\n",
                     scene->meshes.count, pieces.size(), splitTris);
