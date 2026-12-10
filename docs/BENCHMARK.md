@@ -2967,8 +2967,9 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 | stress_310k --motion-test 4s | 65.1（16.69 / 38.02） | 66.2（14.47 / 36.85） |
 | big/hitos_hospital | 1144.7（0.870 / 1.086） | 1166.7（0.854 / 1.109） |
 | big/synth_city_blocks | 209.8（4.738 / 9.529） | 207.4（4.674 / 14.565） |
+| build/bench/stress_1m（1M 实例合成，tile 512） | active=416,320，75.9 fps（12.81 / 50.00） | active=428,608，75.6 fps（13.93 / 50.71） |
 
-  结论：无系统性回归，差异在本机噪声内。cost cap 在本地资产上几乎总是瞬间增长到 total（`cap` 冻结于当前活跃集），因此 `continue` 的收益要在 1M 级（§48：745k/1.077M）场景才能测出；p90 短窗同理只在尖峰路径体现。
+  结论：无系统性回归。1M 合成资产（`stress_310k.fbx --instances 1000000 --tile-size 512`，1954 tiles、12M 实例化三角形、247.4 MB）上 cost cap 真正生效（cap 1.19M / total 2.0M）：新遍历在同一帧时间内多激活 **12,288 个实例（+3.0%）**，即原先在第一个放不下的 tile 处被浪费的预算被填回。p95 50 ms、swap 占 80.6% 仍是本机 Present 受限的尾部，不由调度决定。310k/hitos/city 的差异在本机噪声内。
 - 验证：`tools/run_gates.py` 14/14、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 不变。
 
 
