@@ -25,6 +25,7 @@
 #include <commdlg.h>
 
 #include "gl_core.h"
+#include "imgui_host.h"
 #include "ufbx_mesh_util.h"
 #include "viewer_common.h"
 
@@ -78,39 +79,6 @@ static_assert(sizeof(DrawArraysIndirectCommand) == 16);
 // the corner-space index convention that keeps faces from scrambling.
 
 } // namespace
-
-
-// forward declaration from backends/imgui_impl_win32.cpp (same as fvm_viewer)
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
-    HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
-
-WNDPROC g_prevWndProcFbxViewer = nullptr;
-
-// ImGui gets every message first; swallow what it captures so HUD clicks do
-// not also orbit the camera (same contract as fvm_viewer's viewerWndProc).
-LRESULT WINAPI fbxViewerWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
-{
-    ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
-    const ImGuiIO* io = ImGui::GetCurrentContext() ? &ImGui::GetIO() : nullptr;
-    if (io)
-    {
-        switch (msg)
-        {
-        case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
-        case WM_RBUTTONDOWN: case WM_RBUTTONUP:
-        case WM_MBUTTONDOWN: case WM_MBUTTONUP:
-        case WM_MOUSEMOVE: case WM_MOUSEWHEEL:
-            if (io->WantCaptureMouse) return 0;
-            break;
-        case WM_KEYDOWN: case WM_KEYUP: case WM_CHAR:
-            if (io->WantCaptureKeyboard) return 0;
-            break;
-        default:
-            break;
-        }
-    }
-    return CallWindowProcW(g_prevWndProcFbxViewer, hWnd, msg, wParam, lParam);
-}
 
 // Native open-file dialog (FBX filter). Returns false on cancel.
 bool pickFbxFile(std::string& outPath)
@@ -350,18 +318,8 @@ int main(int argc, char** argv)
     // ---------------------------------------------------------------------------
     // Phase 3: GL context + upload.
     // ---------------------------------------------------------------------------
-    osg::ref_ptr<osg::GraphicsContext::Traits> traits = new osg::GraphicsContext::Traits;
-    traits->x = 60;
-    traits->y = 60;
-    traits->width = width;
-    traits->height = height;
-    traits->windowDecoration = true;
-    traits->doubleBuffer = true;
-    traits->vsync = false;
-    traits->glContextVersion = "4.6";
-    traits->glContextFlags = 0x02;          // WGL_CONTEXT_FORWARD_COMPATIBLE_BIT_ARB
-    traits->glContextProfileMask = 0x01;    // WGL_CONTEXT_CORE_PROFILE_BIT_ARB
-    traits->depth = 24;
+    // GL 4.6 core context; the field set is shared with fvm_viewer.
+    auto traits = viewer::makeViewerTraits(width, height, false);
 
     osg::ref_ptr<osg::GraphicsContext> gc =
         osg::GraphicsContext::createGraphicsContext(traits.get());
@@ -514,24 +472,14 @@ int main(int argc, char** argv)
     osgGA::EventQueue* events = window ? window->getEventQueue() : nullptr;
 
     HWND hwnd = nullptr;
-    IMGUI_CHECKVERSION();
     if (uiMode)
     {
         if (auto* win32 = dynamic_cast<osgViewer::GraphicsWindowWin32*>(gc.get()))
             hwnd = win32->getHWND();
-        if (hwnd)
+        std::string hostError;
+        if (!viewer::initImGuiHost(hwnd, std::string(), 16.0f, &hostError))
         {
-            ImGui::CreateContext();
-            ImGuiIO& io = ImGui::GetIO();
-            io.IniFilename = nullptr;
-            ImGui_ImplWin32_Init(hwnd);
-            ImGui_ImplOpenGL3_Init("#version 460");
-            g_prevWndProcFbxViewer = reinterpret_cast<WNDPROC>(
-                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(fbxViewerWndProc)));
-        }
-        else
-        {
-            std::fprintf(stderr, "[fbx_viewer] --ui needs a Win32 window; disabled\n");
+            std::fprintf(stderr, "[fbx_viewer] %s; UI disabled\n", hostError.c_str());
             uiMode = false;
         }
     }
@@ -541,13 +489,7 @@ int main(int argc, char** argv)
         // loop never enters a blocking message pump, so without it queued
         // key/mouse messages are only dispatched opportunistically by the
         // driver - posted keys (and synthetic input) may never arrive.
-        MSG msg;
-        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
-        {
-            if (msg.message == WM_QUIT) done = true;
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        if (viewer::pumpWin32Messages()) done = true;
         if (!events) return;
         events->frame(osg::Timer::instance()->time_s());
         osgGA::EventQueue::Events list;
@@ -672,9 +614,7 @@ int main(int argc, char** argv)
         if (uiMode && ImGui::GetCurrentContext())
         {
             gc->makeCurrent();
-            ImGui_ImplOpenGL3_NewFrame();
-            ImGui_ImplWin32_NewFrame();
-            ImGui::NewFrame();
+            viewer::beginImGuiFrame();
             ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_Always);
             ImGui::Begin("fbx_viewer", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
             ImGui::Text("Loading %s ...", picked.c_str());
@@ -761,9 +701,7 @@ int main(int argc, char** argv)
         g->glUseProgram(0);
         if (uiMode && ImGui::GetCurrentContext())
         {
-            ImGui_ImplOpenGL3_NewFrame();
-            ImGui_ImplWin32_NewFrame();
-            ImGui::NewFrame();
+            viewer::beginImGuiFrame();
             ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
             ImGui::Begin("fbx_viewer", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
             ImGui::Text("%s", modelPath.empty() ? "(no model loaded)" : modelPath.c_str());
@@ -820,11 +758,7 @@ int main(int argc, char** argv)
 
     if (uiMode && ImGui::GetCurrentContext())
     {
-        ImGui_ImplOpenGL3_Shutdown();
-        ImGui_ImplWin32_Shutdown();
-        ImGui::DestroyContext();
-        if (g_prevWndProcFbxViewer && hwnd)
-            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_prevWndProcFbxViewer));
+        viewer::shutdownImGuiHost();
     }
     g->glDeleteProgram(program);
     g->glDeleteShader(vert);

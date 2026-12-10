@@ -4,6 +4,8 @@
 #include <osgGA/EventQueue>
 #include <osgGA/GUIEventAdapter>
 
+#include "imgui_host.h"
+
 namespace viewer {
 
 bool ViewerApp::pickAt(int px, int py, uint32_t* outEncoded, float* outDepth, bool commitSelection) {
@@ -62,16 +64,10 @@ void ViewerApp::processEvents() {
     // loop keeps spinning. Everything below - ImGui input state and the
     // OSG event conversion in the window proc - only executes because
     // DispatchMessageW drives it.
-    MSG msg;
-    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+    if (viewer::pumpWin32Messages())
     {
-        if (msg.message == WM_QUIT)
-        {
-            done = true;
-            return;
-        }
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+        done = true;
+        return;
     }
     events->frame(osg::Timer::instance()->time_s());
     osgGA::EventQueue::Events list;

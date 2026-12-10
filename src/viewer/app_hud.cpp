@@ -1,6 +1,7 @@
 #include "viewer_app.h"
 
 #include "profile.h"
+#include "imgui_host.h"
 
 #include <imgui.h>
 #include "backends/imgui_impl_opengl3.h"
@@ -20,9 +21,7 @@ void ViewerApp::drawHud()
     if (hudReady && features.is(viewer::Feature::Hud))
     {
         FVM_SCOPED_TIMER("hud");
-        ImGui_ImplOpenGL3_NewFrame();
-        ImGui_ImplWin32_NewFrame();
-        ImGui::NewFrame();
+        viewer::beginImGuiFrame();
 
         // UE-style statistics, top-right.
         // LOD feasibility probe: what fraction of instances project below a few

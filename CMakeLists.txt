@@ -101,6 +101,7 @@ target_include_directories(viewer_math PUBLIC
 # imgui_core: vendored ImGui + Win32/OpenGL3 backends, shared by both viewers.
 # -----------------------------------------------------------------------------
 add_library(imgui_core STATIC
+    src/viewer/imgui_host.cpp
     third_party/imgui/imgui.cpp
     third_party/imgui/imgui_demo.cpp
     third_party/imgui/imgui_draw.cpp
@@ -110,7 +111,9 @@ add_library(imgui_core STATIC
     third_party/imgui/backends/imgui_impl_win32.cpp
 )
 target_include_directories(imgui_core PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui")
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/viewer")
+target_link_libraries(imgui_core PUBLIC osg_bundle)
 
 # -----------------------------------------------------------------------------
 # ufbx_lib: vendored FBX parser, shared by the converter and the baseline
