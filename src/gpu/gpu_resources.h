@@ -266,6 +266,16 @@ struct UploadedBuffers
 // deferGeometry=true: allocate geometry/instance buffers but defer data upload;
 // Pipeline::ensureResidency() uploads on demand (LRU eviction supported).
 bool uploadGeometryBuffers(osg::GLExtensions* g, const fvm::Model& model, UploadedBuffers* out);
+
+// Creates a GL buffer and uploads `data` (nullptr = allocate only). Shared by
+// the resource and upload translation units.
+unsigned int makeBuffer(osg::GLExtensions* g, GLenum target,
+                        size_t bytes, const void* data, GLenum usage);
+
+// Transparency classification for the two-pass draw (see UploadedBuffers):
+// fills transparentGeometries / opaqueRuns from the mapped model.
+// Idempotent - the deferred-geometry re-upload path repeats it.
+void classifyTransparency(const fvm::Model& model, UploadedBuffers* out);
 // Shared VAO attribute layouts (position/normal/UV, plus gather locations
 // 2-8). Used by upload(), uploadGeometryBuffers(), rebuildGatherBuffers()
 // and the geometry-slab init so the layouts cannot drift apart. The caller

@@ -150,6 +150,7 @@ target_compile_definitions(fbx2fvm PRIVATE _ENABLE_EXTENDED_ALIGNED_STORAGE)
 # -----------------------------------------------------------------------------
 add_library(gpu_core STATIC
     src/gpu/gpu_resources.cpp
+    src/gpu/gpu_upload.cpp
     src/gpu/pipeline.cpp
     src/gpu/pipeline_draw.cpp
     src/gpu/pipeline_cull.cpp
