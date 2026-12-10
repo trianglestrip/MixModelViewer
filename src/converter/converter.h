@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -71,3 +72,51 @@ inline void expandInstanceAabb(const fvm::GeometryBuild& geom, const fvm::Instan
 // self-check detects a broken instance/property pairing.
 bool buildTiles(fvm::ModelBuild& model, size_t tileSize, bool autoTileSize,
                 bool legacyMorton, tf::Executor& executor);
+
+// One instance source: a mesh node paired with one geometry piece. The
+// transform is the node's full geometry-to-world (rotation quaternion +
+// uniform scale + translation), not just its translation.
+struct InstanceSource
+{
+    uint32_t geometryId = 0;
+    float t[3] = {0, 0, 0};
+    // Full instance transform (Navisworks-style Flatten parity): rotation
+    // quaternion + uniform scale extracted from the node's
+    // geometry_to_world 3x3 part. The shader already reconstructs
+    // R * (position * scale) + t, so non-translation transforms no longer
+    // collapse to identity. Mirrored bases (negative determinant) cannot be
+    // represented by a quaternion + uniform scale exactly; the code folds
+    // the mirror into a negative scale (point reflection), which preserves
+    // the determinant sign but distorts true plane mirrors - rare in CAD
+    // content and reported through the non-uniform / mirror warnings.
+    float q[4] = {0, 0, 0, 1};
+    float scale = 1.0f;
+    // Per-instance color (RGBA8, r low byte) from the node's first material.
+    // White when the node has no material or --no-colors is set.
+    uint32_t color = 0xffffffffu;
+    std::string name;      // node name (property name / subtree selector)
+    std::string nodePath;  // "Root/Child/..." path for hierarchy selection
+    // Explicit source hierarchy chain (root -> leaf) from the ufbx parent
+    // pointers. Unlike nodePath it is unambiguous even when a node name
+    // contains the path separator, so the FVM scene graph is built from it.
+    std::vector<std::string> nodeChain;
+};
+
+struct InstanceSourceStats
+{
+    size_t nodesWithMesh = 0;
+    size_t rotatedNodes = 0;
+    size_t mirroredNodes = 0;
+    double maxQuatError = 0.0;
+};
+
+// Stage 3: walks the scene nodes in parallel chunks and produces one
+// InstanceSource per geometry piece of every mesh node, in deterministic
+// node order.
+void collectInstanceSources(
+    const ufbx_scene* scene,
+    const std::map<const ufbx_mesh*, std::vector<uint32_t>>& meshToGeometry,
+    const std::map<std::string, std::vector<uint32_t>>& nameToGeometry,
+    const std::vector<fvm::GeometryBuild>& geometries,
+    bool extractColors, tf::Executor& executor,
+    std::vector<InstanceSource>& sources, InstanceSourceStats* stats);
