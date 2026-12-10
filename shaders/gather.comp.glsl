@@ -25,6 +25,18 @@ struct InstanceRecord {
     uint tileId;
 };
 
+// Compact gather record (40 bytes): the draw only needs the transform and the
+// geometry/logical-instance ids. propertyId and tileId are never read by the
+// vertex stage; property lookups use the logical instance index on the CPU.
+// Scalar members only: a vec4 would force the std430 array stride up to 48.
+struct GatherRecord {
+    float q[4];
+    float t[3];
+    float scale;
+    uint geometryId;
+    uint instanceIndex;
+};
+
 layout(std430, binding = 0) readonly buffer Instances {
     InstanceRecord instances[];
 };
@@ -41,7 +53,7 @@ layout(std430, binding = 4) readonly buffer SlotToGeom {
     uint slotToGeom[];
 };
 layout(std430, binding = 5) writeonly buffer Gather {
-    InstanceRecord gather[];
+    GatherRecord gather[];
 };
 layout(std430, binding = 12) readonly buffer PageTable {
     int chunkSlot[];
@@ -107,6 +119,11 @@ void main() {
     }
 
     InstanceRecord r = loadInst(fetch);
-    r.visible = idx; // logical instance index for selection/property lookup
-    gather[slot] = r;
+    GatherRecord rec;
+    rec.q[0] = r.q.x; rec.q[1] = r.q.y; rec.q[2] = r.q.z; rec.q[3] = r.q.w;
+    rec.t[0] = r.t.x; rec.t[1] = r.t.y; rec.t[2] = r.t.z;
+    rec.scale = r.scale;
+    rec.geometryId = r.geometryId;
+    rec.instanceIndex = idx; // logical instance index for selection/property lookup
+    gather[slot] = rec;
 }

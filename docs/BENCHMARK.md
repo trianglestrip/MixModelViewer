@@ -2995,4 +2995,13 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 - 附带发现：改动 cull 着色器既有快速路径（`idx = first + inChunk` 改为中间变量 `local`）在 MX550 驱动上使可见实例 300752 → 299800，即使新增门控恒为 false；保持原快速路径逐字节不变、只追加门控即可恢复。该驱动的着色器编译器对“等价重构”并不保守，故整项回退。
 - 回退后：门禁 14/14、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6`。
 
+## 73. 2026-12-10：gather 记录压缩（48 B → 40 B，无损）
+
+- 背景：per-instance gather 记录原为完整的 48 B `InstanceRecord`。绘制路径只需要 q/t/scale、geometryId 与逻辑实例索引；`propertyId`/`tileId` 在顶点阶段从未被读取（属性查询走 CPU 侧实例索引）。
+- 实现：`gather.comp.glsl` 新增 40 B `GatherRecord`（float q[4]、t[3]、scale、uint geometryId、uint instanceIndex），`instance.vert` 删除 location 7/8，`kGatherStride` 48→40，gather VAO 只保留 divisor 属性 2–6。
+- std430 陷阱：若结构体含 `vec4`，数组元素按 16 对齐，stride 会被抬回 48；改为标量成员（对齐 4）后 stride 才是 40。第一次尝试正是因此帧哈希改变，改成标量后恢复。
+- 为什么不是 ~32 B：唯一还能省的是 q（16 B）。任何有损四元数编码（int16/最小三分量）都会改变顶点位置的低位，帧哈希基线必变；项目规则是新增优化不得改变门禁哈希。
+- 结果（`stress_1m.fvm`，离屏 5 s）：gl-buffer **111.3 → 103.6 MB（−7.7 MB，−6.9%）**；fps 75.6 → 75.1、p50 13.9 → 15.0 ms（本机噪声内）；active 428,608 → 424,000（cap 轨迹噪声）。
+- 正确性：`run_gates.py` 14/14；`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 与 TAA 哈希均不变，证明渲染逐位一致。
+
 

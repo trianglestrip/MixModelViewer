@@ -297,15 +297,12 @@ void setupGatherVertexAttribs(osg::GLExtensions* g, const UploadedBuffers& out)
     g->glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(28));
     g->glEnableVertexAttribArray(5);
     g->glVertexAttribIPointer(5, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(32));
-    // The gather record's `visible` word carries the logical instance index
-    // (selection/property lookup); the draw never reads the cull visibility flag.
+    // The gather record's instance-index word carries the logical instance
+    // index (selection/property lookup); the draw never reads the cull
+    // visibility flag, property id or tile id.
     g->glEnableVertexAttribArray(6);
     g->glVertexAttribIPointer(6, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(36));
-    g->glEnableVertexAttribArray(7);
-    g->glVertexAttribIPointer(7, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(40));
-    g->glEnableVertexAttribArray(8);
-    g->glVertexAttribIPointer(8, 1, GL_UNSIGNED_INT, stride, reinterpret_cast<void*>(44));
-    for (unsigned int loc = 2; loc <= 8; ++loc)
+    for (unsigned int loc = 2; loc <= 6; ++loc)
         g->glVertexAttribDivisor(loc, 1);
 }
 

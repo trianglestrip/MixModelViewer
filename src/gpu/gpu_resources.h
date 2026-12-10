@@ -31,7 +31,11 @@ static_assert(offsetof(InstanceRecord, geometryId) == 32);
 // repurposed as the logical instance index (the draw never needs the cull
 // visibility flag). Keeping the 48-byte stride avoids std430 padding and
 // matches the instance attribute layout.
-constexpr size_t kGatherStride = 48;
+// Per-instance gather record: 40 bytes (was the full 48-byte InstanceRecord
+// including propertyId/tileId, which the draw path never reads - property
+// lookups use the instance index on the CPU). Exact copy of q/t/scale, so
+// the rendered image is bit-identical.
+constexpr size_t kGatherStride = 40;
 
 // std430, 20 bytes. DrawElementsIndirectCommand.
 struct alignas(4) DrawElementsIndirectCommand

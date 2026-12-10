@@ -503,6 +503,11 @@ use the Visual Studio generator.
   持平，cull 派发开销抵消收益。另发现 MX550 驱动对 cull 快速路径的等价重构
   敏感（300752 → 299800），故整项回退；门禁 14/14、帧哈希恢复。
 
+- 第 59 轮：gather 记录压缩 48→40 B（无损，2026-12-10，`BENCHMARK §73`）。
+  去掉绘制路径从不读取的 propertyId/tileId，`GatherRecord` 用标量成员保持
+  std430 stride=40（含 vec4 会被抬回 48）；1M gl-buffer 111.3→103.6 MB。
+  不做到 32 B：只能有损压缩四元数，会改变帧哈希基线。门禁 14/14、哈希不变。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

@@ -26,8 +26,6 @@ layout(location = 3) in vec3 iT;
 layout(location = 4) in float iScale;
 layout(location = 5) in uint iGeomId;
 layout(location = 6) in uint iInstanceIndex;
-layout(location = 7) in uint iPropertyId;
-layout(location = 8) in uint iTileId;
 
 struct InstanceRecord {
     vec4 q;
@@ -207,8 +205,10 @@ void main()
         inst.scale = iScale;
         inst.geometryId = iGeomId;
         inst.visible = 1u;
-        inst.propertyId = iPropertyId;
-        inst.tileId = iTileId;
+        // Not carried by the compact gather record: the draw path never
+        // reads them (property lookups use instanceIndex on the CPU).
+        inst.propertyId = 0u;
+        inst.tileId = 0u;
         instanceIndex = iInstanceIndex;
     } else {
         // Old path: baseInstance carries the geometry id; the compact list
