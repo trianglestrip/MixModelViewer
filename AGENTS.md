@@ -453,6 +453,12 @@ use the Visual Studio generator.
   已用上游 8 MB 完整版替换。截图：ferrari 红色完整入画；对话框选中
   bunny 载入切换无残留。
 
+- 第 52 轮：fbx_viewer 操作器对齐 fvm_viewer（2026-12-10，`BENCHMARK §66`）。
+  共用同一 `OrbitCamera` 语义：左键按下在焦点平面设枢轴（无拾取时以
+  光标射线交点代替）、中键拖拽平移、滚轮光标锚点缩放（`zoomAt` 取代
+  中心 `zoom`）；补显式 Win32 消息泵。真实光标拖拽/滚轮截图验证视角
+  绕按下点旋转并向光标放大。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

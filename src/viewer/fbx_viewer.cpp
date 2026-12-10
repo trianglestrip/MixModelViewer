@@ -508,9 +508,8 @@ int main(int argc, char** argv)
     const uint64_t glBufferBytes =
         static_cast<uint64_t>(vboBytes) + static_cast<uint64_t>(cmdBytes);
 
-    // Camera framing: identical formulas to fvm_viewer (translation-only
-    // scene AABB center, half-diagonal radius, 2.5x default distance, 0.9 rad
-    // vertical fov), now expressed with the shared glm helpers.
+    // Camera framing: same fitViewDistance box-fit as fvm_viewer (vertex
+    // bounds above, 0.9 rad vertical fov), expressed with the shared helpers.
     viewer::vec3 center{0.0f, 0.0f, 0.0f};
     float radius = 0.0f;
     float minDistance = 0.001f;
@@ -541,6 +540,7 @@ int main(int argc, char** argv)
     refitCamera();
     bool dragging = false;
     bool dragMoved = false;
+    unsigned dragButtonMask = 0;
     float lastX = 0.0f, lastY = 0.0f;
     bool done = false;
     bool openRequested = false;
@@ -596,7 +596,26 @@ int main(int argc, char** argv)
             {
             case osgGA::GUIEventAdapter::PUSH:
                 dragging = true; dragMoved = false;
+                dragButtonMask = ev->getButtonMask();
                 lastX = ev->getX(); lastY = ev->getY();
+                // Shared operator with fvm_viewer: LMB press sets the orbit
+                // centre. The baseline has no GPU picking, so the centre is
+                // the cursor ray's point on the focus plane (same math
+                // OrbitCamera::zoomAt uses); the view itself does not move.
+                if (dragButtonMask & osgGA::GUIEventAdapter::LEFT_MOUSE_BUTTON)
+                {
+                    float ndcX = 0.0f, ndcY = 0.0f;
+                    viewer::cursorNdc(static_cast<int>(ev->getX()), static_cast<int>(ev->getY()),
+                                      width, height, &ndcX, &ndcY);
+                    const viewer::vec3 fwd = camera.forward();
+                    const float tanV = std::tan(0.45f);
+                    const viewer::vec3 dir = glm::normalize(
+                        fwd + camera.right() * (ndcX * tanV * (static_cast<float>(width) / height)) +
+                        camera.up() * (ndcY * tanV));
+                    const float denom = glm::dot(dir, fwd);
+                    if (denom > 1e-4f)
+                        camera.setPivot(camera.eye() + dir * (camera.distance / denom));
+                }
                 break;
             case osgGA::GUIEventAdapter::DRAG:
                 if (dragging)
@@ -604,21 +623,38 @@ int main(int argc, char** argv)
                     const float dx = ev->getX() - lastX;
                     const float dy = ev->getY() - lastY;
                     if (std::fabs(dx) + std::fabs(dy) > 1.0f) dragMoved = true;
-                    camera.orbit(dx, dy);
+                    // MMB pans (scene follows cursor), LMB orbits - same
+                    // convention as fvm_viewer.
+                    if (dragButtonMask & osgGA::GUIEventAdapter::MIDDLE_MOUSE_BUTTON)
+                        camera.pan(dx, dy, static_cast<float>(height), 0.9f);
+                    else
+                        camera.orbit(dx, dy);
                     lastX = ev->getX(); lastY = ev->getY();
                 }
                 break;
             case osgGA::GUIEventAdapter::RELEASE:
                 dragging = false;
+                dragButtonMask = 0;
                 (void)dragMoved;
                 break;
             case osgGA::GUIEventAdapter::SCROLL:
-                if (ev->getScrollingMotion() == osgGA::GUIEventAdapter::SCROLL_UP)
-                    camera.zoom(0.88f);
-                else if (ev->getScrollingMotion() == osgGA::GUIEventAdapter::SCROLL_DOWN)
-                    camera.zoom(1.14f);
+            {
+                // Cursor-anchored zoom, same convention as fvm_viewer:
+                // wheel up = zoom in toward the cursor point, down = out.
+                const float factor =
+                    ev->getScrollingMotion() == osgGA::GUIEventAdapter::SCROLL_UP ? 0.88f :
+                    ev->getScrollingMotion() == osgGA::GUIEventAdapter::SCROLL_DOWN ? 1.14f : 0.0f;
+                if (factor > 0.0f)
+                {
+                    float ndcX = 0.0f, ndcY = 0.0f;
+                    viewer::cursorNdc(static_cast<int>(ev->getX()), static_cast<int>(ev->getY()),
+                                      width, height, &ndcX, &ndcY);
+                    camera.zoomAt(factor, ndcX, ndcY,
+                                  static_cast<float>(width) / height, 0.9f);
+                }
                 camera.distance = std::max(camera.distance, minDistance);
                 break;
+            }
             case osgGA::GUIEventAdapter::KEYDOWN:
                 if (ev->getKey() == osgGA::GUIEventAdapter::KEY_Escape) done = true;
                 else if (ev->getKey() == osgGA::GUIEventAdapter::KEY_O ||

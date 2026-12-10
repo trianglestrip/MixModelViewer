@@ -2897,6 +2897,17 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 - `loadModel` 瘦身为纯生命周期（open/swap/create/applyVram/配置 emit/打印/emit modelLoaded），后置工作全部走槽；选择/输入/HUD 三个文件不再直调 `uploadSelection`/`setVisible`/`setIsolate`/`requestModelLoad`，只 emit（测试驱动代码 app_tests 仍直调管线验证，是有意保留）。
 - 验证：全构建干净；门禁 14/14 PASS（pick-test 命中路径覆盖 instancePicked 槽）；无头 `--switch-to` 端到端触发 loaded 且后续帧正常渲染（8535 帧）。
 
+## 66. 2026-12-10：fbx_viewer 操作器对齐 fvm_viewer
+
+`fbx_viewer` 的交互改用与 `fvm_viewer` 相同的共享操作语义（同一 `OrbitCamera`）：
+
+- 左键按下在焦点平面上设置轨道枢轴（基线无 GPU 拾取，以光标射线与焦点平面的交点为准，视角本身不动；与 `zoomAt` 同一数学）；
+- 左键拖拽绕枢轴旋转，中键拖拽平移（`pan`）；
+- 滚轮改为光标位置缩放 `zoomAt`（上滚拉近、下滚拉远，assistant 锚点不动）替代原来的中心缩放 `zoom`；
+- `processEvents` 开头显式泵 Win32 消息队列（此前从不泵，合成/真实键消息可能永不到达）。
+
+验证：真实光标拖拽后视角绕按下点旋转（侧视图）、滚轮 3 档后画面向光标点放大，截图确认。全构建干净；门禁 14/14 不变（fbx_viewer 不在门禁内，fvm_viewer 路径未改）。
+
 ## 64. 2026-12-10：fbx_direct 更名 fbx_viewer + UI 默认开启
 
 - 目标与源文件更名 `fbx_direct` → `fbx_viewer`，与 `fvm_viewer` 对齐（日志前缀、窗口标题、CMake 目标/源列表、存活文档引用同步；`BENCHMARK` 历史章节与 `assets/bench_direct/*.json` 历史数据保留原名）。
