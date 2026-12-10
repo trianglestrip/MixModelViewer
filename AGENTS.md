@@ -579,6 +579,19 @@ use the Visual Studio generator.
   `--validate` 在剖切开启时跳过 hide-instance（受害者可能被剖掉，
   cull-outputs 仍 PASS）。两项默认关；门禁 8/8（BENCHMARK §79）。
 
+- 第 67 轮：转换器 WIC 纹理提取（2026-12-11）。`converter_texture.{h,cpp}`
+  用 Windows WIC（系统 API，无第三方编解码器）解码图像：内嵌
+  `ufbx_texture.content`（内存流）与外链文件（按 FBX 目录解析相对路径）。
+  `fbx2fvm` 关闭 `ignore_embedded`，对每个 ufbx 材质取
+  `pbr.base_color.texture`（否则 `fbx.diffuse_color.texture`），转 RGBA8 写入
+  既有纹理表/数据段（entry 0 = 无纹理，像素内容去重）；材质表键改为
+  (face color, textureId)。新增 `tools/gen_textured_fbx.py` 生成贴图立方体
+  测试资产（外链 PNG / 内嵌 base64 两种）。证据：两种模式均
+  `decoded=1`、viewer `[tex] active=1`、颜色哈希 `0xffeaad7c4d30240e`
+  （无纹理对照 `0x5ab37f564c09c17c`，外链与内嵌一致）。新门禁
+  `textured-convert (WIC)`，门禁 9/9（BENCHMARK §80）。限制：仅 base-color/
+  diffuse 贴图、UV set 0、转换侧仍存原始 RGBA8。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

@@ -178,6 +178,37 @@ def main():
         else:
             print("[gates] textured-mixed-arrays: SKIP (missing asset)")
 
+    # 2e) Textured conversion (WIC): generate a textured cube FBX twice (PNG as
+    #     an external file and embedded as base64), convert both, and require
+    #     the texture path active with identical color hashes.
+    conv_exe = REPO / "bin" / "fbx2fvm.exe"
+    gen = REPO / "tools" / "gen_textured_fbx.py"
+    tmp = REPO / "build" / "verify" / "gate_textured"
+    if not conv_exe.exists() or not gen.exists():
+        print("[gates] textured-convert: SKIP (missing executable/generator)")
+    else:
+        tmp.mkdir(parents=True, exist_ok=True)
+        hashes = []
+        ok = True
+        for extra, name in (([], "ext"), (["--embed"], "emb")):
+            fbx = tmp / f"textured_{name}.fbx"
+            fvm = tmp / f"textured_{name}.fvm"
+            subprocess.run([sys.executable, str(gen), str(fbx), *extra],
+                           capture_output=True, text=True, timeout=120)
+            conv = subprocess.run([str(conv_exe), str(fbx), str(fvm)],
+                                  capture_output=True, text=True, timeout=120)
+            if conv.returncode != 0 or not fvm.exists():
+                ok = False
+                break
+            proc = run([str(fvm), "--benchmark", "1", "--no-hud", "--frame-hash"])
+            match = re.search(r"color-hash=(0x[0-9a-f]+)", proc.stdout)
+            tex = re.search(r"\[tex\].*active=(\d)", proc.stdout)
+            hashes.append(match.group(1) if match else None)
+            ok = ok and proc.returncode == 0 and match is not None and \
+                tex is not None and tex.group(1) == "1"
+        report("textured-convert (WIC)", ok and len(hashes) == 2 and
+               hashes[0] is not None and hashes[0] == hashes[1], f" ({hashes})")
+
     # 2d) TAA: with a fixed frame count the depth image must be deterministic
     #     across runs. (The TAA color history depends on async upload timing,
     #     so only depth is compared; it differs from the non-TAA path by

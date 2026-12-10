@@ -2,6 +2,8 @@
 
 日期：2026-12-03（第 4 轮修订：新增 `fbx_direct` 基线对比与「面错乱」缺陷修复）
 
+最后更新：2026-12-11（§80：转换器 WIC 纹理提取，纹理管线端到端完成）
+
 以下全部数据均由已提交代码在第 1 节所述机器上实测得出。每个数字都是测量值，
 不是估算值。
 
@@ -43,8 +45,55 @@
 | §32 | 第 25 轮 / 2026-12-05 | target fps 默认 60；死区 0.78/0.63×1000/fps，默认数值不变 | budget / features |
 | §33 | 第 26 轮 / 2026-12-05 | tileVisible 8 槽回流 + 两趟排序；deferred 3788→0 | pipeline / scheduler |
 | §34 | 第 27 轮 / 2026-12-05 | 交互 LOD 代理：GPU draw+cull −49%；静止哈希位级不变 | pipeline / shaders / gpu_resources |
+| §35 | 第 28 轮 / 2026-12-05 | 空间 AABB 全链修复：tile/代理/排序改用变换后局部 AABB，实例视锥改真实世界包围球 | converter / pipeline / shaders |
+| §36 | 第 29 轮 / 2026-12-05 | 相机/输入重做：按下即 pivot、点击才选中、光标锚点缩放；极点跳变修复 | viewer / input |
+| §37 | 第 30 轮 / 2026-12-05 | LOD 代理 px 估计改用真实包围球半径；交互代理数 7029→747 | pipeline |
+| §38 | 第 31 轮 / 2026-12-05 | 双侧渲染默认；闭合网格朝外定向；管帽索引修复 | converter / pipeline |
+| §39 | 第 32 轮 / 2026-12-05 | 不透明渲染默认（S1 玻璃无排序混合成暗斑）；`--alpha-blend` 可选 | viewer / shaders |
+| §40 | 第 33 轮 / 2026-12-06 | P0 着色加边：特征边抽取 + 独立 LINES pass（section 13） | converter / gpu / shaders |
+| §41 | 第 34 轮 / 2026-12-06 | P0 MSAA：8x 默认请求 + 深度子系统隔离（Hi-Z/哈希关闭） | viewer / pipeline |
+| §42 | 第 35 轮 / 2026-12-06 | P1 显示模式：着色 / 线框 / 单色 | viewer / shaders |
+| §43 | 第 36 轮 / 2026-12-06 | P1 多选 / 隔离：per-instance SSBO 掩码 + `--isolate-test` | gpu / viewer |
+| §44 | 第 37 轮 / 2026-12-06 | P1 SSAO：深度-only 屏幕空间环境光遮蔽 | pipeline / shaders |
+| §45 | 第 38 轮 / 2026-12-06 | P2 背景 / 主光控制（`--bg`、`--light-dir/--light-intensity`） | viewer |
+| §46 | 2026-12-07 | 当前 benchmark 快照与数字解读 | docs |
+| §47 | 2026-12-08 | rebase 合并：新格式 13–17 段、边/三色/场景图；两处合并回归修复 | converter / gpu |
+| §48 | 2026-12-08 | sustained cost cap（不采用 LOD）：1M 55.9→60.2 fps，p95 50.2→17.5 ms | pipeline / scheduler |
+| §49 | 2026-12-08 | per-instance attribute gather：1M 全量 60.3 fps；VRAM +52 B/实例 | gpu / shaders |
+| §50 | 2026-12-08 | 缓存 / 驻留 / 加载顺序的 A/B 记录汇总 | gpu / viewer |
+| §51 | 2026-12-09 | 透明两趟机制（ferrari 三层 alpha）；`--no-alpha-blend` 逐位恢复旧路径 | gpu / shaders |
+| §52 | 2026-12-09 | 双路深审修复 + 大模型测试集 | all |
+| §53 | 2026-12-09 | 深审边界修复（第 53 轮） | all |
+| §54 | 2026-12-09 | 提交回归 benchmark（`74a991a`，RTX 2060 SUPER） | docs |
+| §55 | 2026-12-09 | 全量模型渲染基准（22 个 FVM） | viewer |
+| §56 | 2026-12-09 | Hi-Z 构建侧门控：静态视角复用金字塔 | pipeline |
+| §57 | 2026-12-10 | 索引去重（S1 +50% fps）+ GL 4.6 能力审计 | converter / docs |
+| §58 | 2026-12-10 | cost-weighted budget 转默认 + tile 粒度研究 + 调度口径纠正 | scheduler / converter |
+| §59 | 2026-12-10 | 文件级解耦第一批（main / gpu_resources / pipeline） | refactor |
+| §60 | 2026-12-10 | 文件级解耦第二批（ViewerApp + converter/pipeline 多 TU） | refactor |
+| §61 | 2026-12-10 | render()/cull() 区段拆分收尾 | refactor |
+| §62 | 2026-12-10 | Signal/slot 事件解耦（ViewerApp） | refactor |
+| §63 | 2026-12-10 | fbx_direct 文件级化 / --ui 与显示修复 | viewer |
+| §64 | 2026-12-10 | fbx_direct 更名 fbx_viewer + UI 默认开启 | viewer |
+| §65 | 2026-12-10 | fbx_viewer 材质色 + 重载清除 + 包围盒取景；bunny 资产替换 | viewer |
+| §66 | 2026-12-10 | fbx_viewer 操作器对齐 fvm_viewer | viewer |
+| §67 | 2026-12-10 | fbx_viewer 材质参数（透明度/粗糙度/金属度）+ 加载提示 | viewer |
+| §68 | 2026-12-10 | models 目录扁平化与小件清理 | assets |
+| §69 | 2026-12-10 | 结构审计后的复用/解耦（纯搬移 + 构建目标拆分） | refactor |
+| §70 | 2026-12-10 | 调度小优化：cost cap continue + 收缩用 4 样本 p90 | scheduler |
+| §71 | 2026-12-10 | 透明几何绘制合并（GPU 命令置换，1 次 MDI） | gpu |
+| §72 | 2026-12-10 | 子 tile 激活（尝试后回退） | scheduler |
+| §73 | 2026-12-10 | gather 记录压缩 48→40 B（无损） | gpu |
+| §74 | 2026-12-10 | 预算单位统一（流式预算与成本上限同为成本） | scheduler |
+| §75 | 2026-12-10 | 大 tile 数下的并行 tile 排序（sched −35%） | scheduler |
+| §76 | 2026-12-10 | validate 全命令段 + S1 同口径 A/B + 64 代理负结果 | gpu / pipeline / docs |
+| §77 | 2026-12-10 | 流形优先连通分量拆分（`--manifold-split`） | converter |
+| §78 | 2026-12-10 | 透明逐实例远到近 GPU 排序（512 条/几何上限） | gpu / shaders |
+| §79 | 2026-12-10 | 距离雾 + 轴对齐剖切面（P2） | viewer / shaders |
+| §80 | 2026-12-11 | WIC 纹理提取：内嵌/外链 PNG/JPEG 进 FVM 纹理表 | converter / WIC |
 
-> 本索引只用于定位；各节正文是测量档案，不做改写。实现事实见
+> 本索引只用于定位；各节正文是测量档案，不做改写。被后续测量修正的旧条目
+> （例如 §17 的 Hi-Z 收益被 §27 修正）保留原文，以正文中的修正说明为准。实现事实见
 > `ARCHITECTURE.md`，差距与优先级见 `PARITY_ROADMAP.md`。
 
 ## 1. 环境
@@ -3276,3 +3325,65 @@ Evidence (`stress_310k`, `--all-tiles`):
 Both features default off. `run_gates.py` stays 8/8 PASS with frame-hash
 `0xbd2e4a53a1eed5a6` and TAA `0xb30498aa1713d8fe`; the HUD-only paths are
 windowed, so the offscreen suite is unaffected.
+
+
+## 80. 2026-12-11: converter texture extraction via WIC (texture pipeline complete)
+
+### 80.1 Implementation
+The converter previously wrote no texture data: `ignore_embedded` was on and
+nothing read `ufbx_texture`. New `src/converter/converter_texture.{h,cpp}`
+decodes images with **Windows WIC** (system API, no third-party codec):
+
+- embedded payloads (`ufbx_texture.content`, raw PNG/JPEG from the FBX) via
+  `decodeImageMemory` (IWICStream over the mapped bytes);
+- external files (relative to the FBX, or absolute) via `decodeImageFile`
+  (`CreateDecoderFromFilename`).
+
+`fbx2fvm` now loads embedded content (`opts.ignore_embedded = false`), decodes
+the base-color texture of every ufbx material (`pbr.base_color.texture`, else
+`fbx.diffuse_color.texture`), converts it to RGBA8, and writes the existing
+optional sections: `TextureRecord` table (entry 0 = "no texture") +
+`textureData` pixels. Identical pixel content is deduplicated (FNV-1a + byte
+compare). The material table now keys on `(face color, textureId)` and each
+`MaterialRecord.textureId` points at the decoded entry, so the renderer samples
+it through the existing texture arrays/pools.
+
+### 80.2 Evidence
+Test asset generated by the new `tools/gen_textured_fbx.py` (cube + Phong
+material + Texture/Video, external PNG or embedded base64 `Content`):
+
+```
+external: [fbx2fvm] textures: decoded=1 failed=0 embedded=0 external=1 table=1 bytes=256
+embedded: [fbx2fvm] textures: decoded=1 failed=0 embedded=1 external=0 table=1 bytes=256
+```
+
+Viewer (offscreen, `--frame-hash`), both builds:
+
+```
+[tex] materialEntries=2 textureEntries=2 active=1 layers=[1/1,0/0] scan=1 resident=[1,]
+[verify] depth-hash=0x55fd30640ad35adf
+[verify] color-hash=0xffeaad7c4d30240e
+drawn=12
+```
+
+A/B against the same cube with the texture connection removed:
+
+| build | [tex] | color-hash |
+|---|---|---|
+| untextured | `active=0` | `0x5ab37f564c09c17c` |
+| textured (external) | `active=1` | `0xffeaad7c4d30240e` |
+| textured (embedded) | `active=1` | `0xffeaad7c4d30240e` |
+
+External and embedded decode to the same pixels (same color hash), and the
+texture genuinely changes the sampled color.
+
+### 80.3 Gate and limits
+`run_gates.py` adds `textured-convert (WIC)`: it generates both FBX variants,
+converts them, and requires the texture path active with identical color
+hashes (self-contained; no binary fixture needed).
+
+Limits: only the base-color/diffuse map is extracted (normal/roughness maps
+still come from material scalars); UV set 0 is used (ufbx `uv_set` is not yet
+honored); textures are stored as raw RGBA8 (BC1/BC7 encode is a viewer-side
+loader capability, not yet done at conversion); embedded textures inflate the
+FVM by w*h*4 bytes.

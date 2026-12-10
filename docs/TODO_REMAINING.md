@@ -5,6 +5,14 @@ Baseline: `python tools/run_gates.py` = 8/8 PASS with the two fixture gates SKIP
 调度相关的现状与对照 Navisworks 见 `docs/SCHEDULING.md`（本文件仅保留条目式 TODO）。
 
 ## Done (verified slices)
+- Converter texture extraction 2026-12-11: `converter_texture.{h,cpp}` decodes
+  images with WIC (embedded `Content` payloads and external files); `fbx2fvm`
+  writes the texture table + pixels (entry 0 = none, content deduplicated) and
+  materials key on (face color, textureId). Generated textured cube: external
+  and embedded both `decoded=1`, viewer `[tex] active=1`, same color hash
+  `0xffeaad7c4d30240e` vs `0x5ab37f564c09c17c` untextured. New gate
+  `textured-convert (WIC)`; gates 8/8 before it, see the run log. Limits: only
+  base-color/diffuse map, UV set 0, raw RGBA8 storage.
 - Fog + section plane 2026-12-10: `--fog <start> <end>` / `--fog-color`
   blend the tone-mapped color by camera distance (depth hash unchanged,
   color hash changes); `--clip-axis x|y|z` / `--clip-value` / `--clip-invert`
@@ -97,7 +105,7 @@ over-budget scenes. No LOD (user decision). VRAM cost +52 B/instance
 pipeline, geometry chunk LRU/VRAM budget, selection completeness; optional
 instance-attribute compression (q -> mat3) for more vertex headroom.
 
-### (1) End-to-end texture pipeline (PARTIAL: only converter extraction blocked)
+### (1) End-to-end texture pipeline (DONE 2026-12-11: converter extraction via WIC)
 - [x] Format/loader first step (2026-12-08): optional sections `kSectionUvRanges=18` / `kSectionUvs=19` / `kSectionMaterialTable=20`; `GeometryView` gains `uvs/uvCount/materialId` (material id stored in `GeometryEntry.pad0`); `Model` accessors `hasUvs/uvRanges/uvData/materialData/materialCount`; writer support via `GeometryBuild.uvs/materialId` and `ModelBuild.materials`. Old files load unchanged (sections absent) and the converter does not write them yet, so gates and frame-hash are unaffected. Round-trip verified with a standalone temp test (write -> open -> check UV range/value, material table, per-geometry material id, geometry without UVs) - all checks PASS.
 
 - [x] Converter writes UVs/materials (2026-12-08): `GeometryBuild.uvs` is filled from ufbx `vertex_uv` per corner (swapped with the winding flip, carried through material/spatial splits, copied in `quantizeMesh`); `ModelBuild.materials` gets one record per distinct face color with `GeometryBuild.materialId` referencing it (entry 0 = default). The geometry dedup hash/equality now include UVs so UV seams cannot be merged. Evidence: `ferrari.fbx` reconverts with `[fbx2fvm] materials: 16 (from face colors)`, 51 geometries; `ferrari.fvm` (24.1 MB) loads offscreen in `fvm_viewer` and renders (`[verify] depth-hash=0xb1ed120349194786`), and offscreen gates stay 7/7 with `stress_310k` frame-hash `0xbd2e4a53a1eed5a6` unchanged.
@@ -129,16 +137,22 @@ instance-attribute compression (q -> mat3) for more vertex headroom.
 
 - [x] Mixed-format texture arrays (2026-12-08): two `GL_TEXTURE_2D_ARRAY` pools per file (pool 0 = RGBA8, pool 1 = compressed BC1/BC7), each with its own page table (bindings 15/16) and sampler (units 4/5). `MaterialRecord.flags` bit 0 records the pool at upload time and the vertex stage forwards it to the fragment stage. Fixture: one RGBA8 red texture + one BC1 green texture vs the all-RGBA8 reference => identical color hash `0x88932e0ba7daa442` (`[tex] layers=[1/1,1/1]` vs `[2/2,0/0]`); gate `textured-mixed-arrays`.
 
-- Converter texture extraction: probed 2026-12-08. `fbx2fvm` now logs `[fbx2fvm] textures: files=N embedded=KB` from ufbx `texture_files`; `mixamo.fbx` has 0 texture files and `warrior.fbx` has 1 file with 0 embedded bytes - no local asset carries embedded texture payload, and no image decoder is vendored (PNG/JPEG). Blocked until a textured FBX with embedded content (or a decoder decision) is provided.
+- [x] Converter texture extraction (2026-12-11): `converter_texture.{h,cpp}`
+  decodes images with Windows WIC - embedded `ufbx_texture.content` payloads
+  (memory stream) and external files (resolved relative to the FBX). `fbx2fvm`
+  loads embedded content, reads each material's base-color/diffuse texture,
+  writes the texture table + RGBA8 pixels (entry 0 = none, content
+  deduplicated) and keys materials on (face color, textureId).
+  `tools/gen_textured_fbx.py` generates a textured cube (external PNG or
+  embedded base64); both convert `decoded=1` and render `[tex] active=1` with
+  the same color hash `0xffeaad7c4d30240e` (untextured `0x5ab37f564c09c17c`).
+  Gate `textured-convert (WIC)`; gates 9/9 (`BENCHMARK §80`).
 
 Current gap: no ASTC (NVIDIA desktop hardware does not expose it).
-Needed (backward-compatible, prefer v3 optional sections):
-- Format: new optional sections for UVs (per-vertex), material table (baseColor/textureId), texture descriptors, embedded RGBA pixels (or external path reference).
-- Converter: export UVs; read material diffuse texture; pack/embed; set materialId/textureId; include material/texture in dedup key.
-- Loader: map new sections when present; keep old files working.
-- GPU: UV buffer + vertex attribute; texture array/atlas upload; bindless or bound sampler set.
-- Shader: sample baseColor texture when present, fallback to instance color.
-- Validation: needs a textured FBX/asset (none of current stress/pipe assets have textures). Decision needed: embed RGBA vs external path; provide or generate a test textured asset.
+Remaining texture limits (not blocking):
+- only the base-color/diffuse map is read (normal/roughness maps unused);
+- UV set 0 only (ufbx `uv_set` not honored);
+- textures stored as raw RGBA8 at conversion (BC1/BC7 encode is viewer-side).
 
 ### (3) Real VRAM tile/geometry residency + reclaim (PARTIAL)
 Done (verified): instance SSBO virtualized into fixed-size chunks (65536 instances) with page-table SSBO + resident pool; LRU eviction/reload under cap. Frame-pinned chunks prevent thrash (no evict of chunks needed this frame).

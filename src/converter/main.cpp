@@ -14,6 +14,7 @@
 //                   [--no-colors]
 
 #include "converter.h"
+#include "converter_texture.h"
 #include "fvm_format.h"
 #include "hash.h"
 #include "instance_math.h"
@@ -38,6 +39,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <numeric>
 #include <string>
@@ -134,7 +136,7 @@ int main(int argc, char** argv)
     ufbx_load_opts opts = {};
     opts.generate_missing_normals = true;
     opts.ignore_animation = true;
-    opts.ignore_embedded = true;
+    opts.ignore_embedded = false; // embedded textures feed the WIC decoder
     opts.ignore_missing_external_files = true;
     if (ufbxPoolEnabled) ufbxPool.attach(&opts.thread_opts.pool);
     ufbx_error error;
@@ -175,8 +177,8 @@ int main(int argc, char** argv)
     std::printf("[fbx2fvm] scene: meshes=%zu nodes=%zu threads=%u ufbx_threads=%d\n",
                 scene->meshes.count, scene->nodes.count, threadCount, ufbxThreads);
     {
-        // Embedded texture payloads (raw PNG/JPEG bytes) ufbx exposes. They are
-        // not converted yet: no image decoder is vendored in this project.
+        // Embedded texture payloads (raw PNG/JPEG bytes) ufbx exposes; the
+        // converter's WIC decoder reads them in the texture stage below.
         size_t embeddedBytes = 0;
         for (size_t i = 0; i < scene->texture_files.count; ++i)
             embeddedBytes += scene->texture_files[i].content.size;
@@ -581,31 +583,168 @@ int main(int argc, char** argv)
         }
     }
 
-    // Material table (texture pipeline, first step): one record per distinct
-    // face color already carried by the triangles (the converter's stand-in
-    // for a source material), referenced from GeometryBuild.materialId.
-    // Entry 0 is the default material. No texture data yet - textureId 0.
+    // Texture table: entry 0 is the reserved "no texture" record; decoded
+    // images start at id 1. WIC handles embedded PNG/JPEG payloads and
+    // external files; identical pixel content is deduplicated so a texture
+    // referenced by several materials is uploaded once.
+    std::vector<uint32_t> materialTexture(scene->materials.count, 0);
     {
-        std::map<uint32_t, uint32_t> colorToMaterial;
-        colorToMaterial[0xffffffffu] = 0; // default (white)
+        FVM_SCOPED_TIMER("textures");
+        // Entry 0 is the reserved "no texture" record; it is only materialized
+        // once a real texture is added, so untextured models keep their exact
+        // previous output bytes (no texture sections at all).
+        bool textureTableStarted = false;
+        std::unordered_map<const ufbx_texture*, uint32_t> textureIds;
+        std::unordered_map<uint64_t, std::vector<uint32_t>> pixelBuckets;
+        const std::filesystem::path inputDir =
+            std::filesystem::path(input).parent_path();
+        size_t decoded = 0, failed = 0, embedded = 0, external = 0;
+
+        auto decodeFailure = [&](const ufbx_texture* tex, const std::string& why) {
+            ++failed;
+            std::string name(tex->name.data ? tex->name.data : "", tex->name.length);
+            std::fprintf(stderr, "[fbx2fvm] texture '%s' skipped: %s\n",
+                         name.c_str(), why.c_str());
+        };
+
+        auto resolveTexture = [&](const ufbx_texture* tex) -> uint32_t {
+            const auto cached = textureIds.find(tex);
+            if (cached != textureIds.end()) return cached->second;
+
+            fvmconv::DecodedImage image;
+            std::string error;
+            bool ok = false;
+            if (tex->content.data && tex->content.size > 0)
+            {
+                ok = fvmconv::decodeImageMemory(tex->content.data,
+                                                tex->content.size, &image, &error);
+                if (ok) ++embedded;
+            }
+            else
+            {
+                const std::string relative(tex->relative_filename.data,
+                                           tex->relative_filename.length);
+                const std::string absolute(tex->absolute_filename.data,
+                                           tex->absolute_filename.length);
+                std::error_code ec;
+                std::filesystem::path path;
+                if (!absolute.empty() && std::filesystem::exists(absolute, ec))
+                    path = absolute;
+                else if (!relative.empty())
+                {
+                    const std::filesystem::path candidate = inputDir / relative;
+                    if (std::filesystem::exists(candidate, ec)) path = candidate;
+                    else if (std::filesystem::exists(relative, ec)) path = relative;
+                }
+                if (path.empty())
+                    error = "external file not found: " + relative;
+                else
+                {
+                    ok = fvmconv::decodeImageFile(path.string(), &image, &error);
+                    if (ok) ++external;
+                }
+            }
+            if (!ok)
+            {
+                decodeFailure(tex, error);
+                textureIds[tex] = 0;
+                return 0;
+            }
+
+            uint64_t hash = fvm::kFnv1aOffset;
+            hash = fvm::fnv1aAppend(hash, &image.width, sizeof(image.width));
+            hash = fvm::fnv1aAppend(hash, &image.height, sizeof(image.height));
+            hash = fvm::fnv1aAppend(hash, image.rgba.data(), image.rgba.size());
+            auto& bucket = pixelBuckets[hash];
+            for (uint32_t id : bucket)
+            {
+                const fvm::TextureRecord& rec = model.textures[id];
+                if (rec.width == image.width && rec.height == image.height &&
+                    rec.dataBytes == image.rgba.size() &&
+                    std::memcmp(model.textureData.data() + rec.dataOffset,
+                                image.rgba.data(), image.rgba.size()) == 0)
+                {
+                    textureIds[tex] = id;
+                    return id;
+                }
+            }
+            if (model.textureData.size() + image.rgba.size() >
+                static_cast<size_t>(UINT32_MAX))
+            {
+                decodeFailure(tex, "texture data exceeds 4 GB");
+                textureIds[tex] = 0;
+                return 0;
+            }
+            fvm::TextureRecord rec;
+            rec.width = image.width;
+            rec.height = image.height;
+            rec.dataOffset = static_cast<uint32_t>(model.textureData.size());
+            rec.dataBytes = static_cast<uint32_t>(image.rgba.size());
+            rec.format = 0; // raw RGBA8 rows
+            if (!textureTableStarted)
+            {
+                model.textures.push_back(fvm::TextureRecord{}); // id 0 = none
+                textureTableStarted = true;
+            }
+            const uint32_t id = static_cast<uint32_t>(model.textures.size());
+            model.textures.push_back(rec);
+            model.textureData.insert(model.textureData.end(),
+                                     image.rgba.begin(), image.rgba.end());
+            bucket.push_back(id);
+            textureIds[tex] = id;
+            ++decoded;
+            return id;
+        };
+
+        for (size_t mi = 0; mi < scene->materials.count; ++mi)
+        {
+            const ufbx_material* mat = scene->materials.data[mi];
+            if (!mat) continue;
+            const ufbx_texture* tex = mat->pbr.base_color.texture;
+            if (!tex) tex = mat->fbx.diffuse_color.texture;
+            if (!tex) continue;
+            materialTexture[mi] = resolveTexture(tex);
+        }
+        std::printf("[fbx2fvm] textures: decoded=%zu failed=%zu embedded=%zu "
+                    "external=%zu table=%zu bytes=%zu\n",
+                    decoded, failed, embedded, external,
+                    model.textures.empty() ? 0 : model.textures.size() - 1,
+                    model.textureData.size());
+    }
+
+    // Material table: one record per distinct (face color, texture) pair,
+    // referenced from GeometryBuild.materialId. Entry 0 is the default
+    // material. The source ufbx material index on each geometry selects the
+    // texture; the face color remains the base tint.
+    {
+        std::map<std::pair<uint32_t, uint32_t>, uint32_t> keyToMaterial;
+        keyToMaterial[{0xffffffffu, 0u}] = 0; // default (white, untextured)
         model.materials.push_back(fvm::MaterialRecord{});
         for (auto& g : model.geometries)
         {
             const uint32_t c = g.triColors.empty() ? 0xffffffffu : g.triColors[0];
-            auto it = colorToMaterial.find(c);
-            if (it == colorToMaterial.end())
+            uint32_t textureId = 0;
+            if (g.materialIndex >= 0 &&
+                static_cast<size_t>(g.materialIndex) < materialTexture.size())
+                textureId = materialTexture[g.materialIndex];
+            const auto key = std::make_pair(c, textureId);
+            auto it = keyToMaterial.find(key);
+            if (it == keyToMaterial.end())
             {
                 fvm::MaterialRecord m;
                 m.baseColor[0] = static_cast<float>((c >> 0) & 0xffu) / 255.0f;
                 m.baseColor[1] = static_cast<float>((c >> 8) & 0xffu) / 255.0f;
                 m.baseColor[2] = static_cast<float>((c >> 16) & 0xffu) / 255.0f;
                 m.baseColor[3] = static_cast<float>((c >> 24) & 0xffu) / 255.0f;
-                it = colorToMaterial.emplace(c, static_cast<uint32_t>(model.materials.size())).first;
+                m.textureId = textureId;
+                it = keyToMaterial.emplace(
+                    key, static_cast<uint32_t>(model.materials.size())).first;
                 model.materials.push_back(m);
             }
             g.materialId = it->second;
         }
-        std::printf("[fbx2fvm] materials: %zu (from face colors)\n", model.materials.size());
+        std::printf("[fbx2fvm] materials: %zu (face colors + textures)\n",
+                    model.materials.size());
     }
 
     // Chunk c owns the disjoint range [c*kChunkSize, min(end, instanceTotal)),
