@@ -465,6 +465,12 @@ use the Visual Studio generator.
   对话框载入前先画一帧 “Loading...” 再同步解析。截图验证 ferrari
   半透明挡风玻璃与整模取景。
 
+- 第 54 轮：models 目录扁平化与小件清理（2026-12-10，`BENCHMARK §68`）。
+  实测确认 lucy.fbx 与旧 bunny 均为中途截断的残文件（ufbx 拒绝加载），
+  非渲染回归；删除截断/小件（lucy/test10/f50/head-69/mixamo/samba/warrior），
+  ferrari 与两个 stress 源文件上移至 `assets/models/` 根目录，
+  `gen/occlusion_walls.fbx` 并入根目录，external/ 只留 IFC 大集与文档。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
