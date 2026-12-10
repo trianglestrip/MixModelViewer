@@ -35,7 +35,8 @@ namespace viewer {
     X(AlphaBlend,         true,  "--alpha-blend", "--no-alpha-blend", nullptr) \
     X(Edges,              false, "--edges",       "--no-edges",      nullptr) \
     X(Msaa,               false, "--msaa",        "--no-msaa",       "--msaa-samples") \
-    X(Ssao,               false, "--ssao",        "--no-ssao",       "--ssao-radius")
+    X(Ssao,               false, "--ssao",        "--no-ssao",       "--ssao-radius") \
+    X(CostBudget,         true,  "--cost-budget", "--no-cost-budget", nullptr)
 
 enum class Feature : std::size_t
 {

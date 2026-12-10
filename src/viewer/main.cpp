@@ -894,7 +894,7 @@ void viewer::ViewerApp::run()
             // IO term of the cost model: tell the scheduler which tiles will
             // need an instance-chunk upload before they can draw. Only
             // cost-weighted mode consumes it, so skip the O(T) probe otherwise.
-            if (scheduler && costBudget)
+            if (scheduler && features.is(viewer::Feature::CostBudget))
             {
                 const size_t tiles = model.tileCount();
                 if (tileIoPending.size() != tiles) tileIoPending.assign(tiles, 0);

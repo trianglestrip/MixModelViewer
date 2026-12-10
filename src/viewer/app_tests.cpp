@@ -85,7 +85,7 @@ if (frameTimes.size() > 2)
                     scheduler->prefetchedTileCount(),
                     scheduler->evictedTilesTotal(),
                     hardMaxActive ? 1 : 0,
-                    costBudget ? 1 : 0,
+                    features.is(viewer::Feature::CostBudget) ? 1 : 0,
                     features.maxActive,
                     scheduler->activeCostCap(),
                     scheduler->activeCost(),

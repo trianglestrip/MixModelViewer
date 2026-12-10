@@ -61,7 +61,6 @@ struct CliOptions
     bool offscreenTargets = true; // unified render path (default on; MRT/SSAO/frame-hash friendly)
     bool depthPrepass = false;
     bool hardMaxActive = false;
-    bool costBudget = true; // cost-weighted budget: tile cost tracks GPU work (--no-cost-budget)
     bool costCap = true; // sustained active-set cap (default on; --no-cost-cap)
     bool mrtEnabled = false;
     int instancePoolSlots = 0; // 0=all

@@ -39,8 +39,6 @@ void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& feat
         else if (arg == "--offscreen-targets") opt.offscreenTargets = true;
         else if (arg == "--depth-prepass") opt.depthPrepass = true;
         else if (arg == "--hard-max-active") opt.hardMaxActive = true;
-        else if (arg == "--cost-budget") opt.costBudget = true;
-        else if (arg == "--no-cost-budget") opt.costBudget = false;
         else if (arg == "--no-cost-cap") opt.costCap = false;
         else if (arg == "--cost-cap") opt.costCap = true;
         else if (arg == "--mrt") { opt.mrtEnabled = true; opt.offscreenTargets = true; }

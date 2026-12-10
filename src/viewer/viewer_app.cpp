@@ -68,7 +68,7 @@ bool ViewerApp::createModelObjects(std::string* err) {
     // working-set caps would silently truncate it, so disable them there.
     scheduler->setMaxActive(allTiles ? 0 : features.maxActive);
     scheduler->setHardMaxActive(hardMaxActive);
-    scheduler->setCostWeightedBudget(costBudget);
+    scheduler->setCostWeightedBudget(features.is(Feature::CostBudget));
     scheduler->setOcclusionRescueFrames((uint32_t)occlusionRescueFrames);
     scheduler->setEvictCooldownFrames((uint32_t)evictCooldownFrames);
     pipeline->setHizRescue(hizRescue);
@@ -202,7 +202,7 @@ void ViewerApp::applyVramBudget(osg::GLExtensions* gl) {
         features.set(viewer::Feature::HizOcclusion, false);
         features.set(viewer::Feature::Ssao, false);
         features.maxActive = std::min<size_t>(features.maxActive, 200000);
-        if (scheduler) { scheduler->setMaxActive(allTiles ? 0 : features.maxActive); scheduler->setHardMaxActive(hardMaxActive); scheduler->setCostWeightedBudget(costBudget); }
+        if (scheduler) { scheduler->setMaxActive(allTiles ? 0 : features.maxActive); scheduler->setHardMaxActive(hardMaxActive); scheduler->setCostWeightedBudget(features.is(Feature::CostBudget)); }
         if (gl) pipeline->releaseOptionalGpuResources(gl);
         // Texture residency is per layer: keep one layer per pool instead
         // of dropping the arrays (the page tables remap entries).
@@ -233,7 +233,7 @@ void ViewerApp::applyFeatureConfig(const FeatureConfig& cfg) {
         pipeline->setSsaoEnabled(cfg.is(viewer::Feature::Ssao));
         pipeline->setSsaoRadius(cfg.ssaoRadius);
     }
-    if (scheduler) { scheduler->setMaxActive(allTiles ? 0 : cfg.maxActive); scheduler->setHardMaxActive(hardMaxActive); scheduler->setCostWeightedBudget(costBudget); }
+    if (scheduler) { scheduler->setMaxActive(allTiles ? 0 : cfg.maxActive); scheduler->setHardMaxActive(hardMaxActive); scheduler->setCostWeightedBudget(cfg.is(viewer::Feature::CostBudget)); }
     budgetController.configure(cfg);
 }
 
