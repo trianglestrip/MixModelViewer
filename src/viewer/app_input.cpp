@@ -247,7 +247,7 @@ void ViewerApp::processEvents() {
         case osgGA::GUIEventAdapter::SCROLL:
             if (!hudWantsMouse)
             {
-                // Standard convention (same as fbx_direct): wheel up =
+                // Standard convention (same as fbx_viewer): wheel up =
                 // zoom in, wheel down = zoom out. Zoom toward the cursor:
                 // the point under the mouse stays put on screen and the
                 // view direction does not change, so the image never jumps.

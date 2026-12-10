@@ -1,4 +1,4 @@
-// Orbit camera for the viewers (fvm_viewer, fbx_direct).
+// Orbit camera for the viewers (fvm_viewer, fbx_viewer).
 //
 // Math primitives (projection, look-at, frustum planes, box-fit, pick
 // unprojection) live in viewer_math.h / viewer_math.cpp; this header keeps

@@ -42,7 +42,7 @@ FBX --fbx2fvm--> FVM v3 --mmap--> viewer
 | `viewer::BudgetController` | GPU-draw 中位数 AIMD、target-fps 死区、交互钳制、瞬移突发、固定预算。 |
 | `viewer::ScheduleTelemetry` | `[sched]` / `[hiz]` / `[lod]` 输出；只接收数值快照。 |
 | `core::profile` / `core::signals` | RAII 计时段 + 线程安全聚合；轻量 signal/slot（RAII Connection）。 |
-| `fbx_direct` | 对照基线：ufbx 直接解析、float32 世界空间烘焙、每实例一条 MDI，无剔除/去重。 |
+| `fbx_viewer` | 对照基线：ufbx 直接解析、float32 世界空间烘焙、每实例一条 MDI，无剔除/去重。 |
 
 ## 3. FVM v3 格式
 
@@ -187,7 +187,7 @@ tile 内无可见几何。
 | `ssao.comp.glsl` | ssao | 深度重建世界坐标/法线，8 样本半球遮蔽写 R8 AO；8×8。 |
 | `ssao_quad.vert.glsl` | ssaoQuad | 全屏三角形。 |
 | `ssao_quad.frag.glsl` | ssaoQuad | 以 `DST_COLOR/ ZERO` 把 AO 乘到帧缓冲。 |
-| `direct.vert.glsl` | fbx_direct | 基线路径：float32 世界空间顶点 + 每实例命令。 |
+| `direct.vert.glsl` | fbx_viewer | 基线路径：float32 世界空间顶点 + 每实例命令。 |
 
 显示模式（`DisplayMode`）与特征边是输出端状态：线框用 `glPolygonMode` 包住主 pass；Mono 在 fragment 用中性 albedo；特征边在主 MDI 后追加 `GL_LINES`（独立 edge VAO，深度写入关闭、polygon offset），默认关。MSAA 走窗口像素格式 resolve；MSAA 活跃时强制关闭 Hi-Z 与 frame-hash（`BENCHMARK §41`）。
 

@@ -46,7 +46,7 @@ use the Visual Studio generator.
 ### Output layout
 
 - `bin/` is the shippable runtime folder: the 4 executables (fvm_viewer,
-  fbx2fvm, fbx_direct, gl_probe), the minimal OSG DLL set (OpenThreads, osg,
+  fbx2fvm, fbx_viewer, gl_probe), the minimal OSG DLL set (OpenThreads, osg,
   osgDB, osgGA, osgText, osgUtil, osgViewer, zlib1 — the exact set the exes
   load, verified with ldd), plus auto-copied `shaders/` and `fonts/`.
   `CMAKE_RUNTIME_OUTPUT_DIRECTORY` points here; POST_BUILD copies follow
@@ -438,6 +438,13 @@ use the Visual Studio generator.
   生命周期，后置工作（统计/cull 状态/预算复位/相机重拟合/选择复位）全走
   modelLoaded 槽；选择/输入/HUD 只 emit 不再直调管线上传/可见性/加载队列。
   门禁 14/14；无头 `--switch-to` 端到端验证信号链（loaded + 8535 帧）。
+
+- 第 50 轮：`fbx_direct` 更名 `fbx_viewer` + UI 默认开启（2026-12-10，
+  `BENCHMARK §62–64`）。目标/文件/日志/窗口标题与 `fvm_viewer` 对齐；
+  无参启动不再自动弹对话框，改为 ImGui 面板 “Open FBX...” 按钮（默认开，
+  `--no-ui` 关），O 键同入口重载。顺带修复基线显示三缺：顶点包围盒取景、
+  PBR uniform 设置、direct.vert 接口与零选择掩码绑定 + Optimus 导出。
+  截图验证：空启动面板+按钮、ferrari 渲染正常、按钮点击弹对话框可取消。
 
 ## 7. Git workflow
 

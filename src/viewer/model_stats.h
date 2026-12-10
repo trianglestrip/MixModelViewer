@@ -4,7 +4,7 @@
 //   geom*      - what the source meshes contain (unique geometry after the
 //                converter's dedup). This is what the FBX actually stores.
 //   instanced* - every instance unwrapped: the naive per-instance cost, i.e.
-//                what fbx_direct would bake into its float32 VBO.
+//                what fbx_viewer would bake into its float32 VBO.
 //   drawn*     - instances the GPU submitted THIS frame, after tile/frustum
 //                culling and progressive activation (from the cull readback).
 #pragma once

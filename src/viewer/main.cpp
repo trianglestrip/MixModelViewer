@@ -142,7 +142,7 @@ LRESULT WINAPI viewerWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 // a center-screen pick hit the background. Fitting each axis against its
 // matching half-FOV keeps the model as large as the frustum allows.
 // fitViewDistance / pick unprojection live in viewer_math.cpp (shared with
-// fbx_direct); the camera state machine is OrbitCamera in viewer_common.h.
+// fbx_viewer); the camera state machine is OrbitCamera in viewer_common.h.
 
 } // namespace
 

@@ -164,13 +164,13 @@ add_custom_command(TARGET fvm_viewer POST_BUILD
 )
 
 # -----------------------------------------------------------------------------
-# fbx_direct: naive "FBX as loaded" baseline renderer. Loads an .fbx straight
+# fbx_viewer: naive "FBX as loaded" baseline renderer. Loads an .fbx straight
 # into one interleaved float32 VBO (24 B/vertex) and draws it with a single
 # glMultiDrawArraysIndirect - no conversion, dedup, quantization or culling.
 # Exists to benchmark the FVM pipeline against the plainest FBX path.
 # -----------------------------------------------------------------------------
-add_executable(fbx_direct
-    src/viewer/fbx_direct.cpp
+add_executable(fbx_viewer
+    src/viewer/fbx_viewer.cpp
     src/viewer/viewer_math.cpp
     third_party/ufbx/ufbx.c
     third_party/imgui/imgui.cpp
@@ -181,16 +181,16 @@ add_executable(fbx_direct
     third_party/imgui/backends/imgui_impl_opengl3.cpp
     third_party/imgui/backends/imgui_impl_win32.cpp
 )
-target_include_directories(fbx_direct PRIVATE
+target_include_directories(fbx_viewer PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufbx"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui")
-target_link_libraries(fbx_direct PRIVATE gpu_core comdlg32)
-target_compile_definitions(fbx_direct PRIVATE _ENABLE_EXTENDED_ALIGNED_STORAGE)
+target_link_libraries(fbx_viewer PRIVATE gpu_core comdlg32)
+target_compile_definitions(fbx_viewer PRIVATE _ENABLE_EXTENDED_ALIGNED_STORAGE)
 
 # Runtime paths are per executable so $<TARGET_FILE_DIR> resolves to the
 # folder the exe actually lands in (bin/ for Release), which is also where
 # the POST_BUILD steps below copy the shaders to.
-set(FVM_EXECUTABLES gl_probe fbx2fvm fvm_viewer fbx_direct)
+set(FVM_EXECUTABLES gl_probe fbx2fvm fvm_viewer fbx_viewer)
 foreach (exe IN LISTS FVM_EXECUTABLES)
     target_compile_definitions(${exe} PRIVATE
         FVM_EXE_DIR="$<TARGET_FILE_DIR:${exe}>"
@@ -201,7 +201,7 @@ endforeach()
 # CONFIGURE_DEPENDS re-globs at build time, so a newly added shader is
 # picked up without a manual CMake re-run.
 file(GLOB SHADER_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.glsl")
-foreach (exe gl_probe fbx2fvm fvm_viewer fbx_direct)
+foreach (exe gl_probe fbx2fvm fvm_viewer fbx_viewer)
     add_custom_command(TARGET ${exe} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${exe}>/shaders"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SHADER_FILES} "$<TARGET_FILE_DIR:${exe}>/shaders"
@@ -242,7 +242,7 @@ foreach (dll IN LISTS OSG_OPTIONAL_DLLS)
         list(APPEND OSG_DLLS "${dll}")
     endif()
 endforeach()
-foreach (exe gl_probe fbx2fvm fvm_viewer fbx_direct)
+foreach (exe gl_probe fbx2fvm fvm_viewer fbx_viewer)
     add_custom_command(TARGET ${exe} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${OSG_DLLS} "$<TARGET_FILE_DIR:${exe}>"
         COMMENT "Copying OSG runtime DLLs for ${exe}"

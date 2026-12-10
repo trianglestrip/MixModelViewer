@@ -114,7 +114,7 @@ a5603e8f6aa4cbf63aece92f92f503e9a578702d8fe96a6d4661490f1843710d  DigitalHub_FM-
 
 ### Display (RTX 2060 SUPER 8 GB, vsync-capped 60 fps)
 
-| Asset | FVM load | GL buffers | Draw calls | GPU cull | Draw | `fbx_direct` GL | `fbx_direct` load |
+| Asset | FVM load | GL buffers | Draw calls | GPU cull | Draw | `fbx_viewer` GL | `fbx_viewer` load |
 |---|---|---|---|---|---|---|---|
 | S1 architectural | 0.1 ms | 12.1 MB | 1 | 0.021 ms | 0.014 ms | 115.0 MB | 402 ms |
 | stress_310k (`--all-tiles`) | 0.1 ms | 16.6 MB | 1 | 0.065 ms | 0.013 ms | 260.2 MB | 1,554 ms |

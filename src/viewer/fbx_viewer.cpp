@@ -1,4 +1,4 @@
-// fbx_direct - naive "FBX as loaded" baseline renderer for benchmarking.
+// fbx_viewer - naive "FBX as loaded" baseline renderer for benchmarking.
 //
 // Purpose: measure the plainest possible FBX viewing path with the same
 // camera framing, window size and measurement window as fvm_viewer, so the
@@ -15,11 +15,11 @@
 // FBX viewer produces.
 //
 // Usage:
-//   fbx_direct [<model.fbx>] [--ui] [--benchmark <seconds>]
+//   fbx_viewer [<model.fbx>] [--ui] [--benchmark <seconds>]
 //              [--orbit-distance-scale <f>] [--instances <count>]
-// With no model argument a native file dialog asks for one first; --ui/-ui
-// instead shows an ImGui window with an "Open FBX..." button (press O for
-// the same dialog any time, ESC quits).
+// The ImGui UI is on by default: with no argument the window starts empty
+// and the "Open FBX..." button picks the model (press O for the same dialog
+// any time, ESC quits). --no-ui runs the plain CLI viewport.
 
 #include <windows.h>
 #include <commdlg.h>
@@ -99,11 +99,11 @@ ufbx_vec3 getNormal(const ufbx_mesh* mesh, uint32_t corner)
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
     HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
-WNDPROC g_prevWndProcDirect = nullptr;
+WNDPROC g_prevWndProcFbxViewer = nullptr;
 
 // ImGui gets every message first; swallow what it captures so HUD clicks do
 // not also orbit the camera (same contract as fvm_viewer's viewerWndProc).
-LRESULT WINAPI fbxDirectWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+LRESULT WINAPI fbxViewerWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
     const ImGuiIO* io = ImGui::GetCurrentContext() ? &ImGui::GetIO() : nullptr;
@@ -124,7 +124,7 @@ LRESULT WINAPI fbxDirectWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
             break;
         }
     }
-    return CallWindowProcW(g_prevWndProcDirect, hWnd, msg, wParam, lParam);
+    return CallWindowProcW(g_prevWndProcFbxViewer, hWnd, msg, wParam, lParam);
 }
 
 // Native open-file dialog (FBX filter). Returns false on cancel.
@@ -154,11 +154,12 @@ int main(int argc, char** argv)
     float orbitDistanceScale = 1.0f;
     size_t requestedInstances = 0;
     std::string modelPath;
-    bool uiMode = false;
+    bool uiMode = true; // ImGui picker on by default; --no-ui disables
     for (int i = 1; i < argc; ++i)
     {
         const std::string arg = argv[i];
         if (arg == "--ui" || arg == "-ui") uiMode = true;
+        else if (arg == "--no-ui") uiMode = false;
         if (arg == "--benchmark" && i + 1 < argc) benchmarkSeconds = std::atof(argv[++i]);
         else if (arg == "--orbit-distance-scale" && i + 1 < argc)
             orbitDistanceScale = static_cast<float>(std::atof(argv[++i]));
@@ -167,13 +168,10 @@ int main(int argc, char** argv)
         else if (!arg.empty() && arg[0] != '-' && modelPath.empty())
             modelPath = arg;
     }
-    // No positional model (double-click launch): ask via the file dialog,
-    // unless --ui was given (then the window starts empty with its button).
-    if (modelPath.empty() && !uiMode && !pickFbxFile(modelPath))
-    {
-        std::fprintf(stderr, "[fbx_direct] no file selected\n");
-        return 0;
-    }
+    // No positional model: start empty; the UI's "Open FBX..." button (or
+    // the O key) is how a file gets picked - never an auto-popup dialog.
+    if (modelPath.empty())
+        std::printf("[fbx_viewer] no model loaded; use Open FBX... (or press O)\n");
 
     std::vector<float> interleaved;
     std::vector<DrawArraysIndirectCommand> commands;
@@ -194,7 +192,7 @@ int main(int argc, char** argv)
     ufbx_scene* scene = ufbx_load_file(loadPath.c_str(), &opts, &error);
     if (!scene)
     {
-        std::fprintf(stderr, "[fbx_direct] FBX load failed: %s\n",
+        std::fprintf(stderr, "[fbx_viewer] FBX load failed: %s\n",
                      error.description.data ? error.description.data : "unknown");
         return false;
     }
@@ -217,7 +215,7 @@ int main(int argc, char** argv)
     const size_t sourceCount = meshNodes.size();
     if (sourceCount == 0)
     {
-        std::fprintf(stderr, "[fbx_direct] no meshes found in %s\n", loadPath.c_str());
+        std::fprintf(stderr, "[fbx_viewer] no meshes found in %s\n", loadPath.c_str());
         ufbx_free_scene(scene);
         return false;
     }
@@ -357,7 +355,7 @@ int main(int argc, char** argv)
         osg::GraphicsContext::createGraphicsContext(traits.get());
     if (!gc.valid())
     {
-        std::fprintf(stderr, "[fbx_direct] failed to create OpenGL 4.6 context\n");
+        std::fprintf(stderr, "[fbx_viewer] failed to create OpenGL 4.6 context\n");
         return 4;
     }
     gc->realize();
@@ -367,10 +365,10 @@ int main(int argc, char** argv)
     osg::GLExtensions* g = gpu::gl(ri);
     if (!g || !g->glMultiDrawArraysIndirect)
     {
-        std::fprintf(stderr, "[fbx_direct] GL 4.6 multi-draw entry points unavailable\n");
+        std::fprintf(stderr, "[fbx_viewer] GL 4.6 multi-draw entry points unavailable\n");
         return 5;
     }
-    std::printf("[fbx_direct] GL: %s\n",
+    std::printf("[fbx_viewer] GL: %s\n",
                 reinterpret_cast<const char*>(::glGetString(GL_VERSION)));
 
     ::glEnable(GL_DEPTH_TEST);
@@ -431,7 +429,7 @@ int main(int argc, char** argv)
         FILE* ff = std::fopen(fragPath.c_str(), "rb");
         if (!vf || !ff)
         {
-            std::fprintf(stderr, "[fbx_direct] cannot open shaders in %s\n", shaderDir.c_str());
+            std::fprintf(stderr, "[fbx_viewer] cannot open shaders in %s\n", shaderDir.c_str());
             if (vf) std::fclose(vf);
             if (ff) std::fclose(ff);
             return 6;
@@ -447,7 +445,7 @@ int main(int argc, char** argv)
             !gpu::compileShader(g, GL_FRAGMENT_SHADER, fragSrc.c_str(), &frag, &shaderError) ||
             !gpu::linkProgram(g, vert, frag, &program, &shaderError))
         {
-            std::fprintf(stderr, "[fbx_direct] shader setup failed: %s\n", shaderError.c_str());
+            std::fprintf(stderr, "[fbx_viewer] shader setup failed: %s\n", shaderError.c_str());
             return 6;
         }
     }
@@ -516,12 +514,12 @@ int main(int argc, char** argv)
             io.IniFilename = nullptr;
             ImGui_ImplWin32_Init(hwnd);
             ImGui_ImplOpenGL3_Init("#version 460");
-            g_prevWndProcDirect = reinterpret_cast<WNDPROC>(
-                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(fbxDirectWndProc)));
+            g_prevWndProcFbxViewer = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(fbxViewerWndProc)));
         }
         else
         {
-            std::fprintf(stderr, "[fbx_direct] --ui needs a Win32 window; disabled\n");
+            std::fprintf(stderr, "[fbx_viewer] --ui needs a Win32 window; disabled\n");
             uiMode = false;
         }
     }
@@ -584,16 +582,16 @@ int main(int argc, char** argv)
         }
     };
 
-    std::printf("[fbx_direct] baked: instances=%zu drawCommands=%zu vertices=%zu "
+    std::printf("[fbx_viewer] baked: instances=%zu drawCommands=%zu vertices=%zu "
                 "vbo=%.1f MB commands=%.1f MB gl-buffer=%.1f MB\n",
                 commands.size(), commands.size(), bakedVertices,
                 static_cast<double>(vboBytes) / (1024.0 * 1024.0),
                 static_cast<double>(cmdBytes) / (1024.0 * 1024.0),
                 static_cast<double>(glBufferBytes) / (1024.0 * 1024.0));
-    std::printf("[fbx_direct] load: parse=%.1f ms bake=%.1f ms upload=%.1f ms total=%.1f ms\n",
+    std::printf("[fbx_viewer] load: parse=%.1f ms bake=%.1f ms upload=%.1f ms total=%.1f ms\n",
                 parseMs, bakeMs, uploadMs, parseMs + bakeMs + uploadMs);
     if (beforeUpload.available && beforeUpload.usedMb >= 0.0)
-        std::printf("[fbx_direct] vram: %s before=%.1f/%.1f MB after=%.1f/%.1f MB "
+        std::printf("[fbx_viewer] vram: %s before=%.1f/%.1f MB after=%.1f/%.1f MB "
                     "(used/free, delta=%.1f MB)\n",
                     beforeUpload.backend.c_str(),
                     beforeUpload.usedMb, beforeUpload.freeMb,
@@ -601,13 +599,13 @@ int main(int argc, char** argv)
                     afterUpload.usedMb - beforeUpload.usedMb);
     else if (beforeUpload.available)
         // ATI_meminfo reports only a free value; report the free-space drop.
-        std::printf("[fbx_direct] vram: %s free before=%.1f MB after=%.1f MB "
+        std::printf("[fbx_viewer] vram: %s free before=%.1f MB after=%.1f MB "
                     "(drop=%.1f MB; no used/total on this backend)\n",
                     beforeUpload.backend.c_str(),
                     beforeUpload.freeMb, afterUpload.freeMb,
                     beforeUpload.freeMb - afterUpload.freeMb);
     else
-        std::printf("[fbx_direct] vram: unavailable (shared-memory iGPU); "
+        std::printf("[fbx_viewer] vram: unavailable (shared-memory iGPU); "
                     "gl-buffer bytes are the memory metric\n");
 
     auto benchStart = std::chrono::high_resolution_clock::now();
@@ -631,7 +629,7 @@ int main(int argc, char** argv)
         hudAccum = 0.0;
         drawAccum = 0.0;
         totalDrawMs = 0.0;
-        std::printf("[fbx_direct] reloaded: instances=%zu drawCommands=%zu vertices=%zu\n",
+        std::printf("[fbx_viewer] reloaded: instances=%zu drawCommands=%zu vertices=%zu\n",
                     commands.size(), commands.size(), bakedVertices);
     };
 
@@ -690,7 +688,7 @@ int main(int argc, char** argv)
             ImGui_ImplWin32_NewFrame();
             ImGui::NewFrame();
             ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
-            ImGui::Begin("fbx_direct", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+            ImGui::Begin("fbx_viewer", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
             ImGui::Text("%s", modelPath.empty() ? "(no model loaded)" : modelPath.c_str());
             if (ImGui::Button("Open FBX...")) openRequested = true;
             ImGui::Text("instances=%zu vertices=%zu", commands.size(), bakedVertices);
@@ -742,14 +740,14 @@ int main(int argc, char** argv)
         const double mean = sum / intervals.size();
         double var = 0.0;
         for (double v : intervals) var += (v - mean) * (v - mean);
-        std::printf("[fbx_direct] frames=%zu average=%.3f ms (%.1f fps) "
+        std::printf("[fbx_viewer] frames=%zu average=%.3f ms (%.1f fps) "
                     "p50=%.3f p95=%.3f p99=%.3f stddev=%.3f\n",
                     frameTimes.size(), mean, 1000.0 / mean,
                     intervals[intervals.size() / 2],
                     intervals[static_cast<size_t>(intervals.size() * 0.95)],
                     intervals[static_cast<size_t>(intervals.size() * 0.99)],
                     std::sqrt(var / intervals.size()));
-        std::printf("[fbx_direct] draw=%.3f ms drawCalls=%zu\n",
+        std::printf("[fbx_viewer] draw=%.3f ms drawCalls=%zu\n",
                     totalFrames ? totalDrawMs / static_cast<double>(totalFrames) : 0.0,
                     commands.size());
     }
@@ -759,8 +757,8 @@ int main(int argc, char** argv)
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplWin32_Shutdown();
         ImGui::DestroyContext();
-        if (g_prevWndProcDirect && hwnd)
-            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_prevWndProcDirect));
+        if (g_prevWndProcFbxViewer && hwnd)
+            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_prevWndProcFbxViewer));
     }
     g->glDeleteProgram(program);
     g->glDeleteShader(vert);

@@ -2897,6 +2897,12 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 - `loadModel` 瘦身为纯生命周期（open/swap/create/applyVram/配置 emit/打印/emit modelLoaded），后置工作全部走槽；选择/输入/HUD 三个文件不再直调 `uploadSelection`/`setVisible`/`setIsolate`/`requestModelLoad`，只 emit（测试驱动代码 app_tests 仍直调管线验证，是有意保留）。
 - 验证：全构建干净；门禁 14/14 PASS（pick-test 命中路径覆盖 instancePicked 槽）；无头 `--switch-to` 端到端触发 loaded 且后续帧正常渲染（8535 帧）。
 
+## 64. 2026-12-10：fbx_direct 更名 fbx_viewer + UI 默认开启
+
+- 目标与源文件更名 `fbx_direct` → `fbx_viewer`，与 `fvm_viewer` 对齐（日志前缀、窗口标题、CMake 目标/源列表、存活文档引用同步；`BENCHMARK` 历史章节与 `assets/bench_direct/*.json` 历史数据保留原名）。
+- UI 默认开启：无参启动不再自动弹文件对话框，改为窗口内 ImGui 面板的 “Open FBX...” 按钮（`O` 键同入口）；`--ui`/`-ui` 显式开启、`--no-ui` 关闭走纯 CLI 视口。空启动显示 `(no model loaded)` 与按钮。
+- 验证：全量 Release 构建干净；`fbx_viewer ferrari.fbx --benchmark 2 --no-ui` 回归正常（51 draw calls）；无参默认启动截图确认面板+按钮可见且无弹窗；真实光标点击按钮弹出 “Open FBX model” 对话框、取消后进程存活。门禁 14/14 不变。
+
 ## 63. 2026-12-10：fbx_direct 文件对话框 / --ui 与显示修复
 
 - 无参启动：原生 `GetOpenFileNameW` 对话框选择 FBX（取消则干净退出 0）；运行中按 `O`（含 unmodified key 兜底）重开对话框并重载。解析+烘焙、上传、相机拟合抽为可重入 lambda（`loadAndBake`/`uploadBaked`/`refitCamera`/`reloadFrom`）。
