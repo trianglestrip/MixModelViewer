@@ -173,10 +173,18 @@ add_executable(fbx_direct
     src/viewer/fbx_direct.cpp
     src/viewer/viewer_math.cpp
     third_party/ufbx/ufbx.c
+    third_party/imgui/imgui.cpp
+    third_party/imgui/imgui_demo.cpp
+    third_party/imgui/imgui_draw.cpp
+    third_party/imgui/imgui_tables.cpp
+    third_party/imgui/imgui_widgets.cpp
+    third_party/imgui/backends/imgui_impl_opengl3.cpp
+    third_party/imgui/backends/imgui_impl_win32.cpp
 )
 target_include_directories(fbx_direct PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufbx")
-target_link_libraries(fbx_direct PRIVATE gpu_core)
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufbx"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui")
+target_link_libraries(fbx_direct PRIVATE gpu_core comdlg32)
 target_compile_definitions(fbx_direct PRIVATE _ENABLE_EXTENDED_ALIGNED_STORAGE)
 
 # Runtime paths are per executable so $<TARGET_FILE_DIR> resolves to the

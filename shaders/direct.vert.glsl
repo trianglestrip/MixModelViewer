@@ -22,6 +22,16 @@ flat out uint vInstanceId;
 // has no color section - without this the program fails to link with
 // "vColor not declared as input from previous stage".
 flat out vec4 vColor;
+// Remaining inputs of the shared instance.frag.glsl (texture/tri-color/TAA
+// rounds): the baseline carries none of that data, so feed neutral values
+// (no texture, no per-face color, zero velocity via vPrevClip == vClip).
+flat out uint vTriColorFirst;
+flat out uint vTriColorCount;
+out vec2 vUv;
+flat out uint vTextureId;
+flat out uint vTexturePool;
+out vec4 vClip;
+out vec4 vPrevClip;
 
 void main()
 {
@@ -32,4 +42,11 @@ void main()
     // Kept so the shared instance.frag.glsl can be used unchanged; the
     // baseline disables selection by setting uSelectedId to 0xffffffff.
     vInstanceId = uint(gl_BaseInstance);
+    vTriColorFirst = 0u;
+    vTriColorCount = 0u;
+    vUv = vec2(0.0);
+    vTextureId = 0u;
+    vTexturePool = 0u;
+    vClip = gl_Position;
+    vPrevClip = gl_Position;
 }

@@ -15,8 +15,14 @@
 // FBX viewer produces.
 //
 // Usage:
-//   fbx_direct <model.fbx> [--benchmark <seconds>] [--orbit-distance-scale <f>]
-//              [--instances <count>]
+//   fbx_direct [<model.fbx>] [--ui] [--benchmark <seconds>]
+//              [--orbit-distance-scale <f>] [--instances <count>]
+// With no model argument a native file dialog asks for one first; --ui/-ui
+// instead shows an ImGui window with an "Open FBX..." button (press O for
+// the same dialog any time, ESC quits).
+
+#include <windows.h>
+#include <commdlg.h>
 
 #include "gl_core.h"
 #include "viewer_common.h"
@@ -26,6 +32,11 @@
 #include <osgGA/EventQueue>
 #include <osgGA/GUIEventAdapter>
 #include <osgViewer/GraphicsWindow>
+#include <osgViewer/api/Win32/GraphicsWindowWin32>
+
+#include <imgui.h>
+#include "backends/imgui_impl_opengl3.h"
+#include "backends/imgui_impl_win32.h"
 
 #include <ufbx.h>
 
@@ -40,6 +51,14 @@
 #include <vector>
 
 namespace {
+
+extern "C" {
+    // Same discrete-GPU preference exports as fvm_viewer: without them this
+    // exe lands on the integrated GPU, whose SSBO binding limit (16) rejects
+    // instance.frag's bindings 15/16 at compile time.
+    __declspec(dllexport) DWORD NvOptimusEnablement = 0x00000001;
+    __declspec(dllexport) DWORD AmdPowerXpressRequestHighPerformance = 0x00000001;
+}
 
 // 16 bytes, the stride glMultiDrawArraysIndirect(GL_TRIANGLES, ...) expects
 // from the bound GL_DRAW_INDIRECT_BUFFER.
@@ -75,32 +94,94 @@ ufbx_vec3 getNormal(const ufbx_mesh* mesh, uint32_t corner)
 
 } // namespace
 
+
+// forward declaration from backends/imgui_impl_win32.cpp (same as fvm_viewer)
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
+    HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+WNDPROC g_prevWndProcDirect = nullptr;
+
+// ImGui gets every message first; swallow what it captures so HUD clicks do
+// not also orbit the camera (same contract as fvm_viewer's viewerWndProc).
+LRESULT WINAPI fbxDirectWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
+    const ImGuiIO* io = ImGui::GetCurrentContext() ? &ImGui::GetIO() : nullptr;
+    if (io)
+    {
+        switch (msg)
+        {
+        case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_LBUTTONDBLCLK:
+        case WM_RBUTTONDOWN: case WM_RBUTTONUP:
+        case WM_MBUTTONDOWN: case WM_MBUTTONUP:
+        case WM_MOUSEMOVE: case WM_MOUSEWHEEL:
+            if (io->WantCaptureMouse) return 0;
+            break;
+        case WM_KEYDOWN: case WM_KEYUP: case WM_CHAR:
+            if (io->WantCaptureKeyboard) return 0;
+            break;
+        default:
+            break;
+        }
+    }
+    return CallWindowProcW(g_prevWndProcDirect, hWnd, msg, wParam, lParam);
+}
+
+// Native open-file dialog (FBX filter). Returns false on cancel.
+bool pickFbxFile(std::string& outPath)
+{
+    wchar_t fileName[MAX_PATH] = {};
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter = L"FBX files (*.fbx)\0*.fbx\0All files (*.*)\0*.*\0";
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = fileName;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+    ofn.lpstrTitle = L"Open FBX model";
+    if (!GetOpenFileNameW(&ofn)) return false;
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, fileName, -1, nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) return false;
+    outPath.assign(static_cast<size_t>(bytes - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, fileName, -1, outPath.data(), bytes, nullptr, nullptr);
+    return true;
+}
+
 int main(int argc, char** argv)
 {
-    if (argc < 2)
-    {
-        std::fprintf(stderr,
-            "Usage: fbx_direct <model.fbx> [--benchmark <seconds>] "
-            "[--orbit-distance-scale <f>] [--instances <count>]\n");
-        return 1;
-    }
-
-    const std::string modelPath = argv[1];
     const int width = 1280, height = 720;
     double benchmarkSeconds = 0.0;
     float orbitDistanceScale = 1.0f;
     size_t requestedInstances = 0;
-    for (int i = 2; i < argc; ++i)
+    std::string modelPath;
+    bool uiMode = false;
+    for (int i = 1; i < argc; ++i)
     {
         const std::string arg = argv[i];
+        if (arg == "--ui" || arg == "-ui") uiMode = true;
         if (arg == "--benchmark" && i + 1 < argc) benchmarkSeconds = std::atof(argv[++i]);
         else if (arg == "--orbit-distance-scale" && i + 1 < argc)
             orbitDistanceScale = static_cast<float>(std::atof(argv[++i]));
         else if (arg == "--instances" && i + 1 < argc)
             requestedInstances = std::strtoull(argv[++i], nullptr, 10);
+        else if (!arg.empty() && arg[0] != '-' && modelPath.empty())
+            modelPath = arg;
+    }
+    // No positional model (double-click launch): ask via the file dialog,
+    // unless --ui was given (then the window starts empty with its button).
+    if (modelPath.empty() && !uiMode && !pickFbxFile(modelPath))
+    {
+        std::fprintf(stderr, "[fbx_direct] no file selected\n");
+        return 0;
     }
 
-    // ---------------------------------------------------------------------------
+    std::vector<float> interleaved;
+    std::vector<DrawArraysIndirectCommand> commands;
+    float boundsMin[3] = {1e30f, 1e30f, 1e30f};
+    float boundsMax[3] = {-1e30f, -1e30f, -1e30f};
+    size_t bakedVertices = 0;
+    double parseMs = 0.0, bakeMs = 0.0;
+    auto loadAndBake = [&](const std::string& loadPath) -> bool {
     // Phase 1: parse. Single thread, no ufbx thread pool - the naive path.
     // ---------------------------------------------------------------------------
     const auto t0 = std::chrono::high_resolution_clock::now();
@@ -110,15 +191,15 @@ int main(int argc, char** argv)
     opts.ignore_embedded = true;
     opts.ignore_missing_external_files = true;
     ufbx_error error;
-    ufbx_scene* scene = ufbx_load_file(modelPath.c_str(), &opts, &error);
+    ufbx_scene* scene = ufbx_load_file(loadPath.c_str(), &opts, &error);
     if (!scene)
     {
         std::fprintf(stderr, "[fbx_direct] FBX load failed: %s\n",
                      error.description.data ? error.description.data : "unknown");
-        return 2;
+        return false;
     }
     const auto t1 = std::chrono::high_resolution_clock::now();
-    const double parseMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    parseMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
     // ---------------------------------------------------------------------------
     // Phase 2: extract + world bake. One pass over the node list, no dedup:
@@ -136,9 +217,9 @@ int main(int argc, char** argv)
     const size_t sourceCount = meshNodes.size();
     if (sourceCount == 0)
     {
-        std::fprintf(stderr, "[fbx_direct] no meshes found in %s\n", modelPath.c_str());
+        std::fprintf(stderr, "[fbx_direct] no meshes found in %s\n", loadPath.c_str());
         ufbx_free_scene(scene);
-        return 3;
+        return false;
     }
     // --instances replicates the source nodes in order, cycling like the
     // converter's instance stage does, so synthetic stress scenes stay
@@ -160,17 +241,15 @@ int main(int argc, char** argv)
     size_t reserveCorners = 0;
     for (size_t s = 0; s < sourceCount; ++s)
         reserveCorners += size_t(sourceCorners[s]) * (instanceTotal / sourceCount + 1);
-    std::vector<float> interleaved;
     interleaved.reserve(reserveCorners * 6);
 
-    std::vector<DrawArraysIndirectCommand> commands;
     commands.reserve(instanceTotal);
 
-    // Translation-only scene bounds, matching the converter's header AABB
-    // definition so the camera framing formulas produce identical cameras in
-    // fvm_viewer and fbx_direct.
-    float boundsMin[3] = {1e30f, 1e30f, 1e30f};
-    float boundsMax[3] = {-1e30f, -1e30f, -1e30f};
+    // Scene bounds from baked vertex positions (expanded below per corner).
+    // NOTE: this used to fold only node translations, which degenerates to
+    // radius 0 for single-instance models (ferrari: every part at the origin)
+    // and parked the camera inside the geometry - black frame. Vertex bounds
+    // match the converter's expanded-AABB framing intent.
 
     std::vector<uint32_t> triScratch(256);
     for (size_t i = 0; i < instanceTotal; ++i)
@@ -178,16 +257,6 @@ int main(int argc, char** argv)
         const ufbx_node* node = meshNodes[i % sourceCount];
         const ufbx_mesh* mesh = node->mesh;
         const ufbx_matrix m = node->geometry_to_world;
-
-        const float tx = static_cast<float>(m.cols[3].x);
-        const float ty = static_cast<float>(m.cols[3].y);
-        const float tz = static_cast<float>(m.cols[3].z);
-        boundsMin[0] = std::min(boundsMin[0], tx);
-        boundsMin[1] = std::min(boundsMin[1], ty);
-        boundsMin[2] = std::min(boundsMin[2], tz);
-        boundsMax[0] = std::max(boundsMax[0], tx);
-        boundsMax[1] = std::max(boundsMax[1], ty);
-        boundsMax[2] = std::max(boundsMax[2], tz);
 
         const uint32_t firstVertex = static_cast<uint32_t>(interleaved.size() / 6);
         for (size_t f = 0; f < mesh->faces.count; ++f)
@@ -230,6 +299,12 @@ int main(int argc, char** argv)
                     const float wx = static_cast<float>(m.cols[0].x * p.x + m.cols[1].x * p.y + m.cols[2].x * p.z + m.cols[3].x);
                     const float wy = static_cast<float>(m.cols[0].y * p.x + m.cols[1].y * p.y + m.cols[2].y * p.z + m.cols[3].y);
                     const float wz = static_cast<float>(m.cols[0].z * p.x + m.cols[1].z * p.y + m.cols[2].z * p.z + m.cols[3].z);
+                    boundsMin[0] = std::min(boundsMin[0], wx);
+                    boundsMin[1] = std::min(boundsMin[1], wy);
+                    boundsMin[2] = std::min(boundsMin[2], wz);
+                    boundsMax[0] = std::max(boundsMax[0], wx);
+                    boundsMax[1] = std::max(boundsMax[1], wy);
+                    boundsMax[2] = std::max(boundsMax[2], wz);
 
                     // Rotation part only for the normal, then renormalize -
                     // the same treatment the FVM shader applies via its
@@ -255,9 +330,12 @@ int main(int argc, char** argv)
         commands.push_back({vertexCount, 1u, firstVertex, 0u});
     }
     ufbx_free_scene(scene);
-    const size_t bakedVertices = interleaved.size() / 6;
+    bakedVertices = interleaved.size() / 6;
     const auto t2 = std::chrono::high_resolution_clock::now();
-    const double bakeMs = std::chrono::duration<double, std::milli>(t2 - t1).count();
+    bakeMs = std::chrono::duration<double, std::milli>(t2 - t1).count();
+    return true;
+    };
+    if (!modelPath.empty() && !loadAndBake(modelPath)) return 2;
 
     // ---------------------------------------------------------------------------
     // Phase 3: GL context + upload.
@@ -303,29 +381,43 @@ int main(int argc, char** argv)
 
     const auto t3 = std::chrono::high_resolution_clock::now();
 
-    unsigned int vao = 0, vbo = 0, cmdBuf = 0;
+    unsigned int vao = 0, vbo = 0, cmdBuf = 0, selectionBuf = 0;
     g->glGenVertexArrays(1, &vao);
-    g->glGenBuffers(1, &vbo);
-    g->glGenBuffers(1, &cmdBuf);
-
-    const GLsizeiptr vboBytes = static_cast<GLsizeiptr>(interleaved.size() * sizeof(float));
-    const GLsizeiptr cmdBytes = static_cast<GLsizeiptr>(commands.size() * sizeof(DrawArraysIndirectCommand));
-
-    g->glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    g->glBufferData(GL_ARRAY_BUFFER, vboBytes, interleaved.data(), GL_STATIC_DRAW);
-    g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf);
-    g->glBufferData(GL_DRAW_INDIRECT_BUFFER, cmdBytes, commands.data(), GL_STATIC_DRAW);
-    g->glBindBuffer(GL_ARRAY_BUFFER, 0);
-    g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
-
-    g->glBindVertexArray(vao);
-    g->glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    // Interleaved 24 B/vertex: position at offset 0, normal at offset 12.
-    g->glEnableVertexAttribArray(0);
-    g->glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 24, reinterpret_cast<void*>(0));
-    g->glEnableVertexAttribArray(1);
-    g->glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 24, reinterpret_cast<void*>(12));
-    g->glBindVertexArray(0);
+    GLsizeiptr vboBytes = 0, cmdBytes = 0;
+    auto uploadBaked = [&]() {
+        if (vbo) g->glDeleteBuffers(1, &vbo);
+        if (cmdBuf) g->glDeleteBuffers(1, &cmdBuf);
+        if (selectionBuf) g->glDeleteBuffers(1, &selectionBuf);
+        g->glGenBuffers(1, &vbo);
+        g->glGenBuffers(1, &cmdBuf);
+        g->glGenBuffers(1, &selectionBuf);
+        vboBytes = static_cast<GLsizeiptr>(interleaved.size() * sizeof(float));
+        cmdBytes = static_cast<GLsizeiptr>(commands.size() * sizeof(DrawArraysIndirectCommand));
+        g->glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        g->glBufferData(GL_ARRAY_BUFFER, vboBytes, interleaved.data(), GL_STATIC_DRAW);
+        g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf);
+        g->glBufferData(GL_DRAW_INDIRECT_BUFFER, cmdBytes, commands.data(), GL_STATIC_DRAW);
+        // Selection mask (binding 11 in instance.frag): all zeros sized to the
+        // instance count - vInstanceId indexes it unconditionally, and the
+        // baseline never selects anything.
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, selectionBuf);
+        g->glBufferData(GL_SHADER_STORAGE_BUFFER,
+                        static_cast<GLsizeiptr>(std::max<size_t>(1, commands.size()) * sizeof(uint32_t)),
+                        nullptr, GL_STATIC_DRAW);
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 11, selectionBuf);
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        g->glBindBuffer(GL_ARRAY_BUFFER, 0);
+        g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+        g->glBindVertexArray(vao);
+        g->glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        // Interleaved 24 B/vertex: position at offset 0, normal at offset 12.
+        g->glEnableVertexAttribArray(0);
+        g->glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 24, reinterpret_cast<void*>(0));
+        g->glEnableVertexAttribArray(1);
+        g->glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 24, reinterpret_cast<void*>(12));
+        g->glBindVertexArray(0);
+    };
+    uploadBaked();
 
     // Shaders: the baseline vertex stage + the shared fragment stage. The
     // shader directory is baked next to the executable by the build.
@@ -377,33 +469,75 @@ int main(int argc, char** argv)
     // Camera framing: identical formulas to fvm_viewer (translation-only
     // scene AABB center, half-diagonal radius, 2.5x default distance, 0.9 rad
     // vertical fov), now expressed with the shared glm helpers.
-    const viewer::vec3 center = {
+    viewer::vec3 center{0.0f, 0.0f, 0.0f};
+    float radius = 0.0f;
+    float minDistance = 0.001f;
+    viewer::OrbitCamera camera;
+    auto refitCamera = [&]() {
+        if (commands.empty()) return;
+    center = {
         (boundsMin[0] + boundsMax[0]) * 0.5f,
         (boundsMin[1] + boundsMax[1]) * 0.5f,
         (boundsMin[2] + boundsMax[2]) * 0.5f
     };
-    const float radius = 0.5f * std::sqrt(
+    radius = 0.5f * std::sqrt(
         (boundsMax[0] - boundsMin[0]) * (boundsMax[0] - boundsMin[0]) +
         (boundsMax[1] - boundsMin[1]) * (boundsMax[1] - boundsMin[1]) +
         (boundsMax[2] - boundsMin[2]) * (boundsMax[2] - boundsMin[2]));
 
-    viewer::OrbitCamera camera;
     camera.focus = center;
     camera.pivot = center;
     camera.yaw = 0.0f;
     camera.pitch = 0.35f;
     camera.distance = std::max(radius * 2.5f * orbitDistanceScale, 1.0f);
-    const float minDistance = std::max(radius * 0.01f, 0.001f);
+    minDistance = std::max(radius * 0.01f, 0.001f);
+    };
+    refitCamera();
     bool dragging = false;
     bool dragMoved = false;
     float lastX = 0.0f, lastY = 0.0f;
     bool done = false;
+    bool openRequested = false;
 
     osgViewer::GraphicsWindow* window =
         dynamic_cast<osgViewer::GraphicsWindow*>(gc.get());
     osgGA::EventQueue* events = window ? window->getEventQueue() : nullptr;
 
+    HWND hwnd = nullptr;
+    IMGUI_CHECKVERSION();
+    if (uiMode)
+    {
+        if (auto* win32 = dynamic_cast<osgViewer::GraphicsWindowWin32*>(gc.get()))
+            hwnd = win32->getHWND();
+        if (hwnd)
+        {
+            ImGui::CreateContext();
+            ImGuiIO& io = ImGui::GetIO();
+            io.IniFilename = nullptr;
+            ImGui_ImplWin32_Init(hwnd);
+            ImGui_ImplOpenGL3_Init("#version 460");
+            g_prevWndProcDirect = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(fbxDirectWndProc)));
+        }
+        else
+        {
+            std::fprintf(stderr, "[fbx_direct] --ui needs a Win32 window; disabled\n");
+            uiMode = false;
+        }
+    }
+
     auto processEvents = [&]() {
+        // Pump the Win32 queue explicitly (same reason as fvm_viewer): this
+        // loop never enters a blocking message pump, so without it queued
+        // key/mouse messages are only dispatched opportunistically by the
+        // driver - posted keys (and synthetic input) may never arrive.
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+            if (msg.message == WM_QUIT) done = true;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
         if (!events) return;
         events->frame(osg::Timer::instance()->time_s());
         osgGA::EventQueue::Events list;
@@ -441,6 +575,8 @@ int main(int argc, char** argv)
                 break;
             case osgGA::GUIEventAdapter::KEYDOWN:
                 if (ev->getKey() == osgGA::GUIEventAdapter::KEY_Escape) done = true;
+                else if (ev->getKey() == osgGA::GUIEventAdapter::KEY_O ||
+                         ev->getUnmodifiedKey() == osgGA::GUIEventAdapter::KEY_O) openRequested = true;
                 break;
             default:
                 break;
@@ -450,7 +586,7 @@ int main(int argc, char** argv)
 
     std::printf("[fbx_direct] baked: instances=%zu drawCommands=%zu vertices=%zu "
                 "vbo=%.1f MB commands=%.1f MB gl-buffer=%.1f MB\n",
-                instanceTotal, commands.size(), bakedVertices,
+                commands.size(), commands.size(), bakedVertices,
                 static_cast<double>(vboBytes) / (1024.0 * 1024.0),
                 static_cast<double>(cmdBytes) / (1024.0 * 1024.0),
                 static_cast<double>(glBufferBytes) / (1024.0 * 1024.0));
@@ -474,7 +610,7 @@ int main(int argc, char** argv)
         std::printf("[fbx_direct] vram: unavailable (shared-memory iGPU); "
                     "gl-buffer bytes are the memory metric\n");
 
-    const auto benchStart = std::chrono::high_resolution_clock::now();
+    auto benchStart = std::chrono::high_resolution_clock::now();
     std::vector<double> frameTimes;
     size_t frameIndex = 0;
     size_t totalFrames = 0;
@@ -482,10 +618,34 @@ int main(int argc, char** argv)
     double drawAccum = 0.0;
     double totalDrawMs = 0.0;
 
+    auto reloadFrom = [&](const std::string& picked) {
+        if (!loadAndBake(picked)) return;
+        uploadBaked();
+        ::glFinish();
+        refitCamera();
+        modelPath = picked;
+        frameTimes.clear();
+        benchStart = std::chrono::high_resolution_clock::now();
+        frameIndex = 0;
+        totalFrames = 0;
+        hudAccum = 0.0;
+        drawAccum = 0.0;
+        totalDrawMs = 0.0;
+        std::printf("[fbx_direct] reloaded: instances=%zu drawCommands=%zu vertices=%zu\n",
+                    commands.size(), commands.size(), bakedVertices);
+    };
+
     while (!done)
     {
         const auto frameStart = std::chrono::high_resolution_clock::now();
         processEvents();
+        if (openRequested)
+        {
+            openRequested = false;
+            dragging = false;
+            std::string picked;
+            if (pickFbxFile(picked)) reloadFrom(picked);
+        }
         gc->makeCurrent();
 
         const viewer::vec3 eyePos = camera.eye();
@@ -508,6 +668,13 @@ int main(int argc, char** argv)
         g->glUniform3f(g->glGetUniformLocation(program, "uCameraPos"),
                        eyePos.x, eyePos.y, eyePos.z);
         g->glUniform1ui(g->glGetUniformLocation(program, "uSelectedId"), 0xffffffffu);
+        // PBR uniforms the shared fragment shader needs (same defaults as
+        // fvm_viewer): without uLightDir the shader normalizes a zero vector
+        // and the whole frame goes NaN-black.
+        g->glUniform3f(g->glGetUniformLocation(program, "uLightDir"), 0.45f, 0.8f, 0.35f);
+        g->glUniform1f(g->glGetUniformLocation(program, "uLightIntensity"), 2.6f);
+        g->glUniform1f(g->glGetUniformLocation(program, "uRoughness"), 0.45f);
+        g->glUniform1f(g->glGetUniformLocation(program, "uMetalness"), 0.05f);
         g->glBindVertexArray(vao);
         g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf);
         // The whole baseline is a single multi-draw; static commands, no
@@ -517,6 +684,25 @@ int main(int argc, char** argv)
         g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
         g->glBindVertexArray(0);
         g->glUseProgram(0);
+        if (uiMode && ImGui::GetCurrentContext())
+        {
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui_ImplWin32_NewFrame();
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
+            ImGui::Begin("fbx_direct", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+            ImGui::Text("%s", modelPath.empty() ? "(no model loaded)" : modelPath.c_str());
+            if (ImGui::Button("Open FBX...")) openRequested = true;
+            ImGui::Text("instances=%zu vertices=%zu", commands.size(), bakedVertices);
+            ImGui::Text("drag orbit, wheel zoom, O open, ESC quit");
+            ImGui::End();
+            ImGui::Render();
+            ::glDisable(GL_DEPTH_TEST);
+            ::glDepthMask(GL_FALSE);
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            ::glEnable(GL_DEPTH_TEST);
+            ::glDepthMask(GL_TRUE);
+        }
         gc->swapBuffers();
         const double drawMs = std::chrono::duration<double, std::milli>(
             std::chrono::high_resolution_clock::now() - drawStart).count();
@@ -568,11 +754,20 @@ int main(int argc, char** argv)
                     commands.size());
     }
 
+    if (uiMode && ImGui::GetCurrentContext())
+    {
+        ImGui_ImplOpenGL3_Shutdown();
+        ImGui_ImplWin32_Shutdown();
+        ImGui::DestroyContext();
+        if (g_prevWndProcDirect && hwnd)
+            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_prevWndProcDirect));
+    }
     g->glDeleteProgram(program);
     g->glDeleteShader(vert);
     g->glDeleteShader(frag);
     g->glDeleteBuffers(1, &vbo);
     g->glDeleteBuffers(1, &cmdBuf);
+    if (selectionBuf) g->glDeleteBuffers(1, &selectionBuf);
     g->glDeleteVertexArrays(1, &vao);
     return 0;
 }

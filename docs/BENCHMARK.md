@@ -2896,3 +2896,11 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 - 全部订阅收敛到 `ViewerApp::connectSlots()`（连接句柄存 `_slotConnections`）：modelLoaded 五槽按序为统计重算、cull 状态、预算复位、相机重拟合（`refitCameraToModel`）、选择复位（`resetSelectionForModel`，内部 emit selectionChanged）；conversionFinished、instancePicked 与三条新信号的槽同在此注册。`main.cpp` 删除三处手写 connect 与对应 Connection 局部。
 - `loadModel` 瘦身为纯生命周期（open/swap/create/applyVram/配置 emit/打印/emit modelLoaded），后置工作全部走槽；选择/输入/HUD 三个文件不再直调 `uploadSelection`/`setVisible`/`setIsolate`/`requestModelLoad`，只 emit（测试驱动代码 app_tests 仍直调管线验证，是有意保留）。
 - 验证：全构建干净；门禁 14/14 PASS（pick-test 命中路径覆盖 instancePicked 槽）；无头 `--switch-to` 端到端触发 loaded 且后续帧正常渲染（8535 帧）。
+
+## 63. 2026-12-10：fbx_direct 文件对话框 / --ui 与显示修复
+
+- 无参启动：原生 `GetOpenFileNameW` 对话框选择 FBX（取消则干净退出 0）；运行中按 `O`（含 unmodified key 兜底）重开对话框并重载。解析+烘焙、上传、相机拟合抽为可重入 lambda（`loadAndBake`/`uploadBaked`/`refitCamera`/`reloadFrom`）。
+- `--ui`/`-ui`：ImGui 窗口显示当前路径与 “Open FBX...” 按钮（点击置 openRequested，下一帧顶部处理，与 O 键共用 reloadFrom）；WndProc 子类化转发并吞掉 ImGui 捕获的输入（同 fvm_viewer 模式）；空启动只显示按钮、画面留空。
+- 消息泵：`processEvents` 开头补显式 Win32 泵（此前从不泵队列，合成/真实键消息可能永不到达）。
+- 显示正确性两修（此前基线实际不可用）：① 包围盒由“节点平移”改为烘焙顶点边界（单体模型半径恒 0、相机埋在车体内黑屏）；② 补齐 PBR uniform（uLightDir/uLightIntensity/uRoughness/uMetalness，此前零向量归一化使整帧 NaN 黑）与 `direct.vert` 缺失的 varying、零选择掩码 SSBO（binding 11），并补 Optimus 显卡偏好导出（此前落在核显上、着色器绑定超限直接编译失败）。
+- 验证：CLI 回归（ferrari --benchmark 2 正常退出）；无参启动对话框出现（标题 Open FBX model）取消后退出 0；`--ui` 截图显示面板与 ferrari 车体渲染正常（顶点数 1,076,364 与坐标数一致）；按钮点击弹出对话框并可取消、进程存活。门禁 14/14 不变（fbx_direct 不在门禁内）。
