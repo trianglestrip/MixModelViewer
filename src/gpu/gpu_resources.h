@@ -168,6 +168,16 @@ struct UploadedBuffers
     // is re-uploaded only when the distance sort is rebuilt.
     unsigned int transparentOrderSsbo = 0;
     unsigned int transparentCmdSsbo = 0;
+    // Per-instance far-to-near gather records for the transparent pass. The
+    // sort compute pass writes each transparent geometry's visible range into
+    // this buffer at transparentOffset[g]; the draw binds transparentGatherVao
+    // and the command's baseInstance points at that block. Sized to the sum of
+    // the transparent geometries' instance capacities (usually tiny), not the
+    // whole scene.
+    unsigned int transparentGatherSsbo = 0;
+    unsigned int transparentGatherVao = 0;
+    unsigned int transparentOffsetSsbo = 0;
+    size_t transparentInstanceCapacity = 0;
 
     unsigned int geometrySsbo = 0;
     unsigned int geomOffsetSsbo = 0;
@@ -296,12 +306,17 @@ void classifyTransparency(const fvm::Model& model, UploadedBuffers* out);
 // owns VAO creation/binding and the element buffer binding.
 void setupModelVertexAttribs(osg::GLExtensions* g, const UploadedBuffers& out);
 void setupGatherVertexAttribs(osg::GLExtensions* g, const UploadedBuffers& out);
+void setupTransparentGatherVertexAttribs(osg::GLExtensions* g, const UploadedBuffers& out);
 // (Re)create the gather SSBOs + VAOs if they were destroyed (geometry
 // eviction / slab init delete them via destroyGeometryBuffers but only the
 // plain VAOs were rebuilt, leaving gatherDraw=false with main commands
 // whose baseInstance is a gather offset - the fallback vertex path then
 // read it as a geometry id). No-op when upload() already built them.
 bool rebuildGatherBuffers(osg::GLExtensions* g, UploadedBuffers* out);
+// (Re)build the per-instance transparent sort target: the offset table (one
+// uint per geometry) and the gather buffer/VAO sized to the transparent
+// geometries' capacities. No-op when the model has no transparent geometry.
+bool buildTransparentGatherBuffers(osg::GLExtensions* g, UploadedBuffers* out);
 // Upload texture-table entry `entry` into array layer `layer` (raw or zlib
 // RGBA8). Shared by the initial pool fill and the per-layer LRU reload.
 // arrayFormat: 0 = RGBA8, 2 = BC1/S3TC, 3 = BC7/BPTC storage.

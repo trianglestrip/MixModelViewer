@@ -56,7 +56,7 @@
 | **P1** | 大网格拆分 | 已落地（2026-12-10）：`--manifold-split` 先按共享位置拆连通分量，再跑 `--split-tris` 八叉树；`--manifold-min-tris`/`--manifold-max-pieces` 控制碎片 | 分量与源网格共用实例变换，tile AABB 并集不变；收益仅在逐实例视锥剔除。若要让 tile AABB 变紧，需把分量质心烘焙进实例平移（未来项） | 见 `BENCHMARK §77`；默认关闭，输出逐字节不变 |
 | **P1** | 预测性 IO / out-of-core | 整文件 mmap；无按需分页、无轨道预测 | 几何/属性已按 tile 序落盘；差分段容器 + 轨道预测（下一视角 tile 提前 IO） | 需目标 GPU 内存上限场景验证 |
 | **P1** | **`--target-fps` 默认 60** —— 已落地（第 25 轮） | 默认 60；死区 = `0.78/0.63 × 1000/fps`，60 fps 精确复现旧 13.0/10.5 ms | 帧时 AIMD 退役；`--no-target-fps`/`--target-fps 0` 回退固定死区 | 无结构改动；见 `BENCHMARK §32` |
-| **P2** | 排序透明 | 两趟绘制已落地（第 42 轮）：不透明深度写开 → 透明按几何中心远到近 blend、深度写关；alpha = 实例×材质×三色×贴图 | 同几何实例仍按 compact 顺序，逐实例排序开放 | 见 `BENCHMARK §51` |
+| **P2** | 排序透明 | 已落地：两趟绘制（第 42 轮）+ 逐实例远到近 GPU 排序（第 65 轮，512 条/几何上限）；alpha = 实例×材质×三色×贴图 | >512 可见实例的透明几何退化为 compact 顺序；救援段仍不排序 | 见 `BENCHMARK §51/§78` |
 | **P2** | 剖切（Section planes） | 无 | `gl_ClipDistance` + cull 每 tile AABB-平面测试；pick/属性不受影响 | 若产品化则移出非目标 |
 | **P2** | 背景 / 雾 / 光源控制 —— 部分落地（第 38 轮） | `--bg <r> <g> <b>` 控制 clear color，`--light-dir` / `--light-intensity` 驱动 PBR 主光 uniform；HUD 提供取色器与滑杆 | 雾（大气深度衰减）仍开放；纯 cosmetic，深度哈希不受影响 | 详见 `BENCHMARK §45` |
 | **P2** | 驱逐不回收显存 | 驱逐只停用激活；GL 缓冲全量常驻 | tile 级缓冲池 + 驻留 LRU，属 out-of-core | P1 out-of-core |

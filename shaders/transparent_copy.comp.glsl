@@ -25,13 +25,23 @@ layout(std430, binding = 1) readonly buffer Order {
 layout(std430, binding = 2) writeonly buffer Sorted {
     DrawElementsIndirectCommand sorted[];
 };
+// Per-geometry block offset in the transparent sort buffer. When the gather
+// path is active, the command's baseInstance must point there instead of the
+// main gather offset.
+layout(std430, binding = 3) readonly buffer TransOffsets {
+    uint transOffset[];
+};
 
 uniform uint uCount;
+uniform uint uUseTransparentGather;
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 void main() {
     const uint j = gl_GlobalInvocationID.x;
     if (j >= uCount) return;
-    sorted[j] = commands[order[j]];
+    DrawElementsIndirectCommand cmd = commands[order[j]];
+    if (uUseTransparentGather != 0u)
+        cmd.baseInstance = transOffset[order[j]];
+    sorted[j] = cmd;
 }

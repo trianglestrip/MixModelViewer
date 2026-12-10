@@ -17,6 +17,7 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
     if (edgeVao) g->glDeleteVertexArrays(1, &edgeVao);
     if (gatherVao) g->glDeleteVertexArrays(1, &gatherVao);
     if (gatherEdgeVao) g->glDeleteVertexArrays(1, &gatherEdgeVao);
+    if (transparentGatherVao) g->glDeleteVertexArrays(1, &transparentGatherVao);
     for (TexturePool& pool : texturePools)
     {
         if (pool.array) ::glDeleteTextures(1, &pool.array);
@@ -29,6 +30,7 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
                                     selectionSsbo,
                                     pickCountSsbo, pickCommandSsbo,
                                     transparentOrderSsbo, transparentCmdSsbo,
+                                    transparentGatherSsbo, transparentOffsetSsbo,
                                     geometrySsbo, geomOffsetSsbo,
                                     tileSsbo, tileVisibleSsbo, tileActivationSsbo,
                                     proxySsbo, lodCountSsbo,
@@ -50,6 +52,8 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
     }
     vao = positionVbo = normalVbo = ebo = instanceSsbo = compactSsbo = 0;
     gatherVao = gatherEdgeVao = gatherSsbo = slotToGeomSsbo = 0;
+    transparentGatherVao = transparentGatherSsbo = transparentOffsetSsbo = 0;
+    transparentInstanceCapacity = 0;
     edgeEbo = edgeVao = 0;
     hasEdges = false;
     selectionSsbo = 0;
@@ -284,10 +288,11 @@ void setupModelVertexAttribs(osg::GLExtensions* g, const UploadedBuffers& out)
     }
 }
 
-void setupGatherVertexAttribs(osg::GLExtensions* g, const UploadedBuffers& out)
+static void setupGatherVertexAttribsFor(osg::GLExtensions* g, const UploadedBuffers& out,
+                                        unsigned int instanceBuffer)
 {
     setupModelVertexAttribs(g, out);
-    g->glBindBuffer(GL_ARRAY_BUFFER, out.gatherSsbo);
+    g->glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer);
     const GLsizei stride = static_cast<GLsizei>(kGatherStride);
     g->glEnableVertexAttribArray(2);
     g->glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void*>(0));
@@ -306,6 +311,16 @@ void setupGatherVertexAttribs(osg::GLExtensions* g, const UploadedBuffers& out)
         g->glVertexAttribDivisor(loc, 1);
 }
 
+void setupGatherVertexAttribs(osg::GLExtensions* g, const UploadedBuffers& out)
+{
+    setupGatherVertexAttribsFor(g, out, out.gatherSsbo);
+}
+
+void setupTransparentGatherVertexAttribs(osg::GLExtensions* g, const UploadedBuffers& out)
+{
+    setupGatherVertexAttribsFor(g, out, out.transparentGatherSsbo);
+}
+
 void destroyGeometryBuffers(osg::GLExtensions* g, UploadedBuffers* out)
 {
     if (!g || !out) return;
@@ -313,11 +328,14 @@ void destroyGeometryBuffers(osg::GLExtensions* g, UploadedBuffers* out)
     if (out->edgeVao) { g->glDeleteVertexArrays(1, &out->edgeVao); out->edgeVao = 0; }
     if (out->gatherVao) { g->glDeleteVertexArrays(1, &out->gatherVao); out->gatherVao = 0; }
     if (out->gatherEdgeVao) { g->glDeleteVertexArrays(1, &out->gatherEdgeVao); out->gatherEdgeVao = 0; }
+    if (out->transparentGatherVao) { g->glDeleteVertexArrays(1, &out->transparentGatherVao); out->transparentGatherVao = 0; }
     const unsigned int bufs[] = {out->positionVbo, out->normalVbo, out->ebo, out->edgeEbo,
-                                 out->gatherSsbo, out->slotToGeomSsbo};
+                                 out->gatherSsbo, out->slotToGeomSsbo,
+                                 out->transparentGatherSsbo, out->transparentOffsetSsbo};
     for (unsigned int b : bufs) { if (b) g->glDeleteBuffers(1, &b); }
     out->positionVbo = out->normalVbo = out->ebo = out->edgeEbo = 0;
     out->gatherSsbo = out->slotToGeomSsbo = 0;
+    out->transparentGatherSsbo = out->transparentOffsetSsbo = 0;
 }
 
 bool rebuildGatherBuffers(osg::GLExtensions* g, UploadedBuffers* out)
@@ -364,7 +382,42 @@ bool rebuildGatherBuffers(osg::GLExtensions* g, UploadedBuffers* out)
     };
     setupGatherVao(out->ebo, &out->gatherVao);
     if (out->edgeEbo) setupGatherVao(out->edgeEbo, &out->gatherEdgeVao);
+    buildTransparentGatherBuffers(g, out);
     return out->gatherVao != 0;
+}
+
+bool buildTransparentGatherBuffers(osg::GLExtensions* g, UploadedBuffers* out)
+{
+    if (!g || !out || out->transparentGeometries.empty() ||
+        out->geometryCapacity.empty() || out->geometryCount == 0)
+        return false;
+    std::vector<uint32_t> offsets(out->geometryCount, 0);
+    size_t total = 0;
+    for (uint32_t geom : out->transparentGeometries)
+    {
+        if (geom >= out->geometryCapacity.size()) continue;
+        offsets[geom] = static_cast<uint32_t>(total);
+        total += out->geometryCapacity[geom];
+    }
+    if (total == 0) return false;
+
+    out->transparentInstanceCapacity = total;
+    out->transparentOffsetSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                            std::max<size_t>(1, out->geometryCount) * sizeof(uint32_t),
+                                            offsets.data(), GL_STATIC_DRAW);
+    out->transparentGatherSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                            total * kGatherStride, nullptr, GL_DYNAMIC_DRAW);
+    if (out->transparentGatherVao)
+    {
+        g->glDeleteVertexArrays(1, &out->transparentGatherVao);
+        out->transparentGatherVao = 0;
+    }
+    g->glGenVertexArrays(1, &out->transparentGatherVao);
+    g->glBindVertexArray(out->transparentGatherVao);
+    setupTransparentGatherVertexAttribs(g, *out);
+    g->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, out->ebo);
+    g->glBindVertexArray(0);
+    return out->transparentGatherVao != 0 && out->transparentGatherSsbo != 0;
 }
 
 bool uploadTextureLayer(osg::GLExtensions* g, const fvm::Model& model,

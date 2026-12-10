@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace gpu {
@@ -187,6 +188,7 @@ void Pipeline::drawTransparentPass(osg::GLExtensions* g, int slot, const float c
     // sort is skipped for very large transparent sets (index order kept).
     // Instances sharing one geometry keep compact-list order - per-instance
     // sorting inside a geometry is the remaining limitation (roadmap 3.2a).
+    _transparentSortUsed = false;
     if (_alphaBlend && _buffers.hasTransparency())
     {
         // Cached far-to-near order: resort only when the camera moved by
@@ -262,19 +264,62 @@ void Pipeline::drawTransparentPass(osg::GLExtensions* g, int slot, const float c
             g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
             _transparentOrderDirty = false;
         }
+        // Per-instance far-to-near sort: copies each transparent geometry's
+        // visible gather range into the transparent gather buffer, sorted by
+        // distance. The copy pass below rewrites baseInstance to the block
+        // offset, and the draw binds the transparent VAO. Fall back to the
+        // unsorted main gather when the target was not built (no gather path,
+        // no transparency, or a deferred upload before rebuild).
+        const bool transparentSort =
+            gatherDraw && _transparentSortProgram != 0 &&
+            _buffers.transparentGatherSsbo != 0 &&
+            _buffers.transparentOffsetSsbo != 0 &&
+            _buffers.transparentGatherVao != 0 &&
+            transparentCount > 0 &&
+            std::getenv("FVM_NO_TRANSPARENT_SORT") == nullptr;
+        _transparentSortUsed = transparentSort;
+        static const bool debugTransparentSort = std::getenv("FVM_TRANSPARENT_DEBUG") != nullptr;
+        if (debugTransparentSort)
+        {
+            static int debugFrames = 0;
+            if (++debugFrames <= 3 || debugFrames % 60 == 0)
+                std::fprintf(stderr, "[transparent] geoms=%zu sort=%d capacity=%zu\n",
+                             transparentCount, transparentSort ? 1 : 0,
+                             _buffers.transparentInstanceCapacity);
+        }
+        if (transparentSort)
+        {
+            g->glUseProgram(_transparentSortProgram);
+            g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.gatherSsbo);
+            g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.transparentGatherSsbo);
+            g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, _buffers.countSsbo[slot]);
+            g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.geomOffsetSsbo);
+            g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, _buffers.transparentOffsetSsbo);
+            g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.transparentOrderSsbo);
+            if (_uTransparentSortCamera >= 0)
+                g->glUniform3fv(_uTransparentSortCamera, 1, cameraPos);
+            g->glDispatchCompute(static_cast<GLuint>(transparentCount), 1, 1);
+            g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        }
         g->glUseProgram(_transparentCopyProgram);
         g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.commandSsbo[slot]);
         g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.transparentOrderSsbo);
         g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, _buffers.transparentCmdSsbo);
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.transparentOffsetSsbo);
         if (_uTransparentCopyCount >= 0)
             g->glUniform1ui(_uTransparentCopyCount, static_cast<GLuint>(transparentCount));
+        if (_uTransparentCopyUseGather >= 0)
+            g->glUniform1ui(_uTransparentCopyUseGather, transparentSort ? 1u : 0u);
         g->glDispatchCompute(static_cast<GLuint>((transparentCount + 63) / 64), 1, 1);
         g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
 
         g->glUseProgram(_drawProgram);
-        g->glBindVertexArray(gatherDraw ? _buffers.gatherVao : _buffers.vao);
+        g->glBindVertexArray(transparentSort ? _buffers.transparentGatherVao
+                                             : (gatherDraw ? _buffers.gatherVao
+                                                           : _buffers.vao));
         if (_uUseInstanceAttributesDraw >= 0)
-            g->glUniform1i(_uUseInstanceAttributesDraw, gatherDraw ? 1 : 0);
+            g->glUniform1i(_uUseInstanceAttributesDraw,
+                           (transparentSort || gatherDraw) ? 1 : 0);
         if (_uProxyDraw >= 0) g->glUniform1i(_uProxyDraw, -1);
         if (_uEdgeMode >= 0) g->glUniform1i(_uEdgeMode, 0);
         g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.transparentCmdSsbo);
@@ -292,7 +337,12 @@ void Pipeline::drawTransparentPass(osg::GLExtensions* g, int slot, const float c
         if (rescueDrawn)
         {
             // The rescue segment stays per-geometry (opt-in): its commands
-            // are not part of the permutation above.
+            // are not part of the permutation above, and their baseInstance
+            // points into the main gather buffer. Restore that VAO before
+            // drawing them.
+            g->glBindVertexArray(gatherDraw ? _buffers.gatherVao : _buffers.vao);
+            if (_uUseInstanceAttributesDraw >= 0)
+                g->glUniform1i(_uUseInstanceAttributesDraw, gatherDraw ? 1 : 0);
             const size_t rescueBase = _buffers.rescueTriangleCommandIndex();
             g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.commandSsbo[slot]);
             for (const uint32_t geom : _transparentOrder)

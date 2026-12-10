@@ -3178,3 +3178,63 @@ Correctness: `--validate --all-tiles` PASS on S1_manifold (155,009 visible),
 GNI manifold (201 visible), city manifold (20,224 visible) and the combined
 GNI build (1,641 visible). With the flag off the occlusion_walls FVM is
 SHA-256-identical to the previous converter output.
+
+
+## 78. 2026-12-10: per-instance far-to-near sorting in the transparent pass
+
+### 78.1 Implementation
+The transparent pass already sorted **geometries** far-to-near, but instances
+inside one geometry kept compact-list order. A new compute pass
+(`transparent_sort.comp.glsl`) closes that gap:
+
+- Input: the main gather buffer (one 40 B record per visible instance, in
+  compact-list order), the pass-1 visible counts, `geomOffset[g]`, and the
+  transparent geometry list.
+- One workgroup per transparent geometry. It loads the visible records into
+  shared memory, computes squared distance to the camera, and runs a bitonic
+  network (512 records, 20 KB shared) descending by distance.
+- Output: `transparentGatherSsbo` at `transparentOffset[g]` (the sum of the
+  transparent geometries' capacities, so the buffer is usually tiny). The
+  transparent copy shader rewrites each command's `baseInstance` to that block,
+  and the draw binds `transparentGatherVao` instead of `gatherVao`.
+- Counts above 512 are copied unsorted (the common case is far below the cap;
+  a full GPU sort of huge transparent sets is not worth the frame cost yet).
+  The opt-in rescue segment stays unsorted and rebinds the main gather VAO.
+
+VRAM on S1_Combined: 3,144 transparent instance slots * 40 B = 126 KB plus the
+per-geometry offset table 25,248 * 4 = 101 KB. The sort pass dispatches 248
+workgroups (one per transparent geometry) per frame.
+
+### 78.2 Verification
+`validateVisibleCounts` now also checks the sorted buffer: for every
+transparent geometry with 0 < visible count <= 512 it requires the records to
+be non-increasing in squared camera distance and to carry the matching
+geometry id. Debug output on S1_Combined:
+
+```
+[transparent-sort] geometries=248 multi=190 maxCount=194
+[validate] cull-outputs PASS visible=140105 submitted=140105 geometries=25248
+[validate] hide-instance PASS visible=140104 submitted=140104 (expected 140104)
+```
+
+190 of 248 transparent geometries have more than one visible instance
+(max 194), so the order check is non-trivial. The depth image is unchanged
+(`0x10d1194714192e30`, S1_Combined `--all-tiles --benchmark-frames 4
+--frame-hash`), which is expected: transparent draws keep depth writes off.
+The S1 color hash also happened to stay `0x84d1c1d64ef08ab0` because the
+visible transparent instances within each geometry do not overlap enough to
+change the blended result at this camera; the sorted-order check above is the
+direct evidence.
+
+Performance (S1_Combined, offscreen, `--all-tiles`, 3 s): 47.2 fps with the
+sort vs 48.2 fps with `FVM_NO_TRANSPARENT_SORT=1` (within the machine's
+run-to-run noise; the pass is 248 small workgroups). Gates stay 8/8 with
+frame-hash `0xbd2e4a53a1eed5a6` and TAA `0xb30498aa1713d8fe`.
+
+### 78.3 Limits
+- Per-instance sorting applies to the gather path only; the legacy compact-list
+  path (pick/proxy) keeps its old order.
+- Transparent geometries with more than 512 visible instances are copied in
+  compact order (still correct, just unsorted).
+- The sort runs every frame; a static camera could reuse the previous order,
+  but visibility changes per frame, so the records must be re-read anyway.

@@ -372,6 +372,7 @@ bool Pipeline::validateVisibleCounts(osg::GLExtensions* g, std::string* error,
     // into a compact list, one entry per transparent geometry. A mismatch
     // means the permutation is stale (wrong slot, stale order buffer, or a
     // command patched after the copy), which would draw the wrong instances.
+    std::vector<uint32_t> transOffsets;
     if (_alphaBlend && _buffers.hasTransparency() && !_transparentOrder.empty() &&
         _buffers.transparentCmdSsbo != 0)
     {
@@ -383,6 +384,18 @@ bool Pipeline::validateVisibleCounts(osg::GLExtensions* g, std::string* error,
                               static_cast<GLsizeiptr>(n * sizeof(DrawElementsIndirectCommand)),
                               scratch.data());
         g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        // The per-instance sort rewrites baseInstance to the transparent
+        // gather block; read the offset table so the comparison uses the
+        // same address space the draw consumed.
+        if (_transparentSortUsed && _buffers.transparentOffsetSsbo != 0)
+        {
+            transOffsets.assign(_buffers.geometryCount, 0);
+            g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.transparentOffsetSsbo);
+            g->glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                                  static_cast<GLsizeiptr>(transOffsets.size() * sizeof(uint32_t)),
+                                  transOffsets.data());
+            g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        }
         for (size_t j = 0; j < n; ++j)
         {
             const uint32_t g = _transparentOrder[j];
@@ -396,16 +409,94 @@ bool Pipeline::validateVisibleCounts(osg::GLExtensions* g, std::string* error,
             }
             const DrawElementsIndirectCommand& s = scratch[j];
             const DrawElementsIndirectCommand& c = commands[g];
+            const uint32_t expectedBase = transOffsets.empty()
+                ? c.baseInstance : transOffsets[g];
             if (s.instanceCount != c.instanceCount || s.count != c.count ||
                 s.firstIndex != c.firstIndex || s.baseVertex != c.baseVertex ||
-                s.baseInstance != c.baseInstance)
+                s.baseInstance != expectedBase)
             {
                 if (error)
                     *error = "transparent command " + std::to_string(j) +
                              " does not mirror geometry " + std::to_string(g) +
                              " (instanceCount " + std::to_string(s.instanceCount) +
-                             " vs " + std::to_string(c.instanceCount) + ")";
+                             " vs " + std::to_string(c.instanceCount) +
+                             ", baseInstance " + std::to_string(s.baseInstance) +
+                             " vs " + std::to_string(expectedBase) + ")";
                 return false;
+            }
+        }
+    }
+
+    // Per-instance transparent sort: the buffer must be far-to-near within
+    // every transparent geometry's block. This is the only place the sorted
+    // order is observable without a visual A/B; counts above the shader's
+    // 512-record cap are copied unsorted and skipped.
+    if (_transparentSortUsed && _buffers.transparentGatherSsbo != 0 &&
+        _buffers.transparentInstanceCapacity > 0 && !transOffsets.empty())
+    {
+        struct GatherRec
+        {
+            float q[4];
+            float t[3];
+            float scale;
+            uint32_t geometryId;
+            uint32_t instanceIndex;
+        };
+        static_assert(sizeof(GatherRec) == 40, "gather record must stay 40 bytes");
+        std::vector<GatherRec> records(_buffers.transparentInstanceCapacity);
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.transparentGatherSsbo);
+        g->glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                              static_cast<GLsizeiptr>(records.size() * sizeof(GatherRec)),
+                              records.data());
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        if (std::getenv("FVM_TRANSPARENT_DEBUG") != nullptr)
+        {
+            size_t multi = 0;
+            uint32_t maxCount = 0;
+            for (uint32_t g : _buffers.transparentGeometries)
+            {
+                const uint32_t c = (g < counts.size()) ? counts[g] : 0;
+                if (c > 1) ++multi;
+                maxCount = std::max(maxCount, c);
+            }
+            std::printf("[transparent-sort] geometries=%zu multi=%zu maxCount=%u\n",
+                        _buffers.transparentGeometries.size(), multi, maxCount);
+        }
+        for (uint32_t g : _buffers.transparentGeometries)
+        {
+            const uint32_t count = (g < counts.size()) ? counts[g] : 0;
+            if (count == 0 || count > 512) continue;
+            const size_t base = transOffsets[g];
+            if (base + count > records.size())
+            {
+                if (error)
+                    *error = "transparent sort block for geometry " + std::to_string(g) +
+                             " exceeds the sort buffer";
+                return false;
+            }
+            float prev = 1e30f;
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const GatherRec& r = records[base + i];
+                if (r.geometryId != g)
+                {
+                    if (error)
+                        *error = "transparent sort block for geometry " + std::to_string(g) +
+                                 " contains geometry " + std::to_string(r.geometryId);
+                    return false;
+                }
+                const float dx = r.t[0] - _lastCameraPos[0];
+                const float dy = r.t[1] - _lastCameraPos[1];
+                const float dz = r.t[2] - _lastCameraPos[2];
+                const float d = dx * dx + dy * dy + dz * dz;
+                if (d > prev + 1e-3f * std::max(1.0f, prev))
+                {
+                    if (error)
+                        *error = "transparent sort for geometry " + std::to_string(g) +
+                                 " is not far-to-near at instance " + std::to_string(i);
+                    return false;
+                }
+                prev = d;
             }
         }
     }

@@ -98,6 +98,8 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     if (!compute("cull.comp.glsl", &s.cull)) return false;
     if (!compute("gather.comp.glsl", &s.gather)) return false;
     if (!compute("transparent_copy.comp.glsl", &s.transparentCopy)) return false;
+    if (!compute("transparent_sort.comp.glsl", &s.transparentSort)) return false;
+    s.uTransparentCopyUseGather = uniformLocation(g, s.transparentCopy, "uUseTransparentGather");
 
     unsigned int vertShader = 0;
     if (!compile(GL_VERTEX_SHADER, "instance.vert.glsl", &vertShader)) return false;
@@ -128,6 +130,7 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uHizFullSize = uniformLocation(g, s.hizTest, "uFullSize");
     s.uHizSamplers = uniformLocation(g, s.hizTest, "uHiz[0]");
     s.uHizHasProxies = uniformLocation(g, s.hizTest, "uHasProxies");
+    s.uTransparentSortCamera = uniformLocation(g, s.transparentSort, "uCameraPos");
 
     s.uSsaoDepth = uniformLocation(g, s.ssao, "uDepth");
     s.uSsaoNormal = uniformLocation(g, s.ssao, "uNormal");
@@ -294,6 +297,7 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _cullProgram = s.cull;
         _gatherProgram = s.gather;
         _transparentCopyProgram = s.transparentCopy;
+        _transparentSortProgram = s.transparentSort;
         _drawProgram = s.draw;
         _pickProgram = s.pick;
         // Uniform locations copied from the shared programs by table
@@ -336,6 +340,8 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
             {&Pipeline::_uGatherUseBindless, &SharedPrograms::uGatherUseBindless},
             {&Pipeline::_uGatherRescueCountBase, &SharedPrograms::uGatherRescueCountBase},
             {&Pipeline::_uTransparentCopyCount, &SharedPrograms::uTransparentCopyCount},
+            {&Pipeline::_uTransparentCopyUseGather, &SharedPrograms::uTransparentCopyUseGather},
+            {&Pipeline::_uTransparentSortCamera, &SharedPrograms::uTransparentSortCamera},
             {&Pipeline::_uUseInstanceAttributesDraw, &SharedPrograms::uUseInstanceAttributesDraw},
             {&Pipeline::_uUseInstanceAttributesPick, &SharedPrograms::uUseInstanceAttributesPick},
             {&Pipeline::_uViewProjPick, &SharedPrograms::uViewProjPick},

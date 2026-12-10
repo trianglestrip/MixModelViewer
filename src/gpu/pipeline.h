@@ -350,6 +350,10 @@ private:
         // Transparent-pass command permutation (order[j] -> sorted commands).
         unsigned int transparentCopy = 0;
         int uTransparentCopyCount = -1;
+        int uTransparentCopyUseGather = -1;
+        // Transparent per-instance sort (compact gather -> far-to-near block).
+        unsigned int transparentSort = 0;
+        int uTransparentSortCamera = -1;
         int uGatherChunkSize = -1, uGatherChunkCount = -1, uGatherInstanceCount = -1;
         int uGatherInstancesRef = -1, uGatherPageTableRef = -1, uGatherUseBindless = -1;
         int uGatherRescueCountBase = -1;
@@ -503,6 +507,10 @@ private:
     // The order SSBO mirrors _transparentOrder; re-uploaded only after a
     // re-sort (the order buffer feeds the command permutation compute pass).
     bool _transparentOrderDirty = true;
+    // True when the last transparent draw used the per-instance sort buffer
+    // (validate compares the scratch commands' baseInstance against its
+    // per-geometry offset table instead of the main gather offsets).
+    bool _transparentSortUsed = false;
     bool _edgesEnabled = false;
     DisplayMode _displayMode = DisplayMode::Shaded;
     bool _hizReady = false;
@@ -538,9 +546,12 @@ private:
     unsigned int _cullProgram = 0;
     unsigned int _gatherProgram = 0;
     unsigned int _transparentCopyProgram = 0;
+    unsigned int _transparentSortProgram = 0;
     unsigned int _drawProgram = 0;
     unsigned int _pickProgram = 0;
     int _uTransparentCopyCount = -1;
+    int _uTransparentSortCamera = -1;
+    int _uTransparentCopyUseGather = -1;
     int _uGatherChunkSize = -1, _uGatherChunkCount = -1, _uGatherInstanceCount = -1;
     int _uGatherInstancesRef = -1, _uGatherPageTableRef = -1, _uGatherUseBindless = -1;
     int _uGatherRescueCountBase = -1;

@@ -5,6 +5,15 @@ Baseline: `python tools/run_gates.py` = 8/8 PASS with the two fixture gates SKIP
 调度相关的现状与对照 Navisworks 见 `docs/SCHEDULING.md`（本文件仅保留条目式 TODO）。
 
 ## Done (verified slices)
+- Per-instance transparency sort 2026-12-10: `transparent_sort.comp.glsl`
+  sorts each transparent geometry's visible gather records far-to-near on the
+  GPU (bitonic, 512-record shared-memory cap), writes them to a separate
+  `transparentGatherSsbo` at `transparentOffset[g]`, and the copy shader
+  rewrites the command's baseInstance to that block. `validateVisibleCounts`
+  checks the order (S1: 248 geometries, 190 multi-instance, max 194) and the
+  depth hash is unchanged (`0x10d1194714192e30`). S1 fps 47.2 vs 48.2 without
+  the sort (noise); gates 8/8. Counts >512 copy unsorted; rescue segment stays
+  unsorted.
 - Manifold-first split 2026-12-10: `--manifold-split` (default off) splits
   a mesh into connected components by shared positions before the
   `--split-tris` octree. `--manifold-min-tris` (512) merges slivers into one

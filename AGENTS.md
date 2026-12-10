@@ -556,6 +556,19 @@ use the Visual Studio generator.
   变紧需把分量质心烘焙进实例平移（未做）。三资产 validate PASS；
   `--manifold-split --split-tris 1000` 组合路径 PASS（BENCHMARK §77）。
 
+- 第 65 轮：透明逐实例远到近排序（2026-12-10）。新增
+  `transparent_sort.comp.glsl`：每个透明几何一个 workgroup，把可见实例的
+  gather 记录按相机距离做 bitonic 降序（512 条/几何上限，20 KB shared），
+  写入独立 `transparentGatherSsbo`（偏移表 `transparentOffset[g]`，容量=透明
+  几何容量之和）；`transparent_copy.comp.glsl` 把命令 `baseInstance` 改写为
+  该块偏移，透明绘制绑定 `transparentGatherVao`。>512 的几何退化为 compact
+  顺序；救援段不排序并恢复主 gather VAO。`validateVisibleCounts` 增加排序
+  校验（距离非增 + geometryId 匹配）：S1 248 个透明几何、190 个多实例、
+  max=194，双 PASS；深度哈希 `0x10d1194714192e30` 不变，S1 颜色哈希恰好
+  不变（该视角透明实例重叠不足以改变混合结果），fps 47.2 vs 48.2（噪声）。
+  VRAM +126 KB 数据 +101 KB 偏移表（S1）；门禁 8/8、frame-hash
+  `0xbd2e4a53a1eed5a6` 不变（BENCHMARK §78）。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

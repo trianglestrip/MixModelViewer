@@ -549,6 +549,10 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     };
     setupGatherVao(out->ebo, &out->gatherVao);
     if (out->edgeEbo) setupGatherVao(out->edgeEbo, &out->gatherEdgeVao);
+    // Per-instance transparent sort target: offset table + gather buffer/VAO
+    // sized to the transparent geometries' capacities. Built after the main
+    // EBO exists (the VAO needs it) and after classifyTransparency.
+    buildTransparentGatherBuffers(g, out);
 
     uploadProxyCube(g, out);
 
@@ -651,7 +655,9 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
         (out->hasEdges ? model.edgeBytes() : 0) +
         model.instanceBytes() +
         static_cast<uint64_t>(running) * kGatherStride +
+        static_cast<uint64_t>(out->transparentInstanceCapacity) * kGatherStride +
         static_cast<uint64_t>(running) * sizeof(uint32_t) +
+        std::max<size_t>(1, out->geometryCount) * sizeof(uint32_t) +
         (out->hasColors ? model.instanceCount() : 1) * sizeof(uint32_t) +
         std::max<size_t>(1, model.materialCount()) * sizeof(fvm::MaterialRecord) +
         std::max<size_t>(1, model.instanceCount()) * sizeof(uint32_t) +
