@@ -2872,3 +2872,10 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 结果：`main.cpp` 净减约 400 行（删除 >600 行含迁移代码），新增 3 个小文件。门禁 14/14 PASS，`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 不变。ferrari 颜色哈希 `0x4774e9f49cd50a37` 在解耦前后（stash 回退 e5d2e70 对照）一致，证明变化来自上游合入而非本次拆分。
 
 下一批候选：HUD 绘制块（帧循环内 ImGui 区段）与生命周期 lambda（createModelObjects/loadModel 一组）抽为 app 级方法，需要引入显式上下文结构体，风险高于本批，单独一轮做。
+
+## 60. 2026-12-10：文件级解耦第二批（ViewerApp + converter/pipeline 分 TU）
+
+- 查看器：`ViewerApp`（继承 `CliOptions`，字段与原局部同名）承接全部状态，方法按域分文件：`viewer_app.cpp` 生命周期（convertFbx/updateCullState/createModelObjects/applyVramBudget/applyFeatureConfig/refreshFileLists/startConvert/loadModel/request+take）、`app_selection.cpp`（selectInstance/层级三建构/selectByName，含 HNode/SceneGraph 类型）、`app_input.cpp`（pickAt/processEvents）、`app_hud.cpp`（drawHud）、`app_tests.cpp`（printFrameHashAndSummary/runHeadlessTests）。`main.cpp` 只剩 OSG 初始化 + 帧循环骨架 + 运动测试，1268 行（自 e5d2e70 的约 3400 行）。
+- 转换器：网格阶段（extract/finalize/split×2/quantize/dedup/materialColor）搬到 `converter_mesh.cpp`，`converter.h` 共享 `RawMesh` 与入口声明；`main.cpp` 只剩编排（实例构建/tile/写出），1399 行。重转 ferrari 深度/颜色哈希与现行官方文件逐位一致。
+- 管线：`pipeline.cpp` 按方法组拆四 TU——`pipeline_cull.cpp`（reset/cull/gather）、`pipeline_readback.cpp`（readback/poll/validate/setVisible/uploadSelection）、`pipeline_effects.cpp`（RT/Hi-Z/SSAO/TAA 目标）、`pipeline_residency.cpp`（实例/几何/纹理驻留）；共享小助手（loadFile/resolveShaderPath/uniformLocation/multiply4/makePickViewProj/boxInFrustum/copyBufferSubData/bindless 常驻两函数）进 `pipeline_internal.h`（inline），`initialize()` 的 59 行 uniform 拷贝改为表驱动。
+- 验证：全目标 Release 编译干净；`run_gates.py` 14/14 PASS；`frame-hash stress_310k = 0xbd2e4a53a1eed5a6`、ferrari depth `0xd682b5546839de6a` / color `0x4774e9f49cd50a37` 与 e5d2e70 基线一致；窗口冒烟（ferrari --benchmark 4）HUD 存活（imguiVtx>0）且干净退出。

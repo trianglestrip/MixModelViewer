@@ -416,6 +416,15 @@ use the Visual Studio generator.
   同为 `0x4774e9f49cd50a37`），非本轮回归。下一批：HUD 绘制块与生命周期
   lambda 抽 app 方法（需显式上下文结构体），单独一轮。
 
+- 第 47 轮：文件级解耦第二批（2026-12-10，`BENCHMARK §60`）。查看器
+  `ViewerApp`（继承 `CliOptions`、字段同名）+ 五个域 TU（生命周期/选择/
+  输入/HUD/测试），`main.cpp` 3400→1268 行只剩初始化与循环骨架；转换器
+  网格阶段独立 `converter_mesh.cpp`（重转 ferrari 哈希逐位一致）；
+  `pipeline.cpp` 按方法组拆 cull/readback/effects/residency 四 TU +
+  `pipeline_internal.h` 共享助手，uniform 拷贝表驱动。门禁 14/14、
+  帧哈希不变、窗口冒烟 HUD 存活干净退出。解耦主体完成；剩余仅
+  `pipeline.cpp` render()/cull() 本身的内部结构（单函数长方法，非文件级问题）。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

@@ -1,0 +1,687 @@
+#include "converter.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <unordered_map>
+
+namespace {
+
+ufbx_vec3 getPosition(const ufbx_mesh* mesh, uint32_t corner)
+{
+    // ufbx.h: attrib indices are "indexed up to ufbx_mesh.num_indices",
+    // i.e. CORNER space - pass the per-corner index directly. The old code
+    // passed vertex_indices[corner] here, a VERTEX index, and read a
+    // per-corner array with it: positions came from arbitrary other corners,
+    // which is what scrambled every real model's faces.
+    if (mesh->vertex_position.exists && mesh->vertex_position.indices.count > corner)
+        return mesh->vertex_position.values[mesh->vertex_position.indices[corner]];
+    if (mesh->vertex_indices.count > corner)
+        return mesh->vertices[mesh->vertex_indices[corner]];
+    return ufbx_vec3{0, 0, 0};
+}
+
+ufbx_vec3 getNormal(const ufbx_mesh* mesh, uint32_t corner)
+{
+    // Same corner space as positions. The loader always generates normals
+    // (ufbx_load_opts.generate_missing_normals), so the face-fallback the
+    // old signature carried was dead code built on a wrong index space.
+    if (mesh->vertex_normal.exists && mesh->vertex_normal.indices.count > corner)
+        return mesh->vertex_normal.values[mesh->vertex_normal.indices[corner]];
+    return ufbx_vec3{0, 1, 0};
+}
+
+
+} // namespace
+
+// Spatial split: large meshes become N sub-meshes with tighter AABBs so tile
+// culling/Hi-Z can reject parts independently (roadmap P1). Recursive 2x2x2
+// (by triangle centroid) up to depth 3, so the maxTris bound actually holds
+// for concentrated meshes instead of stopping after one level.
+static std::vector<RawMesh> splitRawMeshDepth(RawMesh src, size_t maxTris, int depth)
+{
+    const size_t triCount = src.indices.size() / 3;
+    if (maxTris == 0 || triCount <= maxTris) return {std::move(src)};
+
+    float minP[3] = {src.min[0], src.min[1], src.min[2]};
+    float maxP[3] = {src.max[0], src.max[1], src.max[2]};
+    float extent[3] = {maxP[0]-minP[0], maxP[1]-minP[1], maxP[2]-minP[2]};
+    for (int i=0;i<3;++i) if (extent[i] <= 0.0f) extent[i] = 1.0f;
+
+    std::vector<RawMesh> buckets(8);
+    for (auto& b : buckets) { b.name = src.name; b.materialIndex = src.materialIndex; b.min[0]=b.min[1]=b.min[2]=1e30f; b.max[0]=b.max[1]=b.max[2]=-1e30f; }
+
+    for (size_t t = 0; t < triCount; ++t)
+    {
+        const uint32_t ia = src.indices[t*3+0];
+        const uint32_t ib = src.indices[t*3+1];
+        const uint32_t ic = src.indices[t*3+2];
+        float cx = (src.positions[ia*3+0] + src.positions[ib*3+0] + src.positions[ic*3+0]) / 3.0f;
+        float cy = (src.positions[ia*3+1] + src.positions[ib*3+1] + src.positions[ic*3+1]) / 3.0f;
+        float cz = (src.positions[ia*3+2] + src.positions[ib*3+2] + src.positions[ic*3+2]) / 3.0f;
+        int bx = std::min(1, std::max(0, int((cx - minP[0]) / extent[0] * 2.0f)));
+        int by = std::min(1, std::max(0, int((cy - minP[1]) / extent[1] * 2.0f)));
+        int bz = std::min(1, std::max(0, int((cz - minP[2]) / extent[2] * 2.0f)));
+        RawMesh& b = buckets[bx + by*2 + bz*4];
+        auto pushV = [&](uint32_t idx) -> uint32_t {
+            uint32_t ni = static_cast<uint32_t>(b.positions.size() / 3);
+            b.positions.push_back(src.positions[idx*3+0]);
+            b.positions.push_back(src.positions[idx*3+1]);
+            b.positions.push_back(src.positions[idx*3+2]);
+            b.normals.push_back(src.normals[idx*3+0]);
+            b.normals.push_back(src.normals[idx*3+1]);
+            b.normals.push_back(src.normals[idx*3+2]);
+            if (idx * 2 + 1 < src.uvs.size())
+            {
+                b.uvs.push_back(src.uvs[idx*2+0]);
+                b.uvs.push_back(src.uvs[idx*2+1]);
+            }
+            else
+            {
+                b.uvs.push_back(0.0f);
+                b.uvs.push_back(0.0f);
+            }
+            for (int k=0;k<3;++k){ b.min[k]=std::min(b.min[k], b.positions[ni*3+k]); b.max[k]=std::max(b.max[k], b.positions[ni*3+k]); }
+            return ni;
+        };
+        b.indices.push_back(pushV(ia));
+        b.indices.push_back(pushV(ib));
+        b.indices.push_back(pushV(ic));
+        if (t < src.triColors.size()) b.triColors.push_back(src.triColors[t]);
+    }
+
+    std::vector<RawMesh> out;
+    out.reserve(8);
+    for (auto& b : buckets)
+    {
+        if (b.indices.empty()) continue;
+        b.degenerate = 0;
+        b.flipped = 0;
+        b.edges.clear();
+        // recompute edges/orientation on the split piece (boundary edges at the
+        // split plane are intentional: they make the split visible in edge mode,
+        // but the triangles themselves are unchanged).
+        finalizeMesh(b);
+        if (depth < 3 && b.indices.size() / 3 > maxTris)
+        {
+            std::vector<RawMesh> sub = splitRawMeshDepth(std::move(b), maxTris, depth + 1);
+            for (auto& piece : sub) out.push_back(std::move(piece));
+        }
+        else
+        {
+            out.push_back(std::move(b));
+        }
+    }
+    if (out.empty()) out.push_back(std::move(src));
+    return out;
+}
+
+std::vector<RawMesh> splitRawMesh(RawMesh src, size_t maxTris)
+{
+    return splitRawMeshDepth(std::move(src), maxTris, 0);
+}
+
+// Split by per-triangle material index (per-face material). Preserves
+// material grouping so each resulting geometry maps to one material color.
+std::vector<RawMesh> splitByMaterial(RawMesh src)
+{
+    if (src.triMaterial.empty()) return {std::move(src)};
+    bool multi = false;
+    for (size_t i = 1; i < src.triMaterial.size(); ++i) { if (src.triMaterial[i] != src.triMaterial[0]) { multi = true; break; } }
+    if (!multi)
+    {
+        src.materialIndex = static_cast<int32_t>(src.triMaterial.empty() ? -1 : src.triMaterial[0]);
+        return {std::move(src)};
+    }
+    std::map<uint32_t, RawMesh> buckets;
+    const size_t triCount = src.indices.size() / 3;
+    for (size_t t = 0; t < triCount; ++t)
+    {
+        const uint32_t mat = (t < src.triMaterial.size()) ? src.triMaterial[t] : 0u;
+        RawMesh& b = buckets[mat];
+        if (b.positions.empty())
+        {
+            b.name = src.name;
+            b.materialIndex = static_cast<int32_t>(mat);
+            b.min[0]=b.min[1]=b.min[2]=1e30f; b.max[0]=b.max[1]=b.max[2]=-1e30f;
+        }
+        auto pushV = [&](uint32_t idx) -> uint32_t {
+            uint32_t ni = static_cast<uint32_t>(b.positions.size() / 3);
+            b.positions.push_back(src.positions[idx*3+0]);
+            b.positions.push_back(src.positions[idx*3+1]);
+            b.positions.push_back(src.positions[idx*3+2]);
+            b.normals.push_back(src.normals[idx*3+0]);
+            b.normals.push_back(src.normals[idx*3+1]);
+            b.normals.push_back(src.normals[idx*3+2]);
+            if (idx * 2 + 1 < src.uvs.size())
+            {
+                b.uvs.push_back(src.uvs[idx*2+0]);
+                b.uvs.push_back(src.uvs[idx*2+1]);
+            }
+            else
+            {
+                b.uvs.push_back(0.0f);
+                b.uvs.push_back(0.0f);
+            }
+            for (int k=0;k<3;++k){ b.min[k]=std::min(b.min[k], b.positions[ni*3+k]); b.max[k]=std::max(b.max[k], b.positions[ni*3+k]); }
+            return ni;
+        };
+        const uint32_t ia = src.indices[t*3+0], ib = src.indices[t*3+1], ic = src.indices[t*3+2];
+        b.indices.push_back(pushV(ia));
+        b.indices.push_back(pushV(ib));
+        b.indices.push_back(pushV(ic));
+        b.triMaterial.push_back(mat);
+        if (t < src.triColors.size()) b.triColors.push_back(src.triColors[t]);
+    }
+    std::vector<RawMesh> out;
+    out.reserve(buckets.size());
+    for (auto& kv : buckets)
+    {
+        RawMesh& b = kv.second;
+        if (b.indices.empty()) continue;
+        b.edges.clear();
+        finalizeMesh(b);
+        out.push_back(std::move(b));
+    }
+    if (out.empty()) { src.materialIndex = -1; out.push_back(std::move(src)); }
+    return out;
+}
+
+
+void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
+{
+    if (!src || src->num_indices == 0 || src->num_vertices == 0) return;
+
+    dst->name = std::string(src->name.data, src->name.length);
+    if (dst->name.empty()) dst->name = "geometry_" + std::to_string(meshIndex);
+    dst->min[0] = dst->min[1] = dst->min[2] = 1e30f;
+    dst->max[0] = dst->max[1] = dst->max[2] = -1e30f;
+
+    std::vector<uint32_t> triangles(256);
+    for (size_t f = 0; f < src->faces.count; ++f)
+    {
+        const ufbx_face face = src->faces[f];
+        if (face.num_indices < 3) continue;
+        const uint32_t faceMat = (src->face_material.count > f) ? src->face_material.data[f] : 0u;
+        uint32_t faceColor = 0xffffffffu;
+        if (src->face_material.count > f)
+        {
+            const int32_t mi = src->face_material.data[f];
+            if (mi >= 0 && (size_t)mi < src->materials.count && src->materials.data[mi])
+                faceColor = materialColor(src->materials.data[mi]);
+        }
+        else if (src->materials.count > 0 && src->materials.data[0])
+        {
+            faceColor = materialColor(src->materials.data[0]);
+        }
+        const size_t needed = (face.num_indices - 2) * 3;
+        if (triangles.size() < needed) triangles.resize(needed);
+        // ufbx_triangulate_face returns the number of TRIANGLES; each
+        // triangle is 3 indices into corner space (indices into
+        // mesh->vertex_indices). Triangle -> 1, quad -> 2, ngon -> n - 2.
+        uint32_t emitted = ufbx_triangulate_face(triangles.data(), triangles.size(), src, face);
+        if (emitted == 0)
+        {
+            // Triangulation declined. Fan-triangulate in the SAME corner
+            // space the main path uses. The previous fallback wrote
+            // vertex-space indices here, which the loop below dereferenced
+            // through vertex_indices[] a second time - scrambled geometry on
+            // every mesh that hit this path.
+            const uint32_t fanTris = face.num_indices - 2;
+            for (uint32_t k = 0; k < fanTris; ++k)
+            {
+                triangles[(k + 0) * 3 + 0] = face.index_begin + 0;
+                triangles[(k + 0) * 3 + 1] = face.index_begin + k + 1;
+                triangles[(k + 0) * 3 + 2] = face.index_begin + k + 2;
+            }
+            emitted = fanTris;
+        }
+        // The old code treated `emitted` as an index count for ngons
+        // (emitted >= 3), which truncated every polygon with 5+ corners to
+        // its first triangle - the missing / scrambled faces reported on
+        // real models. The correct count is emitted * 3 indices.
+        const uint32_t used = emitted * 3;
+        for (uint32_t t = 0; t + 2 < used; t += 3)
+        {
+            // Mesh conditioning (roadmap 3.2): collect the triangle first,
+            // THEN decide its fate. Degenerate triangles (zero-area slivers)
+            // break backface culling and the pick pass; triangles wound
+            // against their shading normals make culling cull the front.
+            float p[3][3];
+            float n[3][3];
+            float uv[3][2];
+            const bool hasUv = src->vertex_uv.exists;
+            for (int k = 0; k < 3; ++k)
+            {
+                const uint32_t corner = triangles[t + k];
+                const ufbx_vec3 pos = getPosition(src, corner);
+                const ufbx_vec3 nor = getNormal(src, corner);
+                p[k][0] = static_cast<float>(pos.x);
+                p[k][1] = static_cast<float>(pos.y);
+                p[k][2] = static_cast<float>(pos.z);
+                n[k][0] = static_cast<float>(nor.x);
+                n[k][1] = static_cast<float>(nor.y);
+                n[k][2] = static_cast<float>(nor.z);
+                // UVs are per corner (same index space as positions).
+                const ufbx_vec2 tuv =
+                    (hasUv && src->vertex_uv.indices.count > corner)
+                        ? src->vertex_uv.values[src->vertex_uv.indices[corner]]
+                        : ufbx_vec2{0.0f, 0.0f};
+                uv[k][0] = static_cast<float>(tuv.x);
+                uv[k][1] = static_cast<float>(tuv.y);
+            }
+
+            const float e1x = p[1][0] - p[0][0], e1y = p[1][1] - p[0][1], e1z = p[1][2] - p[0][2];
+            const float e2x = p[2][0] - p[0][0], e2y = p[2][1] - p[0][1], e2z = p[2][2] - p[0][2];
+            const float gx = e1y * e2z - e1z * e2y;
+            const float gy = e1z * e2x - e1x * e2z;
+            const float gz = e1x * e2y - e1y * e2x;
+            const float crossLen2 = gx * gx + gy * gy + gz * gz;
+            const float edge1 = e1x * e1x + e1y * e1y + e1z * e1z;
+            const float edge2 = (p[2][0] - p[1][0]) * (p[2][0] - p[1][0])
+                              + (p[2][1] - p[1][1]) * (p[2][1] - p[1][1])
+                              + (p[2][2] - p[1][2]) * (p[2][2] - p[1][2]);
+            const float longestEdge2 = std::max(edge1, edge2);
+            // Relative epsilon: a triangle whose area is under (1e-5 * edge)^2
+            // is invisible at any useful zoom and would only hurt rasterization
+            // order (the area/edge ratio is what matters, not absolute size).
+            // crossLen2 is |cross|^2 ~ L^4 while longestEdge2 ~ L^2, so the
+            // threshold needs longestEdge2 SQUARED to stay dimensionless -
+            // the old form drifted with scene scale (mm scenes kept slivers,
+            // metre scenes dropped legitimate small triangles).
+            if (crossLen2 <= 1e-10f * longestEdge2 * longestEdge2)
+            {
+                ++dst->degenerate;
+                continue;
+            }
+
+            // Unify winding with the shading normal: the FBX normal is the
+            // authoring-side truth for "outside". If the geometric normal
+            // disagrees, flip the triangle (swap corners 1/2, normals along).
+            const float nx = n[0][0] + n[1][0] + n[2][0];
+            const float ny = n[0][1] + n[1][1] + n[2][1];
+            const float nz = n[0][2] + n[1][2] + n[2][2];
+            if (nx * gx + ny * gy + nz * gz < 0.0f)
+            {
+                std::swap(p[1], p[2]);
+                std::swap(n[1], n[2]);
+                std::swap(uv[1], uv[2]);
+                ++dst->flipped;
+            }
+
+            for (int k = 0; k < 3; ++k)
+            {
+                dst->positions.push_back(p[k][0]);
+                dst->positions.push_back(p[k][1]);
+                dst->positions.push_back(p[k][2]);
+                dst->normals.push_back(n[k][0]);
+                dst->normals.push_back(n[k][1]);
+                dst->normals.push_back(n[k][2]);
+                dst->uvs.push_back(uv[k][0]);
+                dst->uvs.push_back(uv[k][1]);
+                dst->indices.push_back(static_cast<uint32_t>(dst->positions.size() / 3 - 1));
+                dst->min[0] = std::min(dst->min[0], p[k][0]);
+                dst->min[1] = std::min(dst->min[1], p[k][1]);
+                dst->min[2] = std::min(dst->min[2], p[k][2]);
+                dst->max[0] = std::max(dst->max[0], p[k][0]);
+                dst->max[1] = std::max(dst->max[1], p[k][1]);
+                dst->max[2] = std::max(dst->max[2], p[k][2]);
+            }
+            dst->triMaterial.push_back(faceMat);
+            dst->triColors.push_back(faceColor);
+        }
+    }
+
+    finalizeMesh(*dst);
+}
+
+// Orientation fix + feature edges for a raw mesh (shared by extract and split).
+
+void finalizeMesh(RawMesh& dst)
+{
+    // Whole-mesh orientation for CLOSED meshes: the per-triangle pass above
+    // aligns winding with the SHADING normals, but IFC exporters can hand
+    // over an entire solid with consistently INWARD normals (measured: 1,282
+    // closed geometries on Dordrecht). Winding and normals then agree, so
+    // nothing flips, and backface culling would hide the element from
+    // outside. Signed volume is only meaningful for a closed surface, so
+    // first verify manifoldness on position values (the corner stream is
+    // unindexed): every undirected edge must appear exactly twice. Closed
+    // meshes with negative volume are reversed and their normals negated;
+    // open sheets are left untouched.
+    if (dst.indices.empty()) return;
+    {
+        // Position-unique ids. The corner stream is unindexed, so adjacency -
+        // both the closed-mesh orientation check and feature-edge extraction -
+        // is derived from identical positions, not from the index buffer.
+        std::unordered_map<std::uint64_t, std::uint32_t> uniquePositions;
+        std::vector<std::uint32_t> posIds(dst.indices.size());
+        std::vector<std::uint32_t> repVertex;
+        uniquePositions.reserve(dst.indices.size());
+        repVertex.reserve(dst.indices.size());
+        for (size_t i = 0; i < dst.indices.size(); ++i)
+        {
+            const float* p = &dst.positions[dst.indices[i] * 3];
+            std::uint64_t h = 1469598103934665603ull;
+            for (int c = 0; c < 3; ++c)
+            {
+                std::uint32_t bits = 0;
+                std::memcpy(&bits, &p[c], sizeof(bits));
+                h ^= bits;
+                h *= 1099511628211ull;
+            }
+            const auto inserted = uniquePositions.emplace(h, static_cast<std::uint32_t>(uniquePositions.size()));
+            if (inserted.second) repVertex.push_back(dst.indices[i]);
+            posIds[i] = inserted.first->second;
+        }
+        std::unordered_map<std::uint64_t, std::uint32_t> edgeCount;
+        auto addEdge = [&edgeCount](std::uint32_t a, std::uint32_t b) {
+            const std::uint64_t key = (static_cast<std::uint64_t>(std::min(a, b)) << 32) |
+                                      static_cast<std::uint64_t>(std::max(a, b));
+            ++edgeCount[key];
+        };
+        for (size_t t = 0; t + 2 < posIds.size(); t += 3)
+        {
+            addEdge(posIds[t + 0], posIds[t + 1]);
+            addEdge(posIds[t + 1], posIds[t + 2]);
+            addEdge(posIds[t + 2], posIds[t + 0]);
+        }
+        bool closed = !edgeCount.empty();
+        for (const auto& e : edgeCount)
+        {
+            if (e.second != 2)
+            {
+                closed = false;
+                break;
+            }
+        }
+        if (closed)
+        {
+            double volume = 0.0;
+            for (size_t t = 0; t + 2 < dst.indices.size(); t += 3)
+            {
+                const float* a = &dst.positions[dst.indices[t + 0] * 3];
+                const float* b = &dst.positions[dst.indices[t + 1] * 3];
+                const float* c = &dst.positions[dst.indices[t + 2] * 3];
+                volume += (static_cast<double>(a[0]) *
+                               (static_cast<double>(b[1]) * c[2] - static_cast<double>(b[2]) * c[1]) -
+                           static_cast<double>(a[1]) *
+                               (static_cast<double>(b[0]) * c[2] - static_cast<double>(b[2]) * c[0]) +
+                           static_cast<double>(a[2]) *
+                               (static_cast<double>(b[0]) * c[1] - static_cast<double>(b[1]) * c[0])) / 6.0;
+            }
+            const double size = std::max({static_cast<double>(dst.max[0] - dst.min[0]),
+                                          static_cast<double>(dst.max[1] - dst.min[1]),
+                                          static_cast<double>(dst.max[2] - dst.min[2])});
+            if (volume < -1e-6 * size * size * size)
+            {
+                for (size_t t = 0; t + 2 < dst.indices.size(); t += 3)
+                    std::swap(dst.indices[t + 1], dst.indices[t + 2]);
+                for (float& v : dst.normals) v = -v;
+                dst.flipped += dst.indices.size() / 3;
+            }
+        }
+
+        // Feature edges (roadmap P0 "shaded with edges"): boundary edges
+        // (count 1), non-manifold edges (count > 2) and creases whose two
+        // face normals differ by more than 30 degrees. Interior edges of a
+        // smooth surface are dropped, otherwise every triangulated quad would
+        // show its diagonal. Winding flips above negate all normals at once,
+        // so the relative angles this pass measures are invariant.
+        struct EdgeRec
+        {
+            std::uint32_t a = 0;
+            std::uint32_t b = 0;
+            std::uint32_t count = 0;
+            float nx = 0, ny = 0, nz = 0;
+            bool crease = false;
+        };
+        constexpr float kCreaseCos = 0.8660254f; // cos(30 deg)
+        std::vector<EdgeRec> edgeRecs;
+        std::unordered_map<std::uint64_t, std::uint32_t> edgeLookup;
+        const size_t triCount = dst.indices.size() / 3;
+        edgeRecs.reserve(triCount * 3 / 2 + 16);
+        edgeLookup.reserve(triCount * 3 / 2 + 16);
+        auto featureEdge = [&](std::uint32_t pa, std::uint32_t pb,
+                               float nx, float ny, float nz) {
+            const std::uint64_t key = (static_cast<std::uint64_t>(std::min(pa, pb)) << 32) |
+                                      static_cast<std::uint64_t>(std::max(pa, pb));
+            const auto inserted = edgeLookup.emplace(key, static_cast<std::uint32_t>(edgeRecs.size()));
+            if (inserted.second)
+            {
+                EdgeRec rec;
+                rec.a = std::min(pa, pb);
+                rec.b = std::max(pa, pb);
+                rec.count = 1;
+                rec.nx = nx;
+                rec.ny = ny;
+                rec.nz = nz;
+                edgeRecs.push_back(rec);
+            }
+            else
+            {
+                EdgeRec& rec = edgeRecs[inserted.first->second];
+                ++rec.count;
+                if (rec.count == 2 && rec.nx * nx + rec.ny * ny + rec.nz * nz < kCreaseCos)
+                    rec.crease = true;
+            }
+        };
+        for (size_t t = 0; t < triCount; ++t)
+        {
+            const std::uint32_t va = dst.indices[t * 3 + 0];
+            const std::uint32_t vb = dst.indices[t * 3 + 1];
+            const std::uint32_t vc = dst.indices[t * 3 + 2];
+            const float* pa = &dst.positions[va * 3];
+            const float* pb = &dst.positions[vb * 3];
+            const float* pc = &dst.positions[vc * 3];
+            const float e1x = pb[0] - pa[0], e1y = pb[1] - pa[1], e1z = pb[2] - pa[2];
+            const float e2x = pc[0] - pa[0], e2y = pc[1] - pa[1], e2z = pc[2] - pa[2];
+            float nx = e1y * e2z - e1z * e2y;
+            float ny = e1z * e2x - e1x * e2z;
+            float nz = e1x * e2y - e1y * e2x;
+            const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+            if (len > 0.0f)
+            {
+                nx /= len;
+                ny /= len;
+                nz /= len;
+            }
+            featureEdge(posIds[t * 3 + 0], posIds[t * 3 + 1], nx, ny, nz);
+            featureEdge(posIds[t * 3 + 1], posIds[t * 3 + 2], nx, ny, nz);
+            featureEdge(posIds[t * 3 + 2], posIds[t * 3 + 0], nx, ny, nz);
+        }
+        for (const EdgeRec& e : edgeRecs)
+        {
+            if (e.count != 1 && e.count <= 2 && !e.crease) continue;
+            dst.edges.push_back(repVertex[e.a]);
+            dst.edges.push_back(repVertex[e.b]);
+        }
+    }
+}
+
+int16_t quantize(float value, float minValue, float extent)
+{
+    if (extent <= 0.0f) return -16384;
+    const float n = (value - minValue) / extent;
+    return static_cast<int16_t>(std::lround(std::max(-1.0f, std::min(1.0f, n)) * 16383.0f) - 16384);
+}
+
+int8_t octComponent(float value)
+{
+    return static_cast<int8_t>(std::lround(std::max(-1.0f, std::min(1.0f, value)) * 127.0f));
+}
+
+// Grow a world-space AABB by one instance-transformed geometry bound. The
+// chunk fold previously folded the translation only, which shrank the header
+// AABB by every geometry's own size (BIM members up to ~45 m) and broke
+// box-fit framing plus tile coverage on large models. Rotates the 8 corners
+// of the local AABB by the instance quaternion and scales/translates them.
+//
+// Convention: m[col * 3 + row] = M(row, col) of the SAME rotation matrix the
+// GLSL quatToMat3 helper builds (column-major mat3 arguments in
+// instance.vert/cull.comp).
+
+static uint32_t packColor(float r, float g, float b, float a)
+{
+    auto to8 = [](float v) -> uint32_t {
+        const float c = std::max(0.0f, std::min(1.0f, v));
+        return static_cast<uint32_t>(std::lround(c * 255.0f));
+    };
+    return to8(r) | (to8(g) << 8) | (to8(b) << 16) | (to8(a) << 24);
+}
+
+// Per-instance color from the FIRST material of the node. Meshes with several
+// materials get the first one - per-face material colors would need
+// geometry-level material groups, out of scope this round (documented).
+uint32_t materialColor(const ufbx_material* mat)
+{
+    if (!mat) return 0xffffffffu;
+    float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;
+    if (mat->pbr.base_color.has_value)
+    {
+        r = static_cast<float>(mat->pbr.base_color.value_vec4.x);
+        g = static_cast<float>(mat->pbr.base_color.value_vec4.y);
+        b = static_cast<float>(mat->pbr.base_color.value_vec4.z);
+    }
+    else if (mat->fbx.diffuse_color.has_value)
+    {
+        r = static_cast<float>(mat->fbx.diffuse_color.value_vec4.x);
+        g = static_cast<float>(mat->fbx.diffuse_color.value_vec4.y);
+        b = static_cast<float>(mat->fbx.diffuse_color.value_vec4.z);
+    }
+    // Alpha: PBR opacity when authored; the legacy FBX transparency factor
+    // uses the inverse convention (1.0 = fully transparent).
+    if (mat->pbr.opacity.has_value)
+        a = static_cast<float>(mat->pbr.opacity.value_real);
+    else if (mat->fbx.transparency_factor.has_value)
+        a = 1.0f - static_cast<float>(mat->fbx.transparency_factor.value_real);
+    return packColor(r, g, b, a);
+}
+
+// Index dedup (default on, `--no-index-dedup` reverts). The corner stream arrives fully
+// expanded - every triangle owns three unique vertices - so each triangle
+// shades three fresh vertices and the post-transform vertex cache never hits.
+// Merging identical QUANTIZED corners (position + normal + uv) into one vertex
+// leaves the rasterized result bit-identical: the merged vertices hold exactly
+// the values the expanded ones did, so only the index buffer changes. Measured
+// headroom on real BIM meshes: 44-67% fewer vertex-shader invocations.
+static void dedupIndices(fvm::GeometryBuild* out)
+{
+    const size_t vertexCount = out->positions.size() / 3;
+    if (vertexCount == 0 || out->indices.empty()) return;
+    // A short but non-empty uv array would desynchronise after the merge.
+    if (!out->uvs.empty() && out->uvs.size() < vertexCount * 2) return;
+    const bool hasUv = out->uvs.size() >= vertexCount * 2;
+
+    struct Key
+    {
+        int16_t p[3];
+        int8_t n[2];
+        float uv[2];
+    };
+    static_assert(sizeof(Key) == 16, "vertex dedup key must stay 16 bytes");
+    struct KeyHash
+    {
+        size_t operator()(const Key& k) const
+        {
+            const uint8_t* b = reinterpret_cast<const uint8_t*>(&k);
+            uint64_t h = 1469598103934665603ull;
+            for (size_t i = 0; i < sizeof(Key); ++i) { h ^= b[i]; h *= 1099511628211ull; }
+            return static_cast<size_t>(h);
+        }
+    };
+    struct KeyEq
+    {
+        bool operator()(const Key& a, const Key& b) const
+        {
+            return std::memcmp(&a, &b, sizeof(Key)) == 0;
+        }
+    };
+
+    std::unordered_map<Key, uint32_t, KeyHash, KeyEq> map;
+    map.reserve(vertexCount);
+    std::vector<uint32_t> remap(vertexCount);
+    std::vector<int16_t> positions;
+    std::vector<int8_t> normals;
+    std::vector<float> uvs;
+    positions.reserve(vertexCount * 3);
+    normals.reserve(vertexCount * 2);
+    if (hasUv) uvs.reserve(vertexCount * 2);
+    for (size_t v = 0; v < vertexCount; ++v)
+    {
+        Key key{};
+        key.p[0] = out->positions[v * 3 + 0];
+        key.p[1] = out->positions[v * 3 + 1];
+        key.p[2] = out->positions[v * 3 + 2];
+        key.n[0] = out->normals[v * 2 + 0];
+        key.n[1] = out->normals[v * 2 + 1];
+        if (hasUv)
+        {
+            key.uv[0] = out->uvs[v * 2 + 0];
+            key.uv[1] = out->uvs[v * 2 + 1];
+        }
+        const auto inserted = map.emplace(key, static_cast<uint32_t>(positions.size() / 3));
+        if (inserted.second)
+        {
+            positions.push_back(key.p[0]);
+            positions.push_back(key.p[1]);
+            positions.push_back(key.p[2]);
+            normals.push_back(key.n[0]);
+            normals.push_back(key.n[1]);
+            if (hasUv) { uvs.push_back(key.uv[0]); uvs.push_back(key.uv[1]); }
+        }
+        remap[v] = inserted.first->second;
+    }
+    const size_t merged = positions.size() / 3;
+    if (merged == vertexCount) return; // nothing shared, keep the original
+
+    for (uint32_t& index : out->indices) index = remap[index];
+    // Feature edges carry local vertex ids too; remap them with the same table.
+    for (uint32_t& index : out->edges) index = remap[index];
+    out->positions = std::move(positions);
+    out->normals = std::move(normals);
+    if (hasUv) out->uvs = std::move(uvs);
+}
+
+// Quantize one mesh into the compressed representation. Runs on the Taskflow
+// pool, one task per mesh.
+void quantizeMesh(const RawMesh& raw, fvm::GeometryBuild* out, bool dedupVerts)
+{
+    out->name = raw.name;
+    const size_t vertexCount = raw.positions.size() / 3;
+    for (int c = 0; c < 3; ++c)
+    {
+        out->min[c] = raw.min[c];
+        out->extent[c] = raw.max[c] - raw.min[c];
+    }
+    out->positions.resize(vertexCount * 3);
+    out->normals.resize(vertexCount * 2);
+    for (size_t v = 0; v < vertexCount; ++v)
+    {
+        for (int c = 0; c < 3; ++c)
+            out->positions[v * 3 + c] = quantize(raw.positions[v * 3 + c], out->min[c], out->extent[c]);
+        const float nx = raw.normals[v * 3 + 0];
+        const float ny = raw.normals[v * 3 + 1];
+        const float nz = raw.normals[v * 3 + 2];
+        const float denom = std::fabs(nx) + std::fabs(ny) + std::fabs(nz) + 1e-8f;
+        const float x = nx / denom, y = ny / denom;
+        if (nz >= 0.0f)
+        {
+            out->normals[v * 2 + 0] = octComponent(x);
+            out->normals[v * 2 + 1] = octComponent(y);
+        }
+        else
+        {
+            out->normals[v * 2 + 0] = octComponent((1.0f - std::fabs(y)) * (x >= 0 ? 1 : -1));
+            out->normals[v * 2 + 1] = octComponent((1.0f - std::fabs(x)) * (y >= 0 ? 1 : -1));
+        }
+    }
+    out->indices = raw.indices;
+    out->edges = raw.edges;
+    out->triColors = raw.triColors;
+    // Texture coordinates ride along unquantized (2 floats per vertex).
+    out->uvs = raw.uvs;
+    if (dedupVerts) dedupIndices(out);
+}
+

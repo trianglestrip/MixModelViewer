@@ -80,6 +80,7 @@ target_include_directories(fvm_core PUBLIC
 # -----------------------------------------------------------------------------
 add_executable(fbx2fvm
     src/converter/main.cpp
+    src/converter/converter_mesh.cpp
     src/converter/ufbx_thread_pool.cpp
     third_party/ufbx/ufbx.c
 )
@@ -100,6 +101,10 @@ add_library(gpu_core STATIC
     src/gpu/gl_core.cpp
     src/gpu/gpu_resources.cpp
     src/gpu/pipeline.cpp
+    src/gpu/pipeline_cull.cpp
+    src/gpu/pipeline_readback.cpp
+    src/gpu/pipeline_effects.cpp
+    src/gpu/pipeline_residency.cpp
 )
 target_include_directories(gpu_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -127,6 +132,11 @@ endif()
 add_executable(fvm_viewer
     src/viewer/main.cpp
     src/viewer/cli_options.cpp
+    src/viewer/viewer_app.cpp
+    src/viewer/app_selection.cpp
+    src/viewer/app_input.cpp
+    src/viewer/app_hud.cpp
+    src/viewer/app_tests.cpp
     src/viewer/viewer_util.cpp
     src/viewer/budget_controller.cpp
     src/viewer/telemetry.cpp
