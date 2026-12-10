@@ -2897,6 +2897,13 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 - `loadModel` 瘦身为纯生命周期（open/swap/create/applyVram/配置 emit/打印/emit modelLoaded），后置工作全部走槽；选择/输入/HUD 三个文件不再直调 `uploadSelection`/`setVisible`/`setIsolate`/`requestModelLoad`，只 emit（测试驱动代码 app_tests 仍直调管线验证，是有意保留）。
 - 验证：全构建干净；门禁 14/14 PASS（pick-test 命中路径覆盖 instancePicked 槽）；无头 `--switch-to` 端到端触发 loaded 且后续帧正常渲染（8535 帧）。
 
+## 67. 2026-12-10：fbx_viewer 材质参数（不透明度/粗糙度/金属度）+ 加载提示
+
+- 逐面材质参数随顶点烘焙（48 B/顶点：pos3+normal3+color4+roughness+metalness）：基础色与 §65 同源；粗糙度/金属度取 PBR 值（缺省 0.45/0.05，与查看器全局默认一致）；不透明度取 `pbr.opacity`，缺省用 FBX `transparency_factor` 的反值（与转换器同约定）。任一面 α<0.999 时绘制开混合（无排序、深度写开，基线近似）。
+- 共享 shader 接口扩展：`instance.vert` 新增 `uRoughness/uMetalness` uniform 并输出 `vRoughness/vMetalness` varying（GPU 路径值与原全局 uniform 恒等）；`instance.frag` 改用 varying，`direct.vert` 直通逐面属性。fvm_viewer 行为逐位不变（门禁颜色哈希与帧哈希均未动）。
+- 加载提示：对话框确认后、同步解析前先画一帧 ImGui “Loading <path> ...” 并 swap（大文件烘焙数秒不再像假死）；初始 CLI 加载在窗口创建前走控制台输出，不显示。
+- 验证：ferrari 截图——红色车漆、半透明挡风玻璃（可见内饰轮廓）、整车入画，instances=51/vertices=1,076,364 不变；门禁 14/14。
+
 ## 66. 2026-12-10：fbx_viewer 操作器对齐 fvm_viewer
 
 `fbx_viewer` 的交互改用与 `fvm_viewer` 相同的共享操作语义（同一 `OrbitCamera`）：

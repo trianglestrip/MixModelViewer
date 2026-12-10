@@ -11,6 +11,8 @@ flat in uint vTextureId;   // 0 = no texture
 flat in uint vTexturePool; // 0 = RGBA8 array, 1 = compressed array
 in vec4 vClip;
 in vec4 vPrevClip;
+flat in float vRoughness;
+flat in float vMetalness;
 
 // Two texture arrays (GL forbids mixing formats in one object) + one page
 // table each: entry -> resident layer (0xFFFFFFFF = evicted under the VRAM
@@ -192,20 +194,24 @@ void main()
 
     // Cook-Torrance direct light, single key directional light.
     vec3 lightColor = vec3(1.0, 0.97, 0.92) * uLightIntensity;
-    vec3 F0 = mix(vec3(0.04), albedo, uMetalness);
+    // Per-vertex surface parameters: the GPU-driven path forwards the global
+    // overrides unchanged; the baseline path bakes per-face values.
+    const float roughness = vRoughness;
+    const float metalness = vMetalness;
+    vec3 F0 = mix(vec3(0.04), albedo, metalness);
     float ndl = max(dot(N, L), 0.0);
 
-    float D = distributionGGX(N, H, uRoughness);
-    float G = geometrySmith(N, V, L, uRoughness);
+    float D = distributionGGX(N, H, roughness);
+    float G = geometrySmith(N, V, L, roughness);
     vec3 F = fresnelSchlick(max(dot(H, V), 0.0), F0);
     vec3 specular = (D * G * F) / max(4.0 * max(dot(N, V), 1e-4) * max(ndl, 1e-4), 1e-4);
-    vec3 kD = (1.0 - F) * (1.0 - uMetalness);
+    vec3 kD = (1.0 - F) * (1.0 - metalness);
 
     // Hemisphere ambient: cool sky above, warm bounce below, scaled to
     // roughly preserve the legacy brightness under tone mapping.
     vec3 sky = vec3(0.42, 0.50, 0.62);
     vec3 ground = vec3(0.24, 0.22, 0.20);
-    vec3 ambient = mix(ground, sky, 0.5 + 0.5 * N.z) * albedo * (1.0 - uMetalness * 0.5) * 1.35;
+    vec3 ambient = mix(ground, sky, 0.5 + 0.5 * N.z) * albedo * (1.0 - metalness * 0.5) * 1.35;
 
     // Fresnel-driven rim keeps silhouette readability on dark parts.
     float rim = pow(1.0 - max(dot(N, V), 0.0), 3.5);

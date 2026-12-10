@@ -13,6 +13,9 @@ layout(location = 1) in vec3 aNormal;
 // Per-corner base color baked from the face material (authored sRGB floats,
 // same convention the converter packs into triColors; converted below).
 layout(location = 2) in vec4 aColor;
+// Per-face PBR parameters baked from the face material.
+layout(location = 3) in float aRoughness;
+layout(location = 4) in float aMetalness;
 
 uniform mat4 uViewProj;
 
@@ -37,6 +40,8 @@ flat out vec4 vColor;
 // (no texture, no per-face color, zero velocity via vPrevClip == vClip).
 flat out uint vTriColorFirst;
 flat out uint vTriColorCount;
+flat out float vRoughness;
+flat out float vMetalness;
 out vec2 vUv;
 flat out uint vTextureId;
 flat out uint vTexturePool;
@@ -54,6 +59,8 @@ void main()
     vInstanceId = uint(gl_BaseInstance);
     vTriColorFirst = 0u;
     vTriColorCount = 0u;
+    vRoughness = aRoughness;
+    vMetalness = aMetalness;
     vUv = vec2(0.0);
     vTextureId = 0u;
     vTexturePool = 0u;

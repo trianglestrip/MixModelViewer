@@ -459,6 +459,12 @@ use the Visual Studio generator.
   中心 `zoom`）；补显式 Win32 消息泵。真实光标拖拽/滚轮截图验证视角
   绕按下点旋转并向光标放大。
 
+- 第 53 轮：fbx_viewer 材质参数 + 加载提示（2026-12-10，`BENCHMARK §67`）。
+  逐面不透明度/粗糙度/金属度随顶点烘焙（与转换器同源约定），透明时开
+  混合；共享 shader 以 varying 传参（GPU 路径恒等转发，门禁哈希不变）；
+  对话框载入前先画一帧 “Loading...” 再同步解析。截图验证 ferrari
+  半透明挡风玻璃与整模取景。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

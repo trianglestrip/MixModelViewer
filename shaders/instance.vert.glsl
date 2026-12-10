@@ -120,6 +120,11 @@ uniform uint uChunkCount;
 // 1 = read the gathered per-instance attributes (main triangle/edge draws);
 // 0 = old compact-list/proxy path (proxy cube and pick).
 uniform int uUseInstanceAttributes = 0;
+// Per-fragment surface parameters: the GPU-driven path feeds these from the
+// global PBR overrides (uniforms shared with the fragment stage); the
+// baseline path (direct.vert) feeds per-face baked values instead.
+uniform float uRoughness;
+uniform float uMetalness;
 
 out vec3 vNormal;
 out vec3 vWorldPos;
@@ -132,6 +137,8 @@ flat out uint vTextureId;   // 0 = no texture (material default)
 flat out uint vTexturePool; // which texture array: 0 = RGBA8, 1 = compressed
 out vec4 vClip;
 out vec4 vPrevClip;
+flat out float vRoughness;
+flat out float vMetalness;
 
 mat3 quatToMat3(vec4 q)
 {
@@ -218,7 +225,7 @@ void main()
             int slot = (chunk < uChunkCount) ? loadPageSlot(chunk) : -1;
             if (slot < 0) {
                 gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // culled/missing chunk fallback
-                vNormal = vec3(0.0,0.0,1.0); vWorldPos = vec3(0.0); vInstanceId = instanceIndex; vColor = vec4(0.0); vClip = vec4(0.0); vPrevClip = vec4(0.0);
+                vNormal = vec3(0.0,0.0,1.0); vWorldPos = vec3(0.0); vInstanceId = instanceIndex; vColor = vec4(0.0); vClip = vec4(0.0); vPrevClip = vec4(0.0); vRoughness = uRoughness; vMetalness = uMetalness;
                 vUv = vec2(0.0); vTextureId = 0u; vTexturePool = 0u; vTriColorFirst = 0u; vTriColorCount = 0u;
                 return;
             }
@@ -283,6 +290,8 @@ void main()
     // on their flat color (no texture, no per-face color).
     if (uProxyDraw >= 0) { vTextureId = 0u; vTexturePool = 0u; vTriColorCount = 0u; }
     vColor = color;
+    vRoughness = uRoughness;
+    vMetalness = uMetalness;
 
     // Dequantize. The encoder stores n = (v - min) / extent as
     // q = round(n * 16383) - 16384 (q in [-16384, -1]), so the exact inverse

@@ -6,7 +6,7 @@
 //
 // Path: ufbx parse (single threaded, no thread pool) -> per-node
 // triangulation -> world-space bake into one interleaved float32 VBO
-// (40 B/vertex: position + normal + per-face base color) -> one static DrawArraysIndirectCommand
+// (48 B/vertex: position + normal + base color + roughness/metalness) -> one static DrawArraysIndirectCommand
 // per baked mesh -> a single glMultiDrawArraysIndirect call per frame.
 //
 // Deliberately absent: geometry dedup, quantization (8 B/vertex), compact
@@ -178,6 +178,7 @@ int main(int argc, char** argv)
     float boundsMin[3] = {1e30f, 1e30f, 1e30f};
     float boundsMax[3] = {-1e30f, -1e30f, -1e30f};
     size_t bakedVertices = 0;
+    bool hasTransparency = false;
     double parseMs = 0.0, bakeMs = 0.0;
     auto loadAndBake = [&](const std::string& loadPath) -> bool {
     // Phase 1: parse. Single thread, no ufbx thread pool - the naive path.
@@ -210,6 +211,7 @@ int main(int argc, char** argv)
     // the old GPU buffers untouched and still drawable).
     interleaved.clear();
     commands.clear();
+    hasTransparency = false;
     boundsMin[0] = boundsMin[1] = boundsMin[2] = 1e30f;
     boundsMax[0] = boundsMax[1] = boundsMax[2] = -1e30f;
     bakedVertices = 0;
@@ -247,7 +249,7 @@ int main(int argc, char** argv)
     size_t reserveCorners = 0;
     for (size_t s = 0; s < sourceCount; ++s)
         reserveCorners += size_t(sourceCorners[s]) * (instanceTotal / sourceCount + 1);
-    interleaved.reserve(reserveCorners * 10);
+    interleaved.reserve(reserveCorners * 12);
 
     commands.reserve(instanceTotal);
 
@@ -264,7 +266,7 @@ int main(int argc, char** argv)
         const ufbx_mesh* mesh = node->mesh;
         const ufbx_matrix m = node->geometry_to_world;
 
-        const uint32_t firstVertex = static_cast<uint32_t>(interleaved.size() / 10);
+        const uint32_t firstVertex = static_cast<uint32_t>(interleaved.size() / 12);
         for (size_t f = 0; f < mesh->faces.count; ++f)
         {
             const ufbx_face face = mesh->faces[f];
@@ -273,6 +275,7 @@ int main(int argc, char** argv)
             // converter packs into triColors: PBR base color, else FBX
             // diffuse). Alpha is forced opaque - the baseline has no blending.
             float cr = 0.62f, cg = 0.70f, cb = 0.80f;
+            float rough = 0.45f, metal = 0.05f, alpha = 1.0f;
             const ufbx_material* faceMat = nullptr;
             if (mesh->face_material.count > f)
             {
@@ -298,7 +301,18 @@ int main(int argc, char** argv)
                     cg = static_cast<float>(faceMat->fbx.diffuse_color.value_vec4.y);
                     cb = static_cast<float>(faceMat->fbx.diffuse_color.value_vec4.z);
                 }
+                // Surface parameters + opacity (same sources the converter
+                // reads; transparency_factor uses the inverse convention).
+                if (faceMat->pbr.roughness.has_value)
+                    rough = std::clamp(static_cast<float>(faceMat->pbr.roughness.value_real), 0.0f, 1.0f);
+                if (faceMat->pbr.metalness.has_value)
+                    metal = std::clamp(static_cast<float>(faceMat->pbr.metalness.value_real), 0.0f, 1.0f);
+                if (faceMat->pbr.opacity.has_value)
+                    alpha = std::clamp(static_cast<float>(faceMat->pbr.opacity.value_real), 0.0f, 1.0f);
+                else if (faceMat->fbx.transparency_factor.has_value)
+                    alpha = 1.0f - std::clamp(static_cast<float>(faceMat->fbx.transparency_factor.value_real), 0.0f, 1.0f);
             }
+            if (alpha < 0.999f) hasTransparency = true;
             const size_t needed = (face.num_indices - 2) * 3;
             if (triScratch.size() < needed) triScratch.resize(needed);
             // ufbx_triangulate_face returns the number of TRIANGLES, each 3
@@ -361,16 +375,18 @@ int main(int argc, char** argv)
                     interleaved.push_back(cr);
                     interleaved.push_back(cg);
                     interleaved.push_back(cb);
-                    interleaved.push_back(1.0f);
+                    interleaved.push_back(alpha);
+                    interleaved.push_back(rough);
+                    interleaved.push_back(metal);
                 }
             }
         }
         const uint32_t vertexCount =
-            static_cast<uint32_t>(interleaved.size() / 10) - firstVertex;
+            static_cast<uint32_t>(interleaved.size() / 12) - firstVertex;
         commands.push_back({vertexCount, 1u, firstVertex, 0u});
     }
     ufbx_free_scene(scene);
-    bakedVertices = interleaved.size() / 10;
+    bakedVertices = interleaved.size() / 12;
     const auto t2 = std::chrono::high_resolution_clock::now();
     bakeMs = std::chrono::duration<double, std::milli>(t2 - t1).count();
     return true;
@@ -450,13 +466,18 @@ int main(int argc, char** argv)
         g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
         g->glBindVertexArray(vao);
         g->glBindBuffer(GL_ARRAY_BUFFER, vbo);
-        // Interleaved 40 B/vertex: position at 0, normal at 12, color at 24.
+        // Interleaved 48 B/vertex: position at 0, normal at 12, color at 24,
+        // roughness at 40, metalness at 44.
         g->glEnableVertexAttribArray(0);
-        g->glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 40, reinterpret_cast<void*>(0));
+        g->glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 48, reinterpret_cast<void*>(0));
         g->glEnableVertexAttribArray(1);
-        g->glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 40, reinterpret_cast<void*>(12));
+        g->glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 48, reinterpret_cast<void*>(12));
         g->glEnableVertexAttribArray(2);
-        g->glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 40, reinterpret_cast<void*>(24));
+        g->glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 48, reinterpret_cast<void*>(24));
+        g->glEnableVertexAttribArray(3);
+        g->glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 48, reinterpret_cast<void*>(40));
+        g->glEnableVertexAttribArray(4);
+        g->glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, 48, reinterpret_cast<void*>(44));
         g->glBindVertexArray(0);
     };
     uploadBaked();
@@ -701,6 +722,28 @@ int main(int argc, char** argv)
     double totalDrawMs = 0.0;
 
     auto reloadFrom = [&](const std::string& picked) {
+        // Loading indicator: present one UI frame with the file name before
+        // the synchronous parse/bake, so a multi-second load on a large FBX
+        // does not look hung. (Initial CLI load happens before the window
+        // exists and relies on the console timings instead.)
+        if (uiMode && ImGui::GetCurrentContext())
+        {
+            gc->makeCurrent();
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui_ImplWin32_NewFrame();
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_Always);
+            ImGui::Begin("fbx_viewer", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+            ImGui::Text("Loading %s ...", picked.c_str());
+            ImGui::End();
+            ImGui::Render();
+            ::glDisable(GL_DEPTH_TEST);
+            ::glDepthMask(GL_FALSE);
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            ::glEnable(GL_DEPTH_TEST);
+            ::glDepthMask(GL_TRUE);
+            gc->swapBuffers();
+        }
         if (!loadAndBake(picked)) return;
         uploadBaked();
         ::glFinish();
@@ -760,9 +803,16 @@ int main(int argc, char** argv)
         g->glBindVertexArray(vao);
         g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBuf);
         // The whole baseline is a single multi-draw; static commands, no
-        // culling, no per-frame GPU work before it.
+        // culling, no per-frame GPU work before it. Authored transparency
+        // blends unsorted with depth writes kept on (baseline approximation).
+        if (hasTransparency)
+        {
+            ::glEnable(GL_BLEND);
+            ::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        }
         g->glMultiDrawArraysIndirect(GL_TRIANGLES, nullptr,
                                      static_cast<GLsizei>(commands.size()), 16);
+        if (hasTransparency) ::glDisable(GL_BLEND);
         g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
         g->glBindVertexArray(0);
         g->glUseProgram(0);
