@@ -190,9 +190,7 @@ if (!profileLogPath.empty())
 
 }
 
-void ViewerApp::runHeadlessTests()
-{
-if (pickTest)
+void ViewerApp::testPick()
 {
     // The camera is the one the last frame used, so pickAt sees exactly
     // the matrices the interactive PUSH path would. One implementation,
@@ -230,7 +228,7 @@ if (pickTest)
                 eyeDrift, viewDriftDeg, pickOk ? "PASS" : "FAIL");
 }
 
-if (validate)
+void ViewerApp::testValidate()
 {
     // Drain the streaming activation first: the progressive scheduler may
     // still be mid-stream when the frame loop ends, and re-calling
@@ -309,7 +307,7 @@ if (validate)
     }
 }
 
-if (isolateTest && pipeline && model.instanceCount() > 0)
+void ViewerApp::testIsolate()
 {
     // Multi-select / isolate gate (roadmap P1): the selection mask is a
     // GPU SSBO, so the only trustworthy check is the cull output itself.
@@ -361,7 +359,7 @@ if (isolateTest && pipeline && model.instanceCount() > 0)
     if (!isoOk) exitCode = 1;
 }
 
-if (nodeOpsTest && pipeline && model.instanceCount() > 0)
+void ViewerApp::testNodeOps()
 {
     std::vector<int> instToNode;
     SceneGraph sg = buildSceneGraph(&instToNode);
@@ -422,7 +420,7 @@ if (nodeOpsTest && pipeline && model.instanceCount() > 0)
     if (!(okHide && okIso)) exitCode = 1;
 }
 
-if (ssaoTest && pipeline)
+void ViewerApp::testSsao()
 {
     // SSAO gate: the AO texture must contain real occlusion. A flat 1.0
     // image means the depth copy or the compute pass did not run, which
@@ -435,7 +433,7 @@ if (ssaoTest && pipeline)
                 lo, mean, hi, ok ? "PASS" : "FAIL");
 }
 
-if (!selectName.empty() && pipeline && model.instanceCount() > 0)
+void ViewerApp::testSelectName()
 {
     const size_t hits = selectByName(selectName, false);
     if (selectNameTest)
@@ -445,13 +443,9 @@ if (!selectName.empty() && pipeline && model.instanceCount() > 0)
         if (!ok) exitCode = 1;
     }
 }
-else if (selectNameTest)
-{
-    std::printf("[select-name-test] name='%s' hits=0 FAIL\n", selectName.c_str());
-    exitCode = 1;
-}
 
-if (instResidencyTest && pipeline) {
+void ViewerApp::testInstanceResidency()
+{
     const auto& r = pipeline->instanceResidency();
     // Which chunks are resident: under a tight pool this shows that the
     // priority-ordered active-tile walk (not chunk id order) decides
@@ -470,7 +464,8 @@ if (instResidencyTest && pipeline) {
     if (!ok) exitCode = 1;
 }
 
-if (geomResidencyTest && pipeline) {
+void ViewerApp::testGeometryResidency()
+{
     auto before = pipeline->geometryResidency();
     pipeline->evictGeometryBuffers(g);
     const bool evicted = !pipeline->geometryResidency().resident;
@@ -495,7 +490,7 @@ if (geomResidencyTest && pipeline) {
     if (!ok) exitCode = 1;
 }
 
-if (sceneGraphTest || selectNodeTest)
+void ViewerApp::testSceneGraph()
 {
     std::vector<int> instToNode;
     SceneGraph sg = buildSceneGraph(&instToNode);
@@ -528,6 +523,25 @@ if (sceneGraphTest || selectNodeTest)
         if (selectNodeTest) { std::printf("[select-node-test] FAIL\n"); exitCode = 1; }
     }
 }
+
+void ViewerApp::runHeadlessTests()
+{
+    // One function per gate: each verification block keeps its own
+    // local state, and a failure in one cannot mask another.
+    if (pickTest) testPick();
+    if (validate) testValidate();
+    if (isolateTest && pipeline && model.instanceCount() > 0) testIsolate();
+    if (nodeOpsTest && pipeline && model.instanceCount() > 0) testNodeOps();
+    if (ssaoTest && pipeline) testSsao();
+    if (!selectName.empty() && pipeline && model.instanceCount() > 0) testSelectName();
+    else if (selectNameTest)
+    {
+        std::printf("[select-name-test] name='%s' hits=0 FAIL\n", selectName.c_str());
+        exitCode = 1;
+    }
+    if (instResidencyTest && pipeline) testInstanceResidency();
+    if (geomResidencyTest && pipeline) testGeometryResidency();
+    if (sceneGraphTest || selectNodeTest) testSceneGraph();
 }
 
 } // namespace viewer

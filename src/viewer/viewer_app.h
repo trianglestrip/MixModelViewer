@@ -183,6 +183,15 @@ struct ViewerApp : CliOptions
     // --- frame hash + exit summary + headless tests (app_tests.cpp) ---
     void printFrameHashAndSummary();
     void runHeadlessTests();
+    void testPick();
+    void testValidate();
+    void testIsolate();
+    void testNodeOps();
+    void testSsao();
+    void testSelectName();
+    void testInstanceResidency();
+    void testGeometryResidency();
+    void testSceneGraph();
 
     // Frame-loop state shared with HUD/summary (formerly main() locals).
     std::vector<double> frameTimes;
