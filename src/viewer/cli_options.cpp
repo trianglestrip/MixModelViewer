@@ -28,6 +28,14 @@ void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& feat
         else if (arg == "--select-name" && i + 1 < argc)
             opt.selectName = argv[++i];
         else if (arg == "--select-name-test") opt.selectNameTest = true;
+        else if (arg == "--box-select-test" && i + 4 < argc)
+        {
+            opt.boxSelectTest = true;
+            opt.boxSelectTestX0 = std::atoi(argv[++i]);
+            opt.boxSelectTestY0 = std::atoi(argv[++i]);
+            opt.boxSelectTestX1 = std::atoi(argv[++i]);
+            opt.boxSelectTestY1 = std::atoi(argv[++i]);
+        }
         else if (arg == "--select-node-id" && i + 1 < argc)
             opt.selectNodeId = std::atoi(argv[++i]);
         else if (arg == "--select-node-test") opt.selectNodeTest = true;

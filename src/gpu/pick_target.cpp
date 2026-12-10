@@ -11,18 +11,24 @@ namespace gpu {
 bool PickTarget::initialize(osg::GLExtensions* g, int width, int height, std::string* error)
 {
     // The window size drives the pick projection; the render target itself
-    // is a single texel.
+    // starts at a single texel.
     _width = width;
     _height = height;
-    _fboWidth = 1;
-    _fboHeight = 1;
+    return createAttachments(g, 1, 1, error);
+}
+
+bool PickTarget::createAttachments(osg::GLExtensions* g, int w, int h, std::string* error)
+{
+    destroy(g);
+    _fboWidth = w;
+    _fboHeight = h;
 
     g->glGenFramebuffers(1, &_fbo);
     g->glBindFramebuffer(GL_FRAMEBUFFER, _fbo);
 
     ::glGenTextures(1, &_color);
     ::glBindTexture(GL_TEXTURE_2D, _color);
-    ::glTexImage2D(GL_TEXTURE_2D, 0, GL_R32UI, 1, 1, 0,
+    ::glTexImage2D(GL_TEXTURE_2D, 0, GL_R32UI, w, h, 0,
                    GL_RED_INTEGER, GL_UNSIGNED_INT, nullptr);
     ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -31,7 +37,7 @@ bool PickTarget::initialize(osg::GLExtensions* g, int width, int height, std::st
 
     g->glGenRenderbuffers(1, &_depth);
     g->glBindRenderbuffer(GL_RENDERBUFFER, _depth);
-    g->glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, 1, 1);
+    g->glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
     g->glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
                                  GL_RENDERBUFFER, _depth);
 
@@ -44,6 +50,17 @@ bool PickTarget::initialize(osg::GLExtensions* g, int width, int height, std::st
     }
     if (error) error->clear();
     return true;
+}
+
+bool PickTarget::resize(osg::GLExtensions* g, int w, int h, std::string* error)
+{
+    if (w <= 0 || h <= 0)
+    {
+        if (error) *error = "pick target size must be positive";
+        return false;
+    }
+    if (w == _fboWidth && h == _fboHeight && _fbo != 0) return true;
+    return createAttachments(g, w, h, error);
 }
 
 void PickTarget::bind(osg::GLExtensions* g)
@@ -74,6 +91,14 @@ float PickTarget::readDepth(osg::GLExtensions* g)
     ::glReadPixels(0, 0, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &depth);
     g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
     return depth;
+}
+
+void PickTarget::readSubRegion(osg::GLExtensions* g, int x, int y, int w, int h, uint32_t* out)
+{
+    if (!out || _fbo == 0 || w <= 0 || h <= 0) return;
+    g->glBindFramebuffer(GL_FRAMEBUFFER, _fbo);
+    ::glReadPixels(x, y, w, h, GL_RED_INTEGER, GL_UNSIGNED_INT, out);
+    g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
 void PickTarget::destroy(osg::GLExtensions* g)

@@ -149,6 +149,14 @@ struct ViewerApp : CliOptions
     HNode buildHierarchy();
     SceneGraph buildSceneGraph(std::vector<int>* outInstToNode);
     size_t selectByName(const std::string& needle, bool additive);
+    // Exact pixel box selection: renders the id buffer for the rectangle and
+    // selects every instance with a visible pixel (falls back to the
+    // projected-center approximation when the rectangle is too large or the
+    // pick target cannot be resized). Returns the number of newly selected.
+    size_t selectBox(int x0, int y0, int x1, int y1, bool additive);
+    // Renders the w x h id buffer for the pixel rectangle and returns the
+    // unique instance ids. False when the rectangle is out of range.
+    bool pickRegion(int x0, int y0, int x1, int y1, std::vector<uint32_t>* outIds);
 
     // --- input (app_input.cpp) ---
     bool pickAt(int px, int py, uint32_t* outEncoded = nullptr,
@@ -198,6 +206,7 @@ struct ViewerApp : CliOptions
     void printFrameHashAndSummary();
     void runHeadlessTests();
     void testPick();
+    void testBoxSelect();
     void testValidate();
     void testIsolate();
     void testNodeOps();

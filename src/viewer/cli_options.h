@@ -62,6 +62,11 @@ struct CliOptions
     double switchAfterSec = -1.0;
     std::string selectName;
     bool selectNameTest = false;
+    // --box-select-test x0 y0 x1 y1: exact rectangle pick, compared with the
+    // point pick when the rectangle is a single pixel.
+    bool boxSelectTest = false;
+    int boxSelectTestX0 = 0, boxSelectTestY0 = 0;
+    int boxSelectTestX1 = 0, boxSelectTestY1 = 0;
     int selectNodeId = -1;
     bool selectNodeTest = false;
     bool sceneGraphTest = false;

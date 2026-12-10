@@ -229,6 +229,48 @@ void ViewerApp::testPick()
                 eyeDrift, viewDriftDeg, pickOk ? "PASS" : "FAIL");
 }
 
+void ViewerApp::testBoxSelect()
+{
+    // The rectangle pick and the point pick share the camera and projection,
+    // so for a single-pixel rectangle they must return exactly the same id
+    // (or both a miss). Caveat: on a regular grid where many pixel centres
+    // land exactly on shared triangle edges, the skewed 1x1 projection can
+    // round the edge test differently than the unskewed full-resolution pass
+    // (measured on stress_310k: agreement away from edges, ±1 neighbour or a
+    // miss exactly on them). Use a non-pathological asset for the gate.
+    std::vector<uint32_t> ids;
+    const bool exact = pickRegion(boxSelectTestX0, boxSelectTestY0,
+                                  boxSelectTestX1, boxSelectTestY1, &ids);
+    bool ok = exact;
+    std::printf("[box-select-test] rect=(%d,%d)-(%d,%d) instances=%zu",
+                boxSelectTestX0, boxSelectTestY0, boxSelectTestX1, boxSelectTestY1,
+                ids.size());
+    if (ids.size() > 0 && ids.size() <= 8)
+    {
+        std::printf(" ids=[");
+        for (size_t k = 0; k < ids.size(); ++k)
+            std::printf("%s%u", k ? "," : "", ids[k]);
+        std::printf("]");
+    }
+    const int rw = std::abs(boxSelectTestX1 - boxSelectTestX0) + 1;
+    const int rh = std::abs(boxSelectTestY1 - boxSelectTestY0) + 1;
+    if (exact && rw == 1 && rh == 1)
+    {
+        uint32_t encoded = 0;
+        const bool hit = pickAt(boxSelectTestX0, boxSelectTestY0, &encoded,
+                                nullptr, false);
+        const bool pointHas = hit && encoded != 0;
+        const bool rectHas = !ids.empty();
+        const bool same = pointHas == rectHas && (!pointHas || ids[0] == encoded - 1u);
+        std::printf(" point=%s rect=%s",
+                    pointHas ? std::to_string(encoded - 1u).c_str() : "miss",
+                    rectHas ? std::to_string(ids[0]).c_str() : "miss");
+        ok = ok && same;
+    }
+    std::printf(" %s\n", ok ? "PASS" : "FAIL");
+    if (!ok) exitCode = 1;
+}
+
 void ViewerApp::testValidate()
 {
     // Drain the streaming activation first: the progressive scheduler may
@@ -536,6 +578,7 @@ void ViewerApp::runHeadlessTests()
     // One function per gate: each verification block keeps its own
     // local state, and a failure in one cannot mask another.
     if (pickTest) testPick();
+    if (boxSelectTest) testBoxSelect();
     if (validate) testValidate();
     if (isolateTest && pipeline && model.instanceCount() > 0) testIsolate();
     if (nodeOpsTest && pipeline && model.instanceCount() > 0) testNodeOps();

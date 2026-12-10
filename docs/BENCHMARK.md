@@ -3422,3 +3422,54 @@ one warning:
 
 The binary output is unchanged (occlusion_walls SHA-256 still
 `A179E172...`); the warning is stderr-only.
+
+
+## 82. 2026-12-11: exact pixel box selection
+
+### 82.1 Implementation
+The Shift+LMB box selected instances whose transformed AABB center projected
+inside the rectangle - a center test that misses large objects whose center is
+outside the rect and selects objects that are fully hidden. It now renders an
+id buffer and selects every instance with a visible pixel:
+
+- `PickTarget` gained `resize()` (recreate the R32UI + depth attachments at
+  w x h) and `readSubRegion()` (glReadPixels of the rectangle only);
+- `ViewerApp::pickRegion(x0,y0,x1,y1)` renders the ordinary pick pass into a
+  full-window target (no projection skew: the skew is only exact for 1x1, see
+  below) and reads back just the rectangle;
+- `ViewerApp::selectBox()` applies the ids to the selection mask (replace or
+  add) and falls back to the old center approximation for rectangles above
+  512x512 pixels or when the target cannot be resized;
+- `--box-select-test x0 y0 x1 y1` runs it headless; for a 1x1 rectangle it also
+  requires agreement with the point pick.
+
+Measured dead end: applying the 1x1 skew with a rect-sized scale
+(`makePickViewProjRect`) loses rasterization precision on huge clipped
+triangles - a 2-pixel rect at the screen centre missed an instance the point
+pick hit - so the rect path renders the plain view at full resolution instead.
+
+### 82.2 Evidence
+(`stress_310k`, offscreen, `--all-tiles`)
+
+```
+[box-select-test] rect=(500,300)-(800,500) instances=1790 PASS
+[box-select-test] rect=(0,0)-(1279,719) instances=16194 PASS
+[box-select-test] rect=(100,100)-(100,100) instances=1 ids=[309134] point=309134 rect=309134 PASS
+```
+
+The full-window id buffer sees 16,194 distinct instances on the nearest
+surface (the 310k validate count is frustum-visible instances, not
+front-most ones).
+
+1x1 agreement caveat: on the regular stress cube grid many pixel centres fall
+exactly on shared triangle edges, where the skewed 1x1 projection rounds the
+edge test differently (measured: agreement away from edges; a +-1 neighbour or
+a miss exactly on them). On a convex single-object asset (the textured cube)
+the 1x1 comparison agrees at every tested pixel, so the gate uses that asset:
+
+```
+[box-select-test] rect=(640,360)-(640,360) instances=1 ids=[0] point=0 rect=0 PASS
+```
+
+Gates 10/10 (the new `box-select textured cube` gate reuses the WIC gate's
+generated cube).

@@ -602,6 +602,17 @@ use the Visual Studio generator.
   occlusion_walls SHA-256 仍 `A179E172...`）。门禁 9/9
   （BENCHMARK §81）。
 
+- 第 69 轮：精确像素框选（2026-12-11）。Shift+LMB 框选原先按实例
+  AABB 中心的投影近似；现在渲染全窗口 id buffer 并只读回矩形子区
+  （`PickTarget::resize/readSubRegion`、`ViewerApp::pickRegion/selectBox`）。
+  尝试过把 1x1 的投影偏斜按矩形缩放，实测大三角形裁剪后光栅化精度不足
+  （屏幕中心 2 像素矩形漏掉点选命中的实例），故矩形路径改为原样全分辨率
+  渲染。>512x512 的矩形仍回退中心近似。新增 `--box-select-test` 门禁：
+  单像素矩形必须与点选一致（凸体资产逐像素一致；规则网格的共享边像素会
+  因取整而差 1 或漏选，已在注释记录）。stress 500x300 → 1790 实例，
+  全屏 → 16,194。门禁 10/10、frame-hash `0xbd2e4a53a1eed5a6` 不变
+  （BENCHMARK §82）。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

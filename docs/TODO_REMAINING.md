@@ -13,6 +13,14 @@ Baseline: `python tools/run_gates.py` = 8/8 PASS with the two fixture gates SKIP
   `0xffeaad7c4d30240e` vs `0x5ab37f564c09c17c` untextured. New gate
   `textured-convert (WIC)`; gates 8/8 before it, see the run log. Limits: only
   base-color/diffuse map, UV set 0, raw RGBA8 storage.
+- Exact box selection 2026-12-11: `PickTarget::resize/readSubRegion`,
+  `ViewerApp::pickRegion/selectBox` render the id buffer at full window size
+  and read only the rectangle (the 1x1 skew loses precision when scaled).
+  Center approximation remains only for rectangles above 512x512.
+  `--box-select-test` verifies it headless; a 1x1 rect must agree with the
+  point pick (verified on a convex asset; exact shared-edge pixels of a
+  regular grid may round differently). stress: 500x300 rect -> 1790
+  instances, full screen -> 16,194.
 - Fog + section plane 2026-12-10: `--fog <start> <end>` / `--fog-color`
   blend the tone-mapped color by camera distance (depth hash unchanged,
   color hash changes); `--clip-axis x|y|z` / `--clip-value` / `--clip-invert`

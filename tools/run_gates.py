@@ -209,6 +209,20 @@ def main():
         report("textured-convert (WIC)", ok and len(hashes) == 2 and
                hashes[0] is not None and hashes[0] == hashes[1], f" ({hashes})")
 
+        # 2e-2) Exact box selection: the rectangle pick must agree with the
+        #       point pick on a single pixel. Uses the textured cube (convex,
+        #       no shared edges) generated above.
+        if ok and (tmp / "textured_ext.fvm").exists():
+            proc = run([str(tmp / "textured_ext.fvm"), "--box-select-test",
+                        "640", "360", "640", "360", "--benchmark", "1",
+                        "--all-tiles", "--no-hud"])
+            match = re.search(r"\[box-select-test\][^\n]*", proc.stdout)
+            line = match.group(0) if match else "no output"
+            report("box-select textured cube", proc.returncode == 0 and "PASS" in line,
+                   f" ({line})")
+        else:
+            print("[gates] box-select textured cube: SKIP (no textured asset)")
+
     # 2d) TAA: with a fixed frame count the depth image must be deterministic
     #     across runs. (The TAA color history depends on async upload timing,
     #     so only depth is compared; it differs from the non-TAA path by

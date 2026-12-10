@@ -1085,9 +1085,6 @@ void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
     cull(g, viewProj, frustum, tileActivation,
          _buffers.pickCountSsbo, _buffers.pickCommandSsbo, /*allowProxy=*/false);
 
-    float pickViewProj[16];
-    makePickViewProj(viewProj, ndcX, ndcY, pickViewProj);
-
     // Save caller GL state the pick target pass borrows (viewport, clear
     // color, blend). The old code left the 1x1 viewport and pick clear color
     // in place, and never disabled blending for the R32UI target - with
@@ -1107,6 +1104,8 @@ void Pipeline::renderPick(osg::GLExtensions* g, const float viewProj[16],
     g->glUseProgram(_pickProgram);
     if (_uUseInstanceAttributesPick >= 0)
         g->glUniform1i(_uUseInstanceAttributesPick, 0); // pick uses the compact list
+    float pickViewProj[16];
+    makePickViewProj(viewProj, ndcX, ndcY, pickViewProj);
     if (_uViewProjPick >= 0) g->glUniformMatrix4fv(_uViewProjPick, 1, GL_FALSE, pickViewProj);
     {
         GLint cs = g->glGetUniformLocation(_pickProgram, "uChunkSize");

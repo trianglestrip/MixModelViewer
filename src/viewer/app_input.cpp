@@ -10,6 +10,9 @@ namespace viewer {
 
 bool ViewerApp::pickAt(int px, int py, uint32_t* outEncoded, float* outDepth, bool commitSelection) {
     if (!pipeline || !scheduler) return false;
+    // The rectangle pick resizes the shared target; the point pick needs 1x1.
+    if (pickTarget.fboWidth() != 1 || pickTarget.fboHeight() != 1)
+        pickTarget.resize(g, 1, 1, nullptr);
     // Near rides on the scene radius: a fixed 0.1 near burns 24-bit depth
     // precision on large models and the unprojected pivot would wobble.
     const float pickNear = std::max(radius * 0.02f, 0.01f);
@@ -177,44 +180,16 @@ void ViewerApp::processEvents() {
             }
             break;
         case osgGA::GUIEventAdapter::RELEASE:
-            // Shift+LMB drag: box-select by projected instance AABB center.
+            // Shift+LMB drag: exact pixel box selection (id buffer for the
+            // rectangle); falls back to the projected-center approximation
+            // for very large rectangles.
             if (boxSelecting && gestureMoved && pipeline && scheduler)
             {
-                const float x0 = std::min(boxX0, boxX1), x1 = std::max(boxX0, boxX1);
-                const float y0 = std::min(boxY0, boxY1), y1 = std::max(boxY0, boxY1);
-                const glm::mat4 bv = viewer::lookAtRH(camera.eye(), camera.focus, glm::vec3(0,0,1));
-                const float bn = std::max(radius * 0.02f, 0.01f);
-                const float bf = std::max(radius * 20.0f, 100.0f);
-                const glm::mat4 bp = viewer::perspectiveZO(0.9f, static_cast<float>(width) / std::max(1,height), bn, bf);
-                const glm::mat4 bvp = bp * bv;
-                if (selectionMask.size() != model.instanceCount()) selectionMask.assign(model.instanceCount(), 0);
-                if (!boxAdditive && selectionCount > 0) { std::fill(selectionMask.begin(), selectionMask.end(), 0u); selectionCount = 0; }
-                const auto* inst = model.instanceData();
-                for (size_t i = 0; i < model.instanceCount(); ++i)
-                {
-                    if (inst[i].visible == 0u) continue;
-                    const auto gv = model.geometry(inst[i].geometryId);
-                    const glm::vec3 local(gv.min[0] + gv.extent[0] * 0.5f,
-                                          gv.min[1] + gv.extent[1] * 0.5f,
-                                          gv.min[2] + gv.extent[2] * 0.5f);
-                    const glm::quat q(inst[i].q[3], inst[i].q[0], inst[i].q[1], inst[i].q[2]); // w,x,y,z
-                    const glm::vec3 world = q * (local * inst[i].scale) + glm::vec3(inst[i].t[0],inst[i].t[1],inst[i].t[2]);
-                    const glm::vec4 clip = bvp * glm::vec4(world, 1.0f);
-                    if (clip.w <= 0.0f) continue;
-                    const float sx = (clip.x / clip.w * 0.5f + 0.5f) * static_cast<float>(width);
-                    // Event coordinates are top-left origin (the same
-                    // convention cursorNdc/pick use), so NDC y flips:
-                    // pixel = (0.5 - ndcY*0.5) * height. The old
-                    // bottom-up formula box-selected a vertically
-                    // mirrored rectangle.
-                    const float sy = (0.5f - clip.y / clip.w * 0.5f) * static_cast<float>(height);
-                    if (sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1)
-                    {
-                        if (selectionMask[i] == 0u) { selectionMask[i] = 1u; ++selectionCount; selectedId = static_cast<uint32_t>(i); }
-                    }
-                }
-                selectionChanged.emit();
-                std::printf("[select] box (%d,%d)-(%d,%d) selected=%zu\n", (int)x0,(int)y0,(int)x1,(int)y1, selectionCount);
+                const int x0 = static_cast<int>(std::min(boxX0, boxX1));
+                const int y0 = static_cast<int>(std::min(boxY0, boxY1));
+                const int x1 = static_cast<int>(std::max(boxX0, boxX1));
+                const int y1 = static_cast<int>(std::max(boxY0, boxY1));
+                selectBox(x0, y0, x1, y1, boxAdditive);
             }
             // A click (press+release at the same position) commits the
             // pick made at press time: selection highlight + properties.

@@ -84,6 +84,7 @@ void printUsage()
         "Usage: fvm_viewer <model.fvm | model.fbx> [--benchmark <seconds>] "
         "[--benchmark-frames <n>] "
         "[--all-tiles] [--pick-test] [--validate] "
+        "[--box-select-test <x0> <y0> <x1> <y1>] "
         "[--orbit-distance-scale <f>] [--hud-font-size <px>] "
         "[--profile-log <path.csv>] "
         "[--switch-to <model> --after <seconds>] [--isolate-test] [--ssao-test] "
