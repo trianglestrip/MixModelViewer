@@ -199,9 +199,18 @@ struct ViewerApp : CliOptions
     void testSceneGraph();
 
     // --- lifecycle (main.cpp): initialize() builds the window and pipeline,
-    // run() is the frame loop ---
+    // run() is the frame loop; initialize() dispatches to one method per
+    // startup phase ---
     int initialize();
     void run();
+    void locateAssetsAndDirs();
+    int loadStartupModel();
+    int createWindowAndGlContext();
+    int checkMultisampleAndWarmShaders();
+    void initializeHud();
+    int initializePipeline();
+    void frameCameraAndState();
+    void connectAndProfile();
 
     // GL context created by initialize() and made current by run().
     osg::ref_ptr<osg::GraphicsContext> gc;

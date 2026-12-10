@@ -102,7 +102,11 @@ namespace {
 
 } // namespace
 
-int viewer::ViewerApp::initialize()
+// Lifecycle split of the old single main(): assets, startup model, window/GL
+// context, HUD, pipeline and frame-loop wiring each own a method, with
+// initialize() as the ordered dispatcher (run() is the frame loop below).
+
+void viewer::ViewerApp::locateAssetsAndDirs()
 {
     // Absolute path of the executable dir; models are scanned relative to the
     // executable location, so nothing depends on the current working
@@ -125,6 +129,10 @@ int viewer::ViewerApp::initialize()
             repoAssets = candidates[0];
         std::printf("[fvm_viewer] assets root: %s\n", repoAssets.c_str());
     }
+}
+
+int viewer::ViewerApp::loadStartupModel()
+{
 
     // Synchronous FBX->FVM conversion via fbx2fvm.exe, shared by the CLI
     // input path and the auto-pick loop (the HUD panel runs the same converter
@@ -156,7 +164,6 @@ int viewer::ViewerApp::initialize()
     // argument the viewer starts empty and the Files panel drives the first
     // load (see loadModel below, which rebuilds everything lazily).
     const auto tLoad0 = std::chrono::high_resolution_clock::now();
-    std::string errorText;
     if (!modelPath.empty() && !model.open(modelPath, &errorText))
     {
         std::fprintf(stderr, "[fvm_viewer] load failed: %s\n", errorText.c_str());
@@ -182,6 +189,12 @@ int viewer::ViewerApp::initialize()
                     "file=%.1f MB in %.1f ms\n",
                     model.geometryCount(), model.instanceCount(), model.propertyCount(),
                     model.fileSize() / (1024.0 * 1024.0), loadMs);
+
+    return 0;
+}
+
+int viewer::ViewerApp::createWindowAndGlContext()
+{
 
     // --offscreen: pbuffer context, no visible window (CI / background tests).
     // GL 4.6 core context; the field set is shared with fbx_viewer.
@@ -226,6 +239,11 @@ int viewer::ViewerApp::initialize()
                 reinterpret_cast<const char*>(::glGetString(GL_VENDOR)),
                 reinterpret_cast<const char*>(::glGetString(GL_RENDERER)));
 
+    return 0;
+}
+
+int viewer::ViewerApp::checkMultisampleAndWarmShaders()
+{
     // Multisample antialiasing (roadmap P0, round 34). The window may have
     // been created with N samples; query what the driver actually granted.
     // The depth-dependent subsystems are single-sample by contract:
@@ -280,6 +298,11 @@ int viewer::ViewerApp::initialize()
         }
     }
 
+    return 0;
+}
+
+void viewer::ViewerApp::initializeHud()
+{
     // --- ImGui: Win32 backend hooked into the OSG-created window -------------
     if (osgViewer::GraphicsWindowWin32* win32 =
             dynamic_cast<osgViewer::GraphicsWindowWin32*>(gc.get()))
@@ -307,7 +330,10 @@ int viewer::ViewerApp::initialize()
     {
         std::printf("[fvm_viewer] not a Win32 window; HUD disabled\n");
     }
+}
 
+int viewer::ViewerApp::initializePipeline()
+{
     ::glEnable(GL_DEPTH_TEST);
     ::glDepthFunc(GL_LESS);
 
@@ -356,6 +382,11 @@ int viewer::ViewerApp::initialize()
         return 6;
     }
 
+    return 0;
+}
+
+void viewer::ViewerApp::frameCameraAndState()
+{
     center = {
         (model.header().min[0] + model.header().max[0]) * 0.5f,
         (model.header().min[1] + model.header().max[1]) * 0.5f,
@@ -462,6 +493,10 @@ int viewer::ViewerApp::initialize()
 
     // Number of completed profiled frames (one endFrame() per iteration).
 
+}
+
+void viewer::ViewerApp::connectAndProfile()
+{
     // Slot wiring lives in ViewerApp::connectSlots() (called below); the
     // Connection handles are kept in _slotConnections for the whole
     // program duration, since an earlier scope exit would RAII-disconnect
@@ -488,8 +523,18 @@ int viewer::ViewerApp::initialize()
     // --switch-to test hook: after the delay, queue the model through the
     // exact same path the HUD Selectable click uses (requestModelLoad), so a
     // headless run validates click-to-load timing without GUI input.
+}
 
-
+int viewer::ViewerApp::initialize()
+{
+    locateAssetsAndDirs();
+    if (const int rc = loadStartupModel()) return rc;
+    if (const int rc = createWindowAndGlContext()) return rc;
+    if (const int rc = checkMultisampleAndWarmShaders()) return rc;
+    initializeHud();
+    if (const int rc = initializePipeline()) return rc;
+    frameCameraAndState();
+    connectAndProfile();
     return 0;
 }
 
