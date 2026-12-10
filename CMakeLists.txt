@@ -132,6 +132,7 @@ target_include_directories(ufbx_lib PUBLIC
 add_executable(fbx2fvm
     src/converter/main.cpp
     src/converter/converter_mesh.cpp
+    src/converter/converter_tile.cpp
     src/converter/ufbx_thread_pool.cpp
 )
 target_include_directories(fbx2fvm PRIVATE
