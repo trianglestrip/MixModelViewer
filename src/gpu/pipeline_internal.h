@@ -136,6 +136,25 @@ inline void makeBufferResidentIfSupported(bool supported, GLuint buffer, uint64_
     }
 }
 
+// A texture whose handle was made resident (glMakeTextureHandleResidentARB)
+// must be made non-resident before deletion; otherwise the driver keeps a
+// dangling handle/residency entry across the delete/recreate in createHiZ and
+// across Pipeline::release(). The handle is fetched from the texture id, so
+// this is safe to call for textures that were never made resident (the
+// non-resident command is a no-op for an already non-resident handle).
+inline void makeTextureNonResidentIfSupported(GLuint tex)
+{
+    if (!tex) return;
+    using GetHandleProc = GLuint64 (APIENTRY *)(GLuint);
+    using MakeNonResidentProc = void (APIENTRY *)(GLuint64);
+    static auto getHandle = reinterpret_cast<GetHandleProc>(
+        wglGetProcAddress("glGetTextureHandleARB"));
+    static auto makeNonResident = reinterpret_cast<MakeNonResidentProc>(
+        wglGetProcAddress("glMakeTextureHandleNonResidentARB"));
+    if (getHandle && makeNonResident)
+        makeNonResident(getHandle(tex));
+}
+
 // A buffer made resident via glMakeBufferResidentNV must be made non-resident
 // before deletion; otherwise the driver can keep a stale GPU address and a
 // dangling residency entry across the delete/recreate in setInstancePoolSlots

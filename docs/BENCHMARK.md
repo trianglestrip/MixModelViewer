@@ -3063,7 +3063,10 @@ Other correctness fixes in the same batch:
 - CLI prints `[cli] unknown option or missing value: <arg>` instead of silently
   swallowing typos;
 - `--orbit-pitch` clamps to the camera's +/-89 deg limit (the orbit basis is
-  degenerate at exactly +/-90).
+  degenerate at exactly +/-90);
+- bindless Hi-Z/SSAO/depth textures are made non-resident before deletion
+  (`glMakeTextureHandleNonResidentARB`), matching the buffer teardown that was
+  already in place.
 
 Evidence: `run_gates.py` 8/8 PASS (2 fixture gates SKIP), frame-hash
 `0xbd2e4a53a1eed5a6`, TAA `0xb30498aa1713d8fe`; `--edges` validate PASS;

@@ -29,11 +29,18 @@ void Pipeline::destroyHiZ(osg::GLExtensions* g)
         g->glDeleteFramebuffers(1, &_depthFbo);
     _depthFbo = 0;
     if (_depthTex)
+    {
+        makeTextureNonResidentIfSupported(_depthTex);
         ::glDeleteTextures(1, &_depthTex);
+    }
     _depthTex = 0;
     for (unsigned int& tex : _hizTex)
     {
-        if (tex) ::glDeleteTextures(1, &tex);
+        if (tex)
+        {
+            makeTextureNonResidentIfSupported(tex);
+            ::glDeleteTextures(1, &tex);
+        }
         tex = 0;
     }
     _hizLevels = 0;
@@ -43,7 +50,11 @@ void Pipeline::destroyHiZ(osg::GLExtensions* g)
     _hizBuildEyeValid = false;
     _hizDirty = false;
     // SSAO shares this teardown path: both effects consume the depth copy.
-    if (_ssaoTex) ::glDeleteTextures(1, &_ssaoTex);
+    if (_ssaoTex)
+    {
+        makeTextureNonResidentIfSupported(_ssaoTex);
+        ::glDeleteTextures(1, &_ssaoTex);
+    }
     _ssaoTex = 0;
     _ssaoW = _ssaoH = 0;
     if (_emptyVao) g->glDeleteVertexArrays(1, &_emptyVao);
@@ -145,7 +156,7 @@ void Pipeline::destroyRenderTargets(osg::GLExtensions* g)
     if (_rt.sceneFbo && g && g->glDeleteFramebuffers) g->glDeleteFramebuffers(1, &_rt.sceneFbo);
     if (_rt.depthFbo && g && g->glDeleteFramebuffers) g->glDeleteFramebuffers(1, &_rt.depthFbo);
     for (int i=0;i<2;++i) { if (_rt.historyFbo[i] && g && g->glDeleteFramebuffers) g->glDeleteFramebuffers(1, &_rt.historyFbo[i]); _rt.historyFbo[i]=0; }
-    auto delTex = [&](unsigned int& t){ if (t) { ::glDeleteTextures(1, &t); t = 0; } };
+    auto delTex = [&](unsigned int& t){ if (t) { makeTextureNonResidentIfSupported(t); ::glDeleteTextures(1, &t); t = 0; } };
     delTex(_rt.colorTex); delTex(_rt.depthTex); delTex(_rt.normalTex); delTex(_rt.velocityTex);
     delTex(_rt.aoTex); delTex(_rt.aoBlurTex); delTex(_rt.postTex);
     delTex(_rt.historyTex[0]); delTex(_rt.historyTex[1]);
@@ -161,7 +172,11 @@ bool Pipeline::captureDepth(osg::GLExtensions* g, int width, int height)
     if (_depthTex == 0 || _depthW != width || _depthH != height)
     {
         if (_depthFbo) g->glDeleteFramebuffers(1, &_depthFbo);
-        if (_depthTex) ::glDeleteTextures(1, &_depthTex);
+        if (_depthTex)
+        {
+            makeTextureNonResidentIfSupported(_depthTex);
+            ::glDeleteTextures(1, &_depthTex);
+        }
         _depthFbo = 0;
         _depthTex = 0;
         // GL_DEPTH_COMPONENT24 matches what the OSG window provides, which
@@ -183,7 +198,11 @@ bool Pipeline::captureDepth(osg::GLExtensions* g, int width, int height)
         if (status != GL_FRAMEBUFFER_COMPLETE)
         {
             if (_depthFbo) g->glDeleteFramebuffers(1, &_depthFbo);
-            if (_depthTex) ::glDeleteTextures(1, &_depthTex);
+            if (_depthTex)
+            {
+                makeTextureNonResidentIfSupported(_depthTex);
+                ::glDeleteTextures(1, &_depthTex);
+            }
             _depthFbo = 0;
             _depthTex = 0;
             _depthW = _depthH = 0;

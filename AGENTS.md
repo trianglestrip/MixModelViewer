@@ -539,6 +539,7 @@ use the Visual Studio generator.
   `--all-tiles` 47.5 fps（140,105、59.9M tris）；Hi-Z 在该视角剔除 0 tile，
   说明 S1 是顶点吞吐受限，默认靠 cap 保 60。4x4x4=64 代理盒实验：drawn
   三角形与 fps 完全不变（大构件 AABB 跨多个 cell），已回退并记录负结果。
+  bindless 纹理（Hi-Z/SSAO/depth）删除前补做 non-resident（缓冲此前已做）。
   门禁 8/8、frame-hash `0xbd2e4a53a1eed5a6` 不变。
 
 ## 7. Git workflow
