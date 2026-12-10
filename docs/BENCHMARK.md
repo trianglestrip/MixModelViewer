@@ -3387,3 +3387,38 @@ still come from material scalars); UV set 0 is used (ufbx `uv_set` is not yet
 honored); textures are stored as raw RGBA8 (BC1/BC7 encode is a viewer-side
 loader capability, not yet done at conversion); embedded textures inflate the
 FVM by w*h*4 bytes.
+
+
+## 81. 2026-12-11: VRAM policy restore + converter vertex-color warning
+
+### 81.1 VRAM over-budget policy is no longer permanent
+The over-budget branch of `applyVramBudget` disabled Hi-Z/SSAO and capped
+`maxActive` by writing straight into the global feature config, so an
+over-budget model poisoned every later model in the session. `ViewerApp` now
+remembers the pre-policy values once (`vramPolicyApplied`) and restores them
+on the first load that fits the budget again.
+
+Evidence (`stress_310k` over budget at 8 MB, then `--switch-to` the tiny
+textured cube):
+
+```
+[vram] buffers=32.0 MB (...) budget=8.0 MB
+[vram] over budget: disabled HiZ/SSAO, capped maxActive=200000, released optional GPU targets
+[vram] buffers=0.0 MB (...) budget=8.0 MB
+[vram] under budget: restored HiZ=1 SSAO=0 maxActive=4000000
+```
+
+The Hi-Z GPU targets are recreated lazily by `updateHiZ` on the next frame.
+
+### 81.2 Converter warns when vertex colors are dropped
+The FVM vertex stream has no color attribute (colors are per-instance and
+per-face RGBA8), but the converter used to drop authored `LayerElementColor`
+silently. `fbx2fvm` now counts meshes with `vertex_color.exists` and prints
+one warning:
+
+```
+[fbx2fvm] warning: 1 mesh(es) carry vertex colors; the FVM vertex stream has no color attribute (dropped)
+```
+
+The binary output is unchanged (occlusion_walls SHA-256 still
+`A179E172...`); the warning is stderr-only.

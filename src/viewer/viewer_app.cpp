@@ -197,6 +197,14 @@ void ViewerApp::applyVramBudget(osg::GLExtensions* gl) {
     const uint64_t used3 = pipeline->memoryReport().glBufferBytes;
     if (used3 > budgetBytes)
     {
+        if (!vramPolicyApplied)
+        {
+            // Remember the user's configuration before the policy rewrites it.
+            vramPolicyApplied = true;
+            vramPrevHiz = features.is(viewer::Feature::HizOcclusion);
+            vramPrevSsao = features.is(viewer::Feature::Ssao);
+            vramPrevMaxActive = features.maxActive;
+        }
         // Residency/reclaim policy: drop optional GPU targets/features and
         // tighten working set so the draw/cull working footprint stays bounded.
         features.set(viewer::Feature::HizOcclusion, false);
@@ -209,6 +217,19 @@ void ViewerApp::applyVramBudget(osg::GLExtensions* gl) {
         if (gl && pipeline->memoryReport().textureArraysCreated)
             pipeline->setTexturePoolSlots(gl, 1);
         std::printf("[vram] over budget: disabled HiZ/SSAO, capped maxActive=%zu, released optional GPU targets\n", features.maxActive);
+    }
+    else if (vramPolicyApplied)
+    {
+        // This model fits the budget again: undo the policy instead of
+        // keeping Hi-Z/SSAO off and maxActive capped for the rest of the
+        // session (the previous model's overage must not leak here).
+        features.set(viewer::Feature::HizOcclusion, vramPrevHiz);
+        features.set(viewer::Feature::Ssao, vramPrevSsao);
+        features.maxActive = vramPrevMaxActive;
+        if (scheduler) { scheduler->setMaxActive(allTiles ? 0 : features.maxActive); scheduler->setHardMaxActive(hardMaxActive); scheduler->setCostWeightedBudget(features.is(Feature::CostBudget)); }
+        vramPolicyApplied = false;
+        std::printf("[vram] under budget: restored HiZ=%d SSAO=%d maxActive=%zu\n",
+                    vramPrevHiz ? 1 : 0, vramPrevSsao ? 1 : 0, features.maxActive);
     }
 }
 

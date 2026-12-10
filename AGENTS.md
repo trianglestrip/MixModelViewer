@@ -592,6 +592,16 @@ use the Visual Studio generator.
   `textured-convert (WIC)`，门禁 9/9（BENCHMARK §80）。限制：仅 base-color/
   diffuse 贴图、UV set 0、转换侧仍存原始 RGBA8。
 
+- 第 68 轮：VRAM 预算策略可恢复 + 顶点色丢弃警告（2026-12-11）。
+  `applyVramBudget` 超预算分支原先直接改写全局 feature 配置（关 Hi-Z/SSAO、
+  压 maxActive），会污染后续所有模型；现在 `ViewerApp` 记录策略前的值，
+  在下一个放得进预算的模型加载时恢复（实测 8 MB 预算下 stress 超预算 →
+  切换到小模型后打印 `under budget: restored HiZ=1 SSAO=0
+  maxActive=4000000`）。转换器对有 `LayerElementColor` 的网格打印一次
+  “vertex colors ... dropped” 警告（stderr，二进制输出不变，
+  occlusion_walls SHA-256 仍 `A179E172...`）。门禁 9/9
+  （BENCHMARK §81）。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

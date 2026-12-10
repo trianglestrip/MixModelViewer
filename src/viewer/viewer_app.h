@@ -96,6 +96,13 @@ struct ViewerApp : CliOptions
     std::unique_ptr<gpu::ProgressiveScheduler> scheduler;
     std::unique_ptr<gpu::PropertyQuery> properties;
     double activeCostCap = 0.0;
+    // VRAM budget policy state: the over-budget branch disables Hi-Z/SSAO and
+    // caps maxActive; these remember the pre-policy values so a later model
+    // that fits the budget restores them instead of inheriting the cap.
+    bool vramPolicyApplied = false;
+    bool vramPrevHiz = true;
+    bool vramPrevSsao = false;
+    size_t vramPrevMaxActive = 0;
 
     gpu::PickTarget pickTarget;
 

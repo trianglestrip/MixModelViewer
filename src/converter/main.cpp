@@ -212,6 +212,16 @@ int main(int argc, char** argv)
     }
     std::printf("[fbx2fvm] conditioning: degenerate=%zu flipped=%zu\n",
                 degenerateTotal, flippedTotal);
+    // Vertex colors have no slot in the FVM vertex stream (only per-instance
+    // and per-face RGBA8 colors exist). Warn once instead of silently
+    // dropping authored data.
+    size_t vertexColorMeshes = 0;
+    for (size_t i = 0; i < scene->meshes.count; ++i)
+        if (scene->meshes[i]->vertex_color.exists) ++vertexColorMeshes;
+    if (vertexColorMeshes > 0)
+        std::fprintf(stderr, "[fbx2fvm] warning: %zu mesh(es) carry vertex colors; "
+                             "the FVM vertex stream has no color attribute (dropped)\n",
+                     vertexColorMeshes);
     const auto t2 = std::chrono::high_resolution_clock::now();
 
     // --- Stage 2: expand split pieces + quantize (parallel over pieces) ------
