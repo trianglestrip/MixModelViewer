@@ -179,6 +179,9 @@ struct ViewerApp : CliOptions
 
     // --- hud (app_hud.cpp) ---
     void drawHud();
+    void drawStatisticsPanel();
+    void drawLoadPanel();
+    void runLodProbe();
 
     // --- frame hash + exit summary + headless tests (app_tests.cpp) ---
     void printFrameHashAndSummary();
