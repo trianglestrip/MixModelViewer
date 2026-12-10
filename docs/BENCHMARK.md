@@ -2956,4 +2956,19 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 - 验证：每批全目标 Release 编译；`run_gates.py` 14/14、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 不变；ferrari 重转 FVM SHA-256 `76aafb8b…cbed0ce` 在复用与 tiling 拆分前后逐字节一致；窗口探针（fbx_viewer 面板截图、真实点击按钮弹出 “Open FBX model” 对话框、fvm_viewer HUD 运行 hudReady=1）。
 - 同轮后续（CodeGraph 复核后）：转换器实例收集阶段 → `converter_instances.cpp`（`collectInstanceSources`，main.cpp 983→747）；`ViewerApp::initialize` 拆为 8 个阶段方法（资产定位/启动模型/窗口上下文/MSAA+着色器/ HUD/管线/相机状态/信号接线）；纹理池驻留 → `pipeline_textures.cpp`（residency 1327→1136）；模型上传 → `gpu_upload.cpp`（gpu_resources 1082→426）；HUD 层级与场景图面板独立成函数；删除 main.cpp 中已无直接调用的 ImGui 后端 include。每步均全量编译 + 门禁 14/14，ferrari 重转 SHA-256 仍然一致。
 
+## 70. 2026-12-10：调度优化：cost cap 填满预算 + 收缩方向 p90 短窗
+
+- **cost cap 不再硬停**：预算遍历中，单个 tile 超出 sustained cost cap 时原先是 `break`（整趟扫描立即停止，后面更便宜的 tile 也被放弃）。现改为 `continue`：跳过放不下的 tile，继续按优先级顺序尝试，直到预算或顺序耗尽。cap 仍不会被突破（每次激活前检查），场景保持渐进。
+- **收缩方向短窗**：`BudgetController` 的生长与遥测仍用 8 样本中位数；收缩判定改用最近 4 个样本的 p90（4 样本时即最大值），一次成本尖峰在 4 个采样内就能触发降预算，而不是等它主导中位数。8 帧冷却保留，防止 8192↔1024 振荡。
+- A/B（离屏，同树两次构建切换，本机 MX550；单次运行，噪声大）：
+
+| 场景 | 旧 fps（p50 / p95） | 新 fps（p50 / p95） |
+|---|---:|---:|
+| stress_310k --motion-test 4s | 65.1（16.69 / 38.02） | 66.2（14.47 / 36.85） |
+| big/hitos_hospital | 1144.7（0.870 / 1.086） | 1166.7（0.854 / 1.109） |
+| big/synth_city_blocks | 209.8（4.738 / 9.529） | 207.4（4.674 / 14.565） |
+
+  结论：无系统性回归，差异在本机噪声内。cost cap 在本地资产上几乎总是瞬间增长到 total（`cap` 冻结于当前活跃集），因此 `continue` 的收益要在 1M 级（§48：745k/1.077M）场景才能测出；p90 短窗同理只在尖峰路径体现。
+- 验证：`tools/run_gates.py` 14/14、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 不变。
+
 

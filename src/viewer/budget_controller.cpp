@@ -42,6 +42,7 @@ void BudgetController::reset()
     _totalSamples = 0;
     _lastSampleMs = 0.0;
     _controllerMs = 0.0;
+    _shrinkMs = 0.0;
 }
 
 void BudgetController::onGpuSample(const GpuSampleEvent& sample)
@@ -74,9 +75,11 @@ void BudgetController::update(bool interacting, bool complete)
     if (_adaptive && !complete &&
         _totalSamples > 8 && _historyCount >= 4)
     {
-        // Median of the last 8 draw+cull samples instead of one spike; the
-        // cooldown stops an 8192 -> 1024 -> 8192 ping-pong.
-        if (_controllerMs > _shrinkAboveMs)
+        // Median of the last 8 draw+cull samples for growth/telemetry; the
+        // shrink decision uses the p90 of the newest 4 so a spike sheds
+        // budget within a few samples. The cooldown stops 8192 -> 1024 ->
+        // 8192 ping-pong.
+        if (_shrinkMs > _shrinkAboveMs)
         {
             _schedBudget = std::max<size_t>(_cfg.budgetFloor,
                 static_cast<size_t>(static_cast<double>(_schedBudget) * 0.85));
@@ -129,6 +132,17 @@ void BudgetController::refreshMedian()
     _controllerMs = (_historyCount % 2)
         ? sorted[_historyCount / 2]
         : 0.5 * (sorted[_historyCount / 2 - 1] + sorted[_historyCount / 2]);
+
+    // Shrink statistic: p90 (nearest rank) of the newest four samples. With
+    // four samples that is the maximum, i.e. "any recent spike counts" -
+    // deliberately jumpier than the median, which still gates growth.
+    std::array<double, 4> recent{};
+    const std::size_t recentCount = std::min<size_t>(_historyCount, recent.size());
+    for (std::size_t i = 0; i < recentCount; ++i)
+        recent[i] = _history[(_historyPos + _history.size() - 1 - i) % _history.size()];
+    std::sort(recent.begin(), recent.begin() + recentCount);
+    const std::size_t rank = (recentCount * 9 + 9) / 10; // ceil(0.9 * count)
+    _shrinkMs = recentCount ? recent[std::min(rank, recentCount) - 1] : 0.0;
 }
 
 void BudgetController::refreshInteractiveBudget()

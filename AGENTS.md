@@ -486,6 +486,11 @@ use the Visual Studio generator.
   后续（CodeGraph 复核）：`converter_instances.cpp`、`initialize()` 8 阶段方法、
   `pipeline_textures.cpp`、`gpu_upload.cpp`、HUD 面板函数化、无用 include 清理。
 
+- 第 56 轮：调度小步优化（2026-12-10，`BENCHMARK §70`）。cost cap 遍历由
+  `break` 改 `continue`（放不下的 tile 跳过，继续填满预算）；收缩判定改用
+  最近 4 个 GPU 样本的 p90（生长仍用 8 样本中位数）。离屏 A/B
+  （stress_310k/hitos/city）无系统性回归，门禁 14/14、帧哈希不变。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

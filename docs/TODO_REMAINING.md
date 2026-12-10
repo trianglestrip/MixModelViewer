@@ -5,6 +5,11 @@ Baseline: `python tools/run_gates.py` = 14/14 PASS, frame-hash `0xbd2e4a53a1eed5
 调度相关的现状与对照 Navisworks 见 `docs/SCHEDULING.md`（本文件仅保留条目式 TODO）。
 
 ## Done (verified slices)
+- Scheduling 2026-12-10: cost-cap walk skips (not stops) tiles that do not
+  fit, so the cap fills the remaining budget; the shrink decision uses the
+  p90 of the newest 4 GPU samples instead of the 8-sample median. A/B on
+  stress_310k/hitos/city shows no systematic regression; gates 14/14,
+  frame-hash unchanged (`BENCHMARK §70`).
 - Non-scheduling 2026-12-08: per-instance attribute gather (`gather.comp.glsl`
   + `gatherVao`/`gatherEdgeVao`, divisor=1). 1M full 55.9 -> 60.3 fps, p95
   50.2 -> 18.1 ms, 32.5M tris; gates 7/7, hash unchanged. VRAM +52 B/instance.

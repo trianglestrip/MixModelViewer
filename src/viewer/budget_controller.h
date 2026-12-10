@@ -114,6 +114,11 @@ private:
     std::uint64_t _totalSamples = 0;
     double _lastSampleMs = 0.0;
     double _controllerMs = 0.0;
+    // Shrink-side statistic: p90 over the newest four samples. The median
+    // above drives growth and telemetry; shrinking reacts to the short
+    // window so a cost spike sheds budget within a few samples instead of
+    // waiting for it to dominate eight.
+    double _shrinkMs = 0.0;
 };
 
 } // namespace viewer

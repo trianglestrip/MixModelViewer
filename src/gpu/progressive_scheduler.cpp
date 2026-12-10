@@ -526,13 +526,15 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             if (_hasTileIoPending && tile < _tileIoPending.size() && _tileIoPending[tile])
                 cost += std::max(cost / 2u, 1u);
             // Sustained active-set cap: never let the working set exceed the
-            // GPU budget that keeps the target frame rate. The priority walk
-            // stops here (later tiles are less important), so the scene stays
-            // progressive instead of over-activating and dropping below 60fps.
+            // GPU budget that keeps the target frame rate. A tile that does
+            // not fit is skipped (not a hard stop): later tiles in priority
+            // order may be cheaper and still fit, so the cap fills the
+            // remaining budget instead of wasting it at the first oversized
+            // tile. The scene stays progressive either way.
             if (_activeCostCap > 0 && _activeCost + cost > _activeCostCap)
             {
                 capReached = true;
-                break;
+                continue;
             }
             _tileActivation[tile] = 1;
             if (tile < _tileActivatedCost.size()) _tileActivatedCost[tile] = cost;
