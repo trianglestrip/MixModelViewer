@@ -156,6 +156,7 @@ add_library(gpu_core STATIC
     src/gpu/pipeline_readback.cpp
     src/gpu/pipeline_effects.cpp
     src/gpu/pipeline_residency.cpp
+    src/gpu/pipeline_textures.cpp
     src/gpu/progressive_scheduler.cpp
     src/gpu/pick_target.cpp
     src/gpu/property_query.cpp
