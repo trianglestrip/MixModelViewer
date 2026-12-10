@@ -28,6 +28,7 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
                                     texturePools[0].pageSsbo, texturePools[1].pageSsbo,
                                     selectionSsbo,
                                     pickCountSsbo, pickCommandSsbo,
+                                    transparentOrderSsbo, transparentCmdSsbo,
                                     geometrySsbo, geomOffsetSsbo,
                                     tileSsbo, tileVisibleSsbo, tileActivationSsbo,
                                     proxySsbo, lodCountSsbo,
@@ -69,6 +70,7 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
     opaqueRuns.clear();
     geometryCenters.clear();
     pickCountSsbo = pickCommandSsbo = geometrySsbo = geomOffsetSsbo = 0;
+    transparentOrderSsbo = transparentCmdSsbo = 0;
     tileSsbo = tileVisibleSsbo = tileActivationSsbo = proxySsbo = lodCountSsbo = 0;
     cubeVao = cubePositionVbo = cubeNormalVbo = cubeEbo = 0;
     proxyListSsbo = 0;

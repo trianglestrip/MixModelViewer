@@ -492,6 +492,12 @@ use the Visual Studio generator.
   active 416,320 → 428,608（+3.0%），fps 持平；离屏
   （stress_310k/hitos/city）无系统性回归，门禁 14/14、帧哈希不变。
 
+- 第 57 轮：透明几何绘制合并（2026-12-10，`BENCHMARK §71`）。
+  `transparent_copy.comp.glsl` 把 `commands[order[j]]` 复制到 scratch 命令
+  缓冲，透明组从逐几何 MDI 改为 1 次 MDI；`drawCalls` 统计改为真实口径。
+  hitos 真实 MDI 204→84、draw 0.231→0.075 ms；ferrari 11→7、0.094→0.063 ms；
+  ferrari 帧哈希逐位不变，门禁 14/14。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

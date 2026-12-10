@@ -347,6 +347,9 @@ private:
         unsigned int reset = 0, tileCull = 0, cull = 0, draw = 0, pick = 0;
         // Post-cull instance gather (per-instance attribute draw path).
         unsigned int gather = 0;
+        // Transparent-pass command permutation (order[j] -> sorted commands).
+        unsigned int transparentCopy = 0;
+        int uTransparentCopyCount = -1;
         int uGatherChunkSize = -1, uGatherChunkCount = -1, uGatherInstanceCount = -1;
         int uGatherInstancesRef = -1, uGatherPageTableRef = -1, uGatherUseBindless = -1;
         int uGatherRescueCountBase = -1;
@@ -497,6 +500,9 @@ private:
     float _transparentSortEye[3] = {0.0f, 0.0f, 0.0f};
     float _transparentSortRadius = 0.0f;
     bool _transparentSortValid = false;
+    // The order SSBO mirrors _transparentOrder; re-uploaded only after a
+    // re-sort (the order buffer feeds the command permutation compute pass).
+    bool _transparentOrderDirty = true;
     bool _edgesEnabled = false;
     DisplayMode _displayMode = DisplayMode::Shaded;
     bool _hizReady = false;
@@ -531,8 +537,10 @@ private:
     unsigned int _tileCullProgram = 0;
     unsigned int _cullProgram = 0;
     unsigned int _gatherProgram = 0;
+    unsigned int _transparentCopyProgram = 0;
     unsigned int _drawProgram = 0;
     unsigned int _pickProgram = 0;
+    int _uTransparentCopyCount = -1;
     int _uGatherChunkSize = -1, _uGatherChunkCount = -1, _uGatherInstanceCount = -1;
     int _uGatherInstancesRef = -1, _uGatherPageTableRef = -1, _uGatherUseBindless = -1;
     int _uGatherRescueCountBase = -1;

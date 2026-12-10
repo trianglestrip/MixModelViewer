@@ -277,6 +277,16 @@ static void uploadCommandRing(osg::GLExtensions* g, UploadedBuffers* out,
     out->pickCommandSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
                                        pickCommands.size() * sizeof(DrawElementsIndirectCommand),
                                        pickCommands.empty() ? nullptr : pickCommands.data(), GL_DYNAMIC_DRAW);
+
+    // Transparent-pass permutation: one order entry per geometry (only the
+    // transparent ones are used) and a scratch command list of the same size
+    // as the main one. Both are filled by the transparent copy compute pass.
+    out->transparentOrderSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                            std::max<size_t>(1, geometryCount) * sizeof(uint32_t),
+                                            nullptr, GL_DYNAMIC_DRAW);
+    out->transparentCmdSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                          commands.size() * sizeof(DrawElementsIndirectCommand),
+                                          nullptr, GL_DYNAMIC_DRAW);
 }
 
 // Geometry/tile tables the cull and draw shaders read every frame.

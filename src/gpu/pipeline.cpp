@@ -97,6 +97,7 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     if (!compute("tile_cull.comp.glsl", &s.tileCull)) return false;
     if (!compute("cull.comp.glsl", &s.cull)) return false;
     if (!compute("gather.comp.glsl", &s.gather)) return false;
+    if (!compute("transparent_copy.comp.glsl", &s.transparentCopy)) return false;
 
     unsigned int vertShader = 0;
     if (!compile(GL_VERTEX_SHADER, "instance.vert.glsl", &vertShader)) return false;
@@ -115,8 +116,7 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     if (!draw(ssaoVert, "ssao_quad.frag.glsl", &s.ssaoQuad)) return false;
     if (!draw(ssaoVert, "taa.frag.glsl", &s.taa)) return false;
 
-    s.uHizDepth = uniformLocation(g, s.hizInit, "uDepth");
-    s.uHizOut = uniformLocation(g, s.hizInit, "uOut");
+    s.uHizDepth = uniformLocation(g, s.hizInit, "uDepth");    s.uHizOut = uniformLocation(g, s.hizInit, "uOut");
     s.uHizSize = uniformLocation(g, s.hizInit, "uSize");
     s.uHizSrc = uniformLocation(g, s.hizReduce, "uSrc");
     s.uHizSrcSize = uniformLocation(g, s.hizReduce, "uSrcSize");
@@ -188,6 +188,7 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
         {s.gather, "uPageTablePtr", &s.uGatherPageTableRef},
         {s.gather, "uUseBindlessBuffers", &s.uGatherUseBindless},
         {s.gather, "uRescueCountBase", &s.uGatherRescueCountBase},
+        {s.transparentCopy, "uCount", &s.uTransparentCopyCount},
         {s.draw, "uUseInstanceAttributes", &s.uUseInstanceAttributesDraw},
         {s.pick, "uUseInstanceAttributes", &s.uUseInstanceAttributesPick},
         {s.draw, "uCameraPos", &s.uCameraPos},
@@ -292,6 +293,7 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _tileCullProgram = s.tileCull;
         _cullProgram = s.cull;
         _gatherProgram = s.gather;
+        _transparentCopyProgram = s.transparentCopy;
         _drawProgram = s.draw;
         _pickProgram = s.pick;
         // Uniform locations copied from the shared programs by table
@@ -333,6 +335,7 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
             {&Pipeline::_uGatherPageTableRef, &SharedPrograms::uGatherPageTableRef},
             {&Pipeline::_uGatherUseBindless, &SharedPrograms::uGatherUseBindless},
             {&Pipeline::_uGatherRescueCountBase, &SharedPrograms::uGatherRescueCountBase},
+            {&Pipeline::_uTransparentCopyCount, &SharedPrograms::uTransparentCopyCount},
             {&Pipeline::_uUseInstanceAttributesDraw, &SharedPrograms::uUseInstanceAttributesDraw},
             {&Pipeline::_uUseInstanceAttributesPick, &SharedPrograms::uUseInstanceAttributesPick},
             {&Pipeline::_uViewProjPick, &SharedPrograms::uViewProjPick},
@@ -935,10 +938,22 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     }
 
     const auto t3 = std::chrono::high_resolution_clock::now();
-    _stats.drawCalls = 1 + (edgesDrawn ? 1 : 0) + (proxyDrawn ? 1 : 0) +
-        (twoPassTransparent
-             ? static_cast<int>(_buffers.transparentGeometries.size()) * (rescueDrawn ? 2 : 1)
-             : 0);
+    // Actual MDI count: the opaque pass issues one multi-draw per opaque run
+    // (a single full-range draw when there is no two-pass transparency), the
+    // transparent pass is one permuted multi-draw (plus per-geometry rescue
+    // draws when the opt-in rescue segment is active).
+    int drawCalls = twoPassTransparent
+        ? static_cast<int>(_buffers.opaqueRuns.size())
+        : 1;
+    if (edgesDrawn) ++drawCalls;
+    if (proxyDrawn) ++drawCalls;
+    if (twoPassTransparent)
+    {
+        ++drawCalls;
+        if (rescueDrawn)
+            drawCalls += static_cast<int>(_buffers.transparentGeometries.size());
+    }
+    _stats.drawCalls = static_cast<uint32_t>(std::max(drawCalls, 1));
     _stats.cullMs = std::chrono::duration<float, std::milli>(t2 - t1).count();
     _stats.drawMs = std::chrono::duration<float, std::milli>(t3 - t2).count();
 

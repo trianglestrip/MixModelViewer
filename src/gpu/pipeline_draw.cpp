@@ -245,14 +245,39 @@ void Pipeline::drawTransparentPass(osg::GLExtensions* g, int slot, const float c
             _transparentSortEye[1] = cameraPos[1];
             _transparentSortEye[2] = cameraPos[2];
             _transparentSortValid = true;
+            _transparentOrderDirty = true;
         }
+        // Build the far-to-near command permutation: a tiny compute pass
+        // copies commands[order[j]] into the scratch command buffer, so the
+        // whole transparent set is ONE multi-draw instead of one per
+        // geometry. The order buffer is re-uploaded only when the distance
+        // sort was rebuilt.
+        const size_t transparentCount = _transparentOrder.size();
+        if (_transparentOrderDirty && transparentCount > 0)
+        {
+            g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, _buffers.transparentOrderSsbo);
+            g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                               static_cast<GLsizeiptr>(transparentCount * sizeof(uint32_t)),
+                               _transparentOrder.data());
+            g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+            _transparentOrderDirty = false;
+        }
+        g->glUseProgram(_transparentCopyProgram);
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, _buffers.commandSsbo[slot]);
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, _buffers.transparentOrderSsbo);
+        g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, _buffers.transparentCmdSsbo);
+        if (_uTransparentCopyCount >= 0)
+            g->glUniform1ui(_uTransparentCopyCount, static_cast<GLuint>(transparentCount));
+        g->glDispatchCompute(static_cast<GLuint>((transparentCount + 63) / 64), 1, 1);
+        g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
+
         g->glUseProgram(_drawProgram);
         g->glBindVertexArray(gatherDraw ? _buffers.gatherVao : _buffers.vao);
         if (_uUseInstanceAttributesDraw >= 0)
             g->glUniform1i(_uUseInstanceAttributesDraw, gatherDraw ? 1 : 0);
         if (_uProxyDraw >= 0) g->glUniform1i(_uProxyDraw, -1);
         if (_uEdgeMode >= 0) g->glUniform1i(_uEdgeMode, 0);
-        g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.commandSsbo[slot]);
+        g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.transparentCmdSsbo);
         // Compute passes above (rescue cull/gather, Hi-Z) rebound SSBO and
         // texture units; restore the draw bindings before blending.
         bindDrawBuffers(g);
@@ -260,20 +285,22 @@ void Pipeline::drawTransparentPass(osg::GLExtensions* g, int slot, const float c
         sceneBlendFunc(mrtIndexedBlend, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         ::glDepthMask(GL_FALSE);
         if (wireframe) ::glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
-        const size_t rescueBase = _buffers.rescueTriangleCommandIndex();
-        for (const uint32_t geom : _transparentOrder)
+        g->glMultiDrawElementsIndirect(
+            GL_TRIANGLES, GL_UNSIGNED_INT, nullptr,
+            static_cast<GLsizei>(transparentCount),
+            static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+        if (rescueDrawn)
         {
-            // Geometries with no instances would issue an empty MDI; skip.
-            if (geom < _buffers.geometryCapacity.size() &&
-                _buffers.geometryCapacity[geom] == 0)
-                continue;
-            g->glMultiDrawElementsIndirect(
-                GL_TRIANGLES, GL_UNSIGNED_INT,
-                reinterpret_cast<const void*>(
-                    static_cast<size_t>(geom) * sizeof(DrawElementsIndirectCommand)),
-                1, static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
-            if (rescueDrawn)
+            // The rescue segment stays per-geometry (opt-in): its commands
+            // are not part of the permutation above.
+            const size_t rescueBase = _buffers.rescueTriangleCommandIndex();
+            g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.commandSsbo[slot]);
+            for (const uint32_t geom : _transparentOrder)
             {
+                // Geometries with no instances would issue an empty MDI; skip.
+                if (geom < _buffers.geometryCapacity.size() &&
+                    _buffers.geometryCapacity[geom] == 0)
+                    continue;
                 g->glMultiDrawElementsIndirect(
                     GL_TRIANGLES, GL_UNSIGNED_INT,
                     reinterpret_cast<const void*>(

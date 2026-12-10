@@ -157,6 +157,14 @@ struct UploadedBuffers
     unsigned int pickCountSsbo = 0;
     unsigned int pickCommandSsbo = 0;
 
+    // Transparent-pass command permutation. The cull pass writes commands in
+    // geometry order; the transparent pass must draw them far-to-near, so a
+    // small compute pass copies commands[order[j]] into transparentCmdSsbo and
+    // the whole transparent set goes out as one multi-draw. The order buffer
+    // is re-uploaded only when the distance sort is rebuilt.
+    unsigned int transparentOrderSsbo = 0;
+    unsigned int transparentCmdSsbo = 0;
+
     unsigned int geometrySsbo = 0;
     unsigned int geomOffsetSsbo = 0;
     size_t geometryCount = 0;

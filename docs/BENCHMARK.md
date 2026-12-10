@@ -2971,6 +2971,20 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
 
   结论：无系统性回归。1M 合成资产（`stress_310k.fbx --instances 1000000 --tile-size 512`，1954 tiles、12M 实例化三角形、247.4 MB）上 cost cap 真正生效（cap 1.19M / total 2.0M）：新遍历在同一帧时间内多激活 **12,288 个实例（+3.0%）**，即原先在第一个放不下的 tile 处被浪费的预算被填回。p95 50 ms、swap 占 80.6% 仍是本机 Present 受限的尾部，不由调度决定。310k/hitos/city 的差异在本机噪声内。
 - 验证：`tools/run_gates.py` 14/14、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 不变。
-- 本轮未做（有理由）：子 tile 激活（激活掩码是 per-tile，需改 cull 输入与格式，风险高）；预算单位统一（`budgetFor()` 实例单位与 cost cap 三角形成本单位混用，属语义变更，无测量支撑前不动）；分层/增量 tile 结构（本地最大 1954 tiles，排序 0.04 ms/帧，暂无收益）；透明几何 draw call 合并（hitos 122 calls，但 render 仅 0.31 ms 而 swap 3.9 ms，Present 受限，合并的收益不可测）；gather 记录压缩（48 B→约 32 B 主要是 VRAM 收益，本机 1M 时 gl-buffer 111 MB、2 GB 卡不紧张）。大资产驻留压测与内嵌纹理提取仍缺资产/解码器。
+- 本轮未做（有理由）：子 tile 激活（激活掩码是 per-tile，需改 cull 输入与格式，风险高）；预算单位统一（`budgetFor()` 实例单位与 cost cap 三角形成本单位混用，属语义变更，无测量支撑前不动）；分层/增量 tile 结构（本地最大 1954 tiles，排序 0.04 ms/帧，暂无收益）；gather 记录压缩（48 B→约 32 B 主要是 VRAM 收益，且四元数压缩有损会改变帧哈希基线）。大资产驻留压测与内嵌纹理提取仍缺资产/解码器。
+
+## 71. 2026-12-10：透明几何绘制合并（GPU 命令置换）
+
+- 背景：透明两趟绘制按几何中心远到近**逐几何**发 MDI。`hitos_hospital` 有 121 个透明几何（1683 几何中），`ferrari` 5 个。旧 `FrameStats.drawCalls` 是公式估算（不透明段恒记 1），并不反映真实 MDI 数。
+- 实现：新增 `shaders/transparent_copy.comp.glsl` 计算通道，把 `commands[order[j]]` 复制到 scratch 命令缓冲（`transparentCmdSsbo`）；`order` 只在距离排序重建时经 `glBufferSubData` 上传（`_transparentOrderDirty`），随后整组透明几何用**一次** `glMultiDrawElementsIndirect` 画出（`glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT|GL_COMMAND_BARRIER_BIT)` 保证与剔除写入的顺序）。救援段（可选、默认关）保持逐几何绘制。
+- `FrameStats.drawCalls` 改为真实口径：不透明 run 数（无两趟时 1）+ 边 + 代理 + 透明 1 次（+ 救援逐几何）。
+- 结果（离屏，同机 MX550；真实 MDI 数由 run 数 + 几何数计算）：
+
+| 资产 | 透明几何 | 真实 MDI 前→后 | draw ms 前→后 | fps 前→后 | p95 ms 前→后 |
+|---|---:|---:|---:|---:|---:|
+| big/hitos_hospital | 121 | 204 → 84 | 0.231 → 0.075 | 458.6 → 1122.7 | 3.246 → 1.388 |
+| ferrari | 5 | 11 → 7 | 0.094 → 0.063 | 335.8 → 846.3 | 4.476 → 1.576 |
+
+- 正确性：ferrari 帧哈希逐位不变（depth `0xd682b5546839de6a`、color `0x4774e9f49cd50a37`），说明置换后的绘制顺序与命令内容完全一致；门禁 14/14。
 
 
