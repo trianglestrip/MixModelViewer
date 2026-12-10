@@ -106,87 +106,8 @@ namespace {
 
 } // namespace
 
-int main(int argc, char** argv)
+int viewer::ViewerApp::initialize()
 {
-    // Diagnostics are printed to stdout while the GUI runs; force unbuffered
-    // so redirected logs (or a console) show events immediately instead of
-    // being lost when the process is killed.
-    std::setvbuf(stdout, nullptr, _IONBF, 0);
-    if (argc == 2 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0))
-    {
-        printUsage();
-        return 0;
-    }
-
-    const int width = 1280, height = 720;
-    // All optimization switches come from one generated config; no module
-    // reads argv, and the frame loop never sets another module's enabled flag.
-    viewer::ViewerApp app;
-    auto& features = app.features;
-    auto& bus = app.bus;
-    auto& budgetController = app.budgetController;
-    auto& schedTelemetry = app.schedTelemetry;
-    auto& featureConnections = app.featureConnections;
-    // Command-line options live in CliOptions (cli_options.h); the aliases
-    // below keep their historical local names for the rest of main().
-    viewer::CliOptions& opt = app;
-    viewer::parseCliOptions(argc, argv, opt, features);
-    auto& modelPath = opt.modelPath;
-    auto& benchmarkSeconds = opt.benchmarkSeconds;
-    auto& benchmarkFrames = opt.benchmarkFrames;
-    auto& allTiles = opt.allTiles;
-    auto& pickTest = opt.pickTest;
-    auto& validate = opt.validate;
-    auto& isolateTest = opt.isolateTest;
-    auto& ssaoTest = opt.ssaoTest;
-    auto& orbitDistanceScale = opt.orbitDistanceScale;
-    auto& orbitPitch = opt.orbitPitch;
-    auto& hudFontSize = opt.hudFontSize;
-    auto& pickX = opt.pickX;
-    auto& pickY = opt.pickY;
-    auto& profileLogPath = opt.profileLogPath;
-    auto& pbrRoughness = opt.pbrRoughness;
-    auto& pbrMetalness = opt.pbrMetalness;
-    auto& displayMode = opt.displayMode;
-    auto& backgroundColor = opt.backgroundColor;
-    auto& lightDirection = opt.lightDirection;
-    auto& lightIntensity = opt.lightIntensity;
-    auto& switchToPath = opt.switchToPath;
-    auto& switchAfterSec = opt.switchAfterSec;
-    auto& selectName = opt.selectName;
-    auto& selectNameTest = opt.selectNameTest;
-    auto& selectNodeId = opt.selectNodeId;
-    auto& selectNodeTest = opt.selectNodeTest;
-    auto& sceneGraphTest = opt.sceneGraphTest;
-    auto& nodeOpsTest = opt.nodeOpsTest;
-    auto& hideNodeId = opt.hideNodeId;
-    auto& isolateNodeId = opt.isolateNodeId;
-    auto& vramBudgetMb = opt.vramBudgetMb;
-    auto& vramBudgetAuto = opt.vramBudgetAuto;
-    auto& offscreenTargets = opt.offscreenTargets;
-    auto& depthPrepass = opt.depthPrepass;
-    auto& hardMaxActive = opt.hardMaxActive;
-    auto& costBudget = opt.costBudget;
-    auto& costCap = opt.costCap;
-    auto& mrtEnabled = opt.mrtEnabled;
-    auto& instancePoolSlots = opt.instancePoolSlots;
-    auto& chunkLoadBudget = opt.chunkLoadBudget;
-    auto& instResidencyTest = opt.instResidencyTest;
-    auto& geomResidencyTest = opt.geomResidencyTest;
-    auto& geomSlabSlots = opt.geomSlabSlots;
-    auto& geomSlabChunkGeoms = opt.geomSlabChunkGeoms;
-    auto& hizRetest = opt.hizRetest;
-    auto& hizRetestMax = opt.hizRetestMax;
-    auto& hizRescue = opt.hizRescue;
-    auto& offscreen = opt.offscreen;
-    auto& deferUpload = opt.deferUpload;
-    auto& hudPinned = opt.hudPinned;
-    auto& occlusionRescueFrames = opt.occlusionRescueFrames;
-    auto& evictCooldownFrames = opt.evictCooldownFrames;
-    auto& taaEnabled = opt.taaEnabled;
-    using viewer::halton;
-    int taaFrameIndex = 0;
-    float taaPrevJitterUv[2] = {0.0f, 0.0f};
     // Absolute path of the executable dir; models are scanned relative to the
     // executable location, so nothing depends on the current working
     // directory. Asset root candidates cover every output layout: bin/
@@ -194,9 +115,7 @@ int main(int argc, char** argv)
     // above it), build/Release (in-tree run), and a portable exeDir/assets.
     char exePath[MAX_PATH] = {};
     GetModuleFileNameA(nullptr, exePath, MAX_PATH);
-    app.exeDir = std::filesystem::path(exePath).parent_path().string();
-    const std::string& exeDir = app.exeDir;
-    std::string& repoAssets = app.repoAssets;
+    exeDir = std::filesystem::path(exePath).parent_path().string();
     {
         const std::filesystem::path exe = std::filesystem::path(exeDir);
         const std::string candidates[] = {
@@ -227,7 +146,7 @@ int main(int argc, char** argv)
     {
         std::printf("[fvm_viewer] input is FBX, converting with fbx2fvm...\n");
         const std::string absInput = std::filesystem::absolute(modelPath).lexically_normal().string();
-        const std::string converted = app.convertFbx(absInput);
+        const std::string converted = convertFbx(absInput);
         if (converted.empty())
         {
             pauseIfInteractive();
@@ -241,7 +160,6 @@ int main(int argc, char** argv)
     // argument the viewer starts empty and the Files panel drives the first
     // load (see loadModel below, which rebuilds everything lazily).
     const auto tLoad0 = std::chrono::high_resolution_clock::now();
-    auto& model = app.model;
     std::string errorText;
     if (!modelPath.empty() && !model.open(modelPath, &errorText))
     {
@@ -283,7 +201,7 @@ int main(int argc, char** argv)
     if (features.is(viewer::Feature::Msaa))
         traits->samples = features.msaaSamples;
 
-    osg::ref_ptr<osg::GraphicsContext> gc =
+    gc =
         osg::GraphicsContext::createGraphicsContext(traits.get());
     if (!gc.valid())
     {
@@ -299,8 +217,7 @@ int main(int argc, char** argv)
         return 4;
     }
     osg::RenderInfo ri(gc->getState(), nullptr);
-    app.g = gpu::gl(ri);
-    auto*& g = app.g;
+    g = gpu::gl(ri);
     if (!g || !g->glMultiDrawElementsIndirect || !g->glDispatchCompute)
     {
         std::fprintf(stderr, "[fvm_viewer] GL 4.6 entry points unavailable\n");
@@ -320,7 +237,6 @@ int main(int argc, char** argv)
     //   FrameHash - glReadPixels of multisampled depth is not comparable.
     // Rather than silently degrade, both are switched off with a message when
     // MSAA is really active (the flags stay usable without --msaa).
-    auto& grantedSamples = app.grantedSamples;
     ::glGetIntegerv(GL_SAMPLES, &grantedSamples);
     if (features.is(viewer::Feature::Msaa))
     {
@@ -369,13 +285,11 @@ int main(int argc, char** argv)
     }
 
     // --- ImGui: Win32 backend hooked into the OSG-created window -------------
-    auto& hwnd = app.hwnd;
     if (osgViewer::GraphicsWindowWin32* win32 =
             dynamic_cast<osgViewer::GraphicsWindowWin32*>(gc.get()))
     {
         hwnd = win32->getHWND();
     }
-    auto& hudReady = app.hudReady;
     // --offscreen has no visible window and no input pump: skip the HUD
     // entirely (its Win32 backend also expects the window proc chain).
     if (hwnd && !offscreen)
@@ -406,36 +320,31 @@ int main(int argc, char** argv)
     // (a negative scale flips the screen-space winding of the shared
     // geometry, which one per-scene GL cull mode cannot express).
     // --no-backface always wins, for A/B benchmarking.
-    auto& backfaceCulling = app.backfaceCulling;
     // Lazy model-linked objects: with no model at startup they stay null and
     // the Files panel drives the first loadModel(), which builds everything.
     if (model.instanceCount() > 0)
-        app.updateCullState(model);
+        updateCullState(model);
 
-    auto& pipeline = app.pipeline;
-    auto& scheduler = app.scheduler;
-    auto& properties = app.properties;
     // Sustained active-set cost cap (instance-equivalent units). Derived from
     // the measured GPU draw time: grows while the frame has headroom, shrinks
     // when the draw leaves the target-fps deadzone. 0 = recompute on the next
     // frame (model reload).
-    auto& activeCostCap = app.activeCostCap;
     // Shared by CLI startup and the deferred HUD model load; previously the
     // same six lines existed twice and the second copy forgot a setter.
 
-    if (model.instanceCount() > 0 && !app.createModelObjects(&errorText))
+    if (model.instanceCount() > 0 && !createModelObjects(&errorText))
     {
         std::fprintf(stderr, "[fvm_viewer] pipeline init failed: %s\n",
                      errorText.empty() ? "(no message)" : errorText.c_str());
         pauseIfInteractive();
         return 5;
     }
-    app.applyVramBudget(g);
+    applyVramBudget(g);
 
     // One config snapshot reconfigures every module. No per-frame setters and
     // no duplicated setup at the model-load site below.
     featureConnections.push_back(bus.configChanged.connect(
-        [&app](const viewer::FeatureConfig& cfg) { app.applyFeatureConfig(cfg); }));
+        [this](const viewer::FeatureConfig& cfg) { applyFeatureConfig(cfg); }));
     featureConnections.push_back(bus.gpuSample.connect(
         [&](const viewer::GpuSampleEvent& e) { budgetController.onGpuSample(e); }));
     featureConnections.push_back(bus.cameraJump.connect(
@@ -444,7 +353,6 @@ int main(int argc, char** argv)
 
     // Pick target is model-independent (an FBO), so it is created up front
     // even for an empty start.
-    auto& pickTarget = app.pickTarget;
     if (!pickTarget.initialize(g, width, height, &errorText))
     {
         std::fprintf(stderr, "[fvm_viewer] pick target failed: %s\n", errorText.c_str());
@@ -452,23 +360,20 @@ int main(int argc, char** argv)
         return 6;
     }
 
-    app.center = {
+    center = {
         (model.header().min[0] + model.header().max[0]) * 0.5f,
         (model.header().min[1] + model.header().max[1]) * 0.5f,
         (model.header().min[2] + model.header().max[2]) * 0.5f
     };
-    const auto& center = app.center;
     // Mutable: an empty start has radius 0, and loadModel() (HUD click)
     // refocuses the camera and recomputes these so the far plane covers the
     // newly loaded model. Keeping them const left far=100 and culled it away
     // (visible=0 after a click, while a command-line load showed everything).
-    float& radius = app.radius;
     radius = 0.5f * std::sqrt(
         (model.header().max[0] - model.header().min[0]) * (model.header().max[0] - model.header().min[0]) +
         (model.header().max[1] - model.header().min[1]) * (model.header().max[1] - model.header().min[1]) +
         (model.header().max[2] - model.header().min[2]) * (model.header().max[2] - model.header().min[2]));
 
-    auto& camera = app.camera;
     camera.focus = center;
     camera.pivot = center;
     camera.pitch = orbitPitch;
@@ -484,72 +389,41 @@ int main(int argc, char** argv)
             ? std::max(fit * orbitDistanceScale, 1.0f)
             : 10.0f;
     }
-    float& minDistance = app.minDistance;
     minDistance = std::max(radius * 0.01f, 0.001f);
     // Bounds-center refocus target: F snaps the orbit pivot back to the
     // loaded model's center at the default framing distance (pan can carry
     // the camera far away, and loadModel() keeps these in sync on reload).
-    auto& modelCenter = app.modelCenter;
     modelCenter = center;
-    float& modelDefaultDistance = app.modelDefaultDistance;
     modelDefaultDistance = camera.distance;
-    auto& selectedId = app.selectedId;
     // Multi-select (roadmap P1): one uint per instance, uploaded on change.
     // selectedId remains "last picked" for the property panel/HUD; the mask
     // is the multi-selection truth used for the tint and isolate mode.
-    auto& selectionMask = app.selectionMask;
-    auto& selectionCount = app.selectionCount;
-    auto& isolateMode = app.isolateMode;
     // Ctrl held when the current press started: click toggles membership
     // instead of replacing the set (captured at PUSH because the release
     // event may arrive with different modifiers).
-    auto& pressAdditive = app.pressAdditive;
-    auto& dragging = app.dragging;
     // Button held when the drag started (OSG button mask). MMB drag pans,
     // everything else orbits. A LEFT press sets the orbit centre at the
     // pressed point; only a completed click (press+release within 3 px)
     // commits the selection highlight, so drags never touch it.
-    auto& dragButtonMask = app.dragButtonMask;
-    auto& lastX = app.lastX;
-    auto& lastY = app.lastY;
-    auto& pressX = app.pressX;
-    auto& pressY = app.pressY;
-    auto& gestureMoved = app.gestureMoved;
     // Instance encoded+1 under the press point (0 = miss). Committed as the
     // selection on RELEASE only when the gesture was a click.
-    auto& pressEncoded = app.pressEncoded;
     // Shift+LMB drag rectangle selection (CPU projected AABB centers).
-    auto& boxSelecting = app.boxSelecting;
-    auto& boxAdditive = app.boxAdditive;
-    auto& boxX0 = app.boxX0;
-    auto& boxY0 = app.boxY0;
-    auto& boxX1 = app.boxX1;
-    auto& boxY1 = app.boxY1;
-    auto& done = app.done;
     // Non-zero when a headless gate (--validate / --pick-test) fails, so
     // scripts and CI can trust the exit status instead of scraping text.
-    auto& exitCode = app.exitCode;
 
     // Cached for the Statistics panel. Mutable because the modelLoaded slot
     // recomputes it after a HUD reload (a const copy used to go stale).
-    auto& modelStats = app.modelStats;
     modelStats = computeModelStats(model);
 
     // All adaptive-budget state now lives in BudgetController; the frame loop
     // only feeds it GPU samples and reads the budget back. Interaction timing
     // stays here because it belongs to input, not to the controller.
-    auto& lastInputTime = app.lastInputTime;
-    constexpr int kInteractiveMs = 300;
     // Alternating-frame counter for the Hi-Z frame-budget slicing below.
-    auto& hizSliceCounter = app.hizSliceCounter;
 
 
     // UI-facing events: producers (pick, HUD reload, conversion poll) emit
     // and slots wired further down react. Single-threaded by design; the
     // whole viewer loop runs on the main thread.
-    auto& modelLoaded = app.modelLoaded;
-    auto& conversionFinished = app.conversionFinished;
-    auto& instancePicked = app.instancePicked;
 
     // Selection commit shared by the interactive click and the headless
     // pick test. additive=false replaces the whole set (Navisworks "select");
@@ -569,24 +443,65 @@ int main(int argc, char** argv)
 
     osgViewer::GraphicsWindow* window =
         dynamic_cast<osgViewer::GraphicsWindow*>(gc.get());
-    app.events = window ? window->getEventQueue() : nullptr;
-    auto*& events = app.events;
+    events = window ? window->getEventQueue() : nullptr;
 
 
     // --- Model reload / conversion (HUD file list) ---------------------------
-    auto& fvmFiles = app.fvmFiles;
-    auto& fbxFiles = app.fbxFiles;
-    app.refreshFileLists();
+    refreshFileLists();
 
-    auto& convertJob = app.convertJob;
 
     // Reload the pipeline against a different file. Everything that holds a
     // model reference is rebuilt in dependency order.
 
-    const auto benchStart = std::chrono::high_resolution_clock::now();
-    auto& frameTimes = app.frameTimes;
-    auto& frameIndex = app.frameIndex;
 
+    // HUD draw-data vertex count of the last built ImGui frame (0 = no
+    // visible windows); printed by the 1 Hz summary for diagnosis.
+    // Hoisted out of the frame loop so the validation pass can replay the
+    // last camera setup.
+    eyePos = center;
+    // Scratch buffer for the per-frame tile-visibility poll: the scheduler
+    // copies the data, so one buffer serves every frame.
+    // Scratch buffer for the IO-pending hint (cost model: instance chunks
+    // not resident). Filled only in cost-weighted mode.
+
+    // Number of completed profiled frames (one endFrame() per iteration).
+
+    // Slot wiring lives in ViewerApp::connectSlots() (called below); the
+    // Connection handles are kept in _slotConnections for the whole
+    // program duration, since an earlier scope exit would RAII-disconnect
+    // the slots while the frame loop still needs them.
+    // HUD clicks must not rebuild the GPU pipeline inline: doing GL work in
+    // the middle of ImGui's frame construction stalls the window (the old
+    // "select an FVM and it freezes" bug). Instead the click only publishes
+    // a path; the frame loop consumes it at a safe point below, before any
+    // drawing, so the load never interleaves with ImGui/OSG state.
+    // The request slot is drained at the top of the frame, so testing
+    // loadRequestPath.empty() in the HUD (drawn later that same frame) always
+    // saw an empty string and the "loading" hint never appeared. Keep a
+    // separate latch that is set when the request is queued and cleared only
+    // after loadModel has finished, so the user gets visible feedback.
+
+    // All signal subscriptions (modelLoaded/conversionFinished/
+    // instancePicked/selectionChanged/visibility/load-requested) live in
+    // ViewerApp::connectSlots(); connections are kept in _slotConnections.
+    connectSlots();
+
+    if (!profileLogPath.empty())
+        fvm::profile::enableFrameLog(true);
+
+    // --switch-to test hook: after the delay, queue the model through the
+    // exact same path the HUD Selectable click uses (requestModelLoad), so a
+    // headless run validates click-to-load timing without GUI input.
+
+
+    return 0;
+}
+
+void viewer::ViewerApp::run()
+{
+    using viewer::halton;
+    constexpr int kInteractiveMs = 300;
+    const auto benchStart = std::chrono::high_resolution_clock::now();
     // Scripted camera motion (--motion-test): deterministic phases so the
     // scheduling log can be compared across runs. Timings, in seconds from
     // the first frame: settle 0-2, orbit 2-6 (180 deg), idle 6-8, pitch 8-10,
@@ -600,60 +515,8 @@ int main(int argc, char** argv)
     // the burst window and its ramp-down.
     float jumpPrevEye[3] = {0, 0, 0};
     bool jumpPrevValid = false;
-    auto& lastFrameVisible = app.lastFrameVisible;
-    auto& hudAccum = app.hudAccum;
-    // HUD draw-data vertex count of the last built ImGui frame (0 = no
-    // visible windows); printed by the 1 Hz summary for diagnosis.
-    auto& lastImGuiVtx = app.lastImGuiVtx;
-    // Hoisted out of the frame loop so the validation pass can replay the
-    // last camera setup.
-    auto& view = app.view;
-    auto& proj = app.proj;
-    auto& viewProj = app.viewProj;
-    auto& frustum = app.frustum;
-    auto& eyePos = app.eyePos;
-    eyePos = center;
-    // Scratch buffer for the per-frame tile-visibility poll: the scheduler
-    // copies the data, so one buffer serves every frame.
     std::vector<uint8_t> tileMask;
-    // Scratch buffer for the IO-pending hint (cost model: instance chunks
-    // not resident). Filled only in cost-weighted mode.
     std::vector<uint8_t> tileIoPending;
-
-    // Number of completed profiled frames (one endFrame() per iteration).
-    auto& profileFrames = app.profileFrames;
-
-    // Slot wiring lives in ViewerApp::connectSlots() (called below); the
-    // Connection handles are kept in app._slotConnections for the whole
-    // program duration, since an earlier scope exit would RAII-disconnect
-    // the slots while the frame loop still needs them.
-    // HUD clicks must not rebuild the GPU pipeline inline: doing GL work in
-    // the middle of ImGui's frame construction stalls the window (the old
-    // "select an FVM and it freezes" bug). Instead the click only publishes
-    // a path; the frame loop consumes it at a safe point below, before any
-    // drawing, so the load never interleaves with ImGui/OSG state.
-    auto& loadRequestMutex = app.loadRequestMutex;
-    auto& loadRequestPath = app.loadRequestPath;
-    // The request slot is drained at the top of the frame, so testing
-    // loadRequestPath.empty() in the HUD (drawn later that same frame) always
-    // saw an empty string and the "loading" hint never appeared. Keep a
-    // separate latch that is set when the request is queued and cleared only
-    // after loadModel has finished, so the user gets visible feedback.
-    auto& loadInProgress = app.loadInProgress;
-    auto& loadArmed = app.loadArmed; // request has spent one frame showing the hint
-    auto& clearLoadLatchNextFrame = app.clearLoadLatchNextFrame;
-
-    // All signal subscriptions (modelLoaded/conversionFinished/
-    // instancePicked/selectionChanged/visibility/load-requested) live in
-    // ViewerApp::connectSlots(); connections are kept in app._slotConnections.
-    app.connectSlots();
-
-    if (!profileLogPath.empty())
-        fvm::profile::enableFrameLog(true);
-
-    // --switch-to test hook: after the delay, queue the model through the
-    // exact same path the HUD Selectable click uses (requestModelLoad), so a
-    // headless run validates click-to-load timing without GUI input.
     bool switchTriggered = false;
     const auto loopStart = std::chrono::high_resolution_clock::now();
 
@@ -669,13 +532,13 @@ int main(int argc, char** argv)
                 switchTriggered = true;
                 std::printf("[switch-to] t=%.2fs queueing %s (infinite budget for load)\n",
                             elapsed, switchToPath.c_str());
-                app.modelLoadRequested.emit(switchToPath);
+                modelLoadRequested.emit(switchToPath);
             }
         }
         const auto frameStart = std::chrono::high_resolution_clock::now();
         {
             FVM_SCOPED_TIMER("events");
-            app.processEvents();
+            processEvents();
         }
         gc->makeCurrent();
 
@@ -700,8 +563,8 @@ int main(int argc, char** argv)
                     loadArmed = true;        // frame 1: hint drawn, no GL work
                 else
                 {
-                    app.takeLoadRequest();       // frame 2: drain and load
-                    app.loadModel(requested);
+                    takeLoadRequest();       // frame 2: drain and load
+                    loadModel(requested);
                     clearLoadLatchNextFrame = true;
                 }
             }
@@ -977,7 +840,7 @@ int main(int argc, char** argv)
             }
         }
 
-        app.drawHud();
+        drawHud();
 
         {
             FVM_SCOPED_TIMER("swap");
@@ -1168,8 +1031,8 @@ int main(int argc, char** argv)
         if (benchmarkSeconds > 0.0 && frameTimes.back() >= benchmarkSeconds * 1000.0) break;
     }
 
-    app.printFrameHashAndSummary();
-    app.runHeadlessTests();
+    printFrameHashAndSummary();
+    runHeadlessTests();
 
     if (hudReady)
     {
@@ -1184,5 +1047,26 @@ int main(int argc, char** argv)
         CloseHandle(convertJob.pi.hThread);
     }
 
-    return exitCode;
+}
+
+int main(int argc, char** argv)
+{
+    // Diagnostics are printed to stdout while the GUI runs; force unbuffered
+    // so redirected logs (or a console) show events immediately instead of
+    // being lost when the process is killed.
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc == 2 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0))
+    {
+        printUsage();
+        return 0;
+    }
+
+    viewer::ViewerApp app;
+    viewer::parseCliOptions(argc, argv, app, app.features);
+
+    const int initCode = app.initialize();
+    if (initCode != 0) return initCode;
+
+    app.run();
+    return app.exitCode;
 }

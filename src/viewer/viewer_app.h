@@ -20,6 +20,8 @@
 #include "viewer_common.h"
 #include "viewer_util.h"
 
+#include <osg/GraphicsContext>
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -195,6 +197,14 @@ struct ViewerApp : CliOptions
     void testInstanceResidency();
     void testGeometryResidency();
     void testSceneGraph();
+
+    // --- lifecycle (main.cpp): initialize() builds the window and pipeline,
+    // run() is the frame loop ---
+    int initialize();
+    void run();
+
+    // GL context created by initialize() and made current by run().
+    osg::ref_ptr<osg::GraphicsContext> gc;
 
     // Frame-loop state shared with HUD/summary (formerly main() locals).
     std::vector<double> frameTimes;
