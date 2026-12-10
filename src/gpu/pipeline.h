@@ -120,7 +120,25 @@ public:
                     PickTarget* target, float ndcX, float ndcY);
 
     const FrameStats& stats() const { return _stats; }
-    const UploadedBuffers& buffers() const { return _buffers; }
+
+    // Report-friendly view of the GPU allocations. The viewer reads only
+    // these numbers for its HUD/summary/VRAM-budget decisions, so it does
+    // not need the full UploadedBuffers layout.
+    struct TexturePoolReport
+    {
+        size_t layers = 0;
+        size_t entryCount = 0;
+        std::vector<uint32_t> residentEntries; // texture ids with a resident layer
+    };
+    struct MemoryReport
+    {
+        uint64_t glBufferBytes = 0;
+        uint64_t textureBytes = 0;
+        bool textureArraysCreated = false;
+        TexturePoolReport texturePools[2];
+    };
+    MemoryReport memoryReport() const;
+
     void setFrustumCulling(bool enabled) { _frustumCulling = enabled; }
 
     // Read back the per-geometry visible counts. stalls the pipeline; use

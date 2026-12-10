@@ -319,7 +319,7 @@ void ViewerApp::drawStatisticsPanel()
     ImGui::Separator();
     if (pipeline)
         ImGui::Text("GL memory      %.1f MB",
-                    pipeline->buffers().glBufferBytes / (1024.0 * 1024.0));
+                    pipeline->memoryReport().glBufferBytes / (1024.0 * 1024.0));
     ImGui::Text("RSS            %.1f MB", processRssMb());
     ImGui::End();
 }

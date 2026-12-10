@@ -115,13 +115,14 @@ void ViewerApp::applyVramBudget(osg::GLExtensions* gl) {
         return;
     }
     if (!pipeline) return;
-    const uint64_t used = pipeline->buffers().glBufferBytes;
+    const auto memory = pipeline->memoryReport();
+    const uint64_t used = memory.glBufferBytes;
     const auto& gr = pipeline->geometryResidency();
     const uint64_t fixedNoInst = (used > (uint64_t)pipeline->instanceResidency().poolBytes()) ? (used - (uint64_t)pipeline->instanceResidency().poolBytes()) : 0ull;
     std::printf("[vram] buffers=%.1f MB (fixed+geom=%lluKB geom=%zuKB instPool=%.2fMB tex=%.2fMB) budget=%.1f MB geomResident=%d\n",
         used / (1024.0 * 1024.0),
         (unsigned long long)(fixedNoInst/1024ull), gr.bytes/1024, pipeline->instanceResidency().poolBytes()/(1024.0*1024.0),
-        pipeline->buffers().textureBytes/(1024.0*1024.0),
+        memory.textureBytes/(1024.0*1024.0),
         budgetBytes/(1024.0*1024.0), (int)gr.resident);
     // Real instance-pool cap from VRAM budget (chunk residency).
     const auto& ir = pipeline->instanceResidency();
@@ -139,7 +140,7 @@ void ViewerApp::applyVramBudget(osg::GLExtensions* gl) {
             }
         }
     }
-    uint64_t used2 = pipeline->buffers().glBufferBytes;
+    uint64_t used2 = pipeline->memoryReport().glBufferBytes;
     // Budget-driven geometry LRU: with a budget set, replace the one-shot
     // whole-buffer eviction with the chunked slab whenever geometry can be
     // split into more than one chunk (the slab keeps high-priority chunks
@@ -168,7 +169,7 @@ void ViewerApp::applyVramBudget(osg::GLExtensions* gl) {
             // resident chunks, so give it every slot while validating.
             if (validate) slots = chunkCount;
             if (pipeline->initGeometrySlab(gl, chunkGeom, slots)) {
-                used2 = pipeline->buffers().glBufferBytes;
+                used2 = pipeline->memoryReport().glBufferBytes;
                 std::printf("[vram] auto geom-slab (LRU): chunks=%u slots=%u budgetGeom=%.2fMB\n", chunkCount, slots, availGeom/(1024.0*1024.0));
             }
         }
@@ -186,14 +187,14 @@ void ViewerApp::applyVramBudget(osg::GLExtensions* gl) {
         if (gr.resident && gr.bytes > 0 && used2 > budgetBytes && !gr.chunked && evictionHelps) {
             pipeline->evictGeometryBuffers(gl);
             pipeline->setGeomBudgetEvicted(true);
-            used2 = (pipeline->buffers().glBufferBytes > gr.bytes) ? (pipeline->buffers().glBufferBytes - gr.bytes) : 0;
+            used2 = (pipeline->memoryReport().glBufferBytes > gr.bytes) ? (pipeline->memoryReport().glBufferBytes - gr.bytes) : 0;
             std::printf("[vram] budget evicted geometry: bytes=%zu\n", gr.bytes);
         }
     } else {
         // Budget allows geometry: clear budget-evict flag (will reload on demand).
         if (pipeline->geomBudgetEvicted()) pipeline->setGeomBudgetEvicted(false);
     }
-    const uint64_t used3 = pipeline->buffers().glBufferBytes;
+    const uint64_t used3 = pipeline->memoryReport().glBufferBytes;
     if (used3 > budgetBytes)
     {
         // Residency/reclaim policy: drop optional GPU targets/features and
@@ -205,8 +206,7 @@ void ViewerApp::applyVramBudget(osg::GLExtensions* gl) {
         if (gl) pipeline->releaseOptionalGpuResources(gl);
         // Texture residency is per layer: keep one layer per pool instead
         // of dropping the arrays (the page tables remap entries).
-        if (gl && (pipeline->buffers().texturePools[0].array ||
-                   pipeline->buffers().texturePools[1].array))
+        if (gl && pipeline->memoryReport().textureArraysCreated)
             pipeline->setTexturePoolSlots(gl, 1);
         std::printf("[vram] over budget: disabled HiZ/SSAO, capped maxActive=%zu, released optional GPU targets\n", features.maxActive);
     }

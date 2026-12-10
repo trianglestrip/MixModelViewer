@@ -103,11 +103,12 @@ if (frameTimes.size() > 2)
                     static_cast<unsigned long long>(pipeline->stats().proxyCountMax));
     if (pipeline && model.materialCount() > 0)
     {
-        const auto& pools = pipeline->buffers().texturePools;
+        const auto memory = pipeline->memoryReport();
+        const auto& pools = memory.texturePools;
         std::string resident;
         for (uint32_t p = 0; p < 2; ++p)
-            for (size_t i = 1; i < pools[p].slotOfEntry.size() && resident.size() < 40; ++i)
-                if (pools[p].slotOfEntry[i] >= 0) { resident += std::to_string(i); resident += ','; }
+            for (size_t i = 0; i < pools[p].residentEntries.size() && resident.size() < 40; ++i)
+                { resident += std::to_string(pools[p].residentEntries[i]); resident += ','; }
         std::printf("[tex] materialEntries=%zu textureEntries=%zu active=%d "
                     "layers=[%zu/%zu,%zu/%zu] scan=%zu resident=[%s]\n",
                     model.materialCount(), model.textureCount(),
@@ -118,7 +119,7 @@ if (frameTimes.size() > 2)
     }
     if (pipeline)
         std::printf("[fvm_viewer] gl-buffer=%.1f MB (VBO/EBO compressed + SSBOs + commands)\n",
-                    static_cast<double>(pipeline->buffers().glBufferBytes) / (1024.0 * 1024.0));
+                    static_cast<double>(pipeline->memoryReport().glBufferBytes) / (1024.0 * 1024.0));
     {
         // Same accounting as the HUD, printed for scripted benchmarks.
         uint64_t drawnVerts = 0, drawnTris = 0, drawnVS = 0, drawnInstances = 0;

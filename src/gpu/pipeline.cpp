@@ -33,6 +33,24 @@ Pipeline::Pipeline(const fvm::Model& model) : _model(model) {}
 
 Pipeline::~Pipeline() = default;
 
+Pipeline::MemoryReport Pipeline::memoryReport() const
+{
+    MemoryReport report;
+    report.glBufferBytes = _buffers.glBufferBytes;
+    report.textureBytes = _buffers.textureBytes;
+    for (int p = 0; p < 2; ++p)
+    {
+        const UploadedBuffers::TexturePool& pool = _buffers.texturePools[p];
+        report.textureArraysCreated = report.textureArraysCreated || pool.array != 0;
+        TexturePoolReport& out = report.texturePools[p];
+        out.layers = pool.layers;
+        out.entryCount = pool.entryCount;
+        for (size_t i = 1; i < pool.slotOfEntry.size(); ++i)
+            if (pool.slotOfEntry[i] >= 0) out.residentEntries.push_back(static_cast<uint32_t>(i));
+    }
+    return report;
+}
+
 Pipeline::SharedPrograms& Pipeline::sharedPrograms()
 {
     static SharedPrograms s;
