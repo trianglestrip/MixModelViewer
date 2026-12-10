@@ -3019,4 +3019,19 @@ CPU 侧与激活抖动，压不掉 Present 同步**；真实窗口下这条尾�
   同一帧时间下多激活 4.3% 的实例：预算不再因单位差被“悄悄砍半”。
 - 验证：`run_gates.py` 14/14、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 不变。
 
+## 75. 2026-12-10：大 tile 数下的并行 tile 排序
+
+- 背景：每次重排要对全部 tile 做 O(T log T) 排序。77,500 tiles 时 `sched` 平均 3.72 ms/帧（占 16.4%），百万 tile 场景会更大。
+- 为什么不是“只重排变化的 tile”：相机移动时所有可见 tile 的投影面积与角尺寸都会变化，没有稀疏性可利用；分层近似排序会改变激活顺序（画质取舍），证据不足。
+- 实现：`ProgressiveScheduler` 的重排改用 Taskflow 并行 pdqsort（`taskflow/algorithm/sort.hpp`，与转换器同一实现），T ≥ 8192 时启用，否则仍用 `std::sort`。比较器是全序（排序键后按 tile id），排序结果与串行完全一致，只是时间不同；共享一个惰性创建的 executor。
+- 结果（`stress_310k_tinytiles.fvm`，77,500 tiles，离屏 5 s motion）：
+
+| 指标 | 串行 `std::sort` | 并行 pdqsort |
+|---|---:|---:|
+| `sched` 平均 ms | 3.72 | **2.42（−35%）** |
+| `sched` 最大 ms | 10.29 | 14.95（单次离群，噪声） |
+| `inst_sort` 平均 ms | 5.48 | 5.51（别的子系统，未动） |
+
+- 正确性：比较器全序 ⇒ 排序前缀与串行一致；`run_gates.py` 14/14、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 与 TAA 哈希不变。
+
 

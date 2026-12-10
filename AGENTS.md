@@ -513,6 +513,10 @@ use the Visual Studio generator.
   instanceCount`），与 sustained cost cap 同单位。1M：active 424,000 →
   442,432（+4.3%），fps/p95 持平。门禁 14/14、帧哈希不变。
 
+- 第 61 轮：大 tile 数下的并行 tile 排序（2026-12-10，`BENCHMARK §75`）。
+  T ≥ 8192 时重排改用 Taskflow 并行 pdqsort（比较器全序，结果与串行一致）。
+  77,500 tiles motion：`sched` 3.72 → 2.42 ms（−35%）。门禁 14/14、哈希不变。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
