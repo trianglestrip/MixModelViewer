@@ -3493,3 +3493,16 @@ The binary output is unchanged (occlusion_walls SHA-256 still
 
   同等 60 fps（p50≈16.66 ms）下多显示 **+9~11% 实例 / +10% 三角**。
 - 正确性：`run_gates.py` 15/15、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 与 TAA 哈希不变（这些门禁走全量/状态固定路径，预算只影响交互期速度）。
+
+## 88. 2026-12-11：较大真实模型（S1_architectural IFC → FVM）
+
+- 目的：本地缺少“较大的实际模型”。全盘可用的最大真实源是
+  `assets/models/external/S1_architectural.ifc`（342.7 MB，真实 BIM 建筑）。
+- 转换链（可复现）：
+  `py -3 tools/ifc2fbx.py assets/models/external/S1_architectural.ifc build/bench/s1_architectural.fbx --threads 12`
+  → `bin/fbx2fvm.exe build/bench/s1_architectural.fbx build/bench/s1_architectural.fvm --tile-size 512`
+  （也可一步式 `py -3 tools/ifc2fvm.py <input.ifc>`）。
+- IFC 阶段：16,650/16,653 个产品三角化成功（failed=2），3,207 个去重几何、30 个材质，62.7 s，输出 11.9 MB ASCII FBX。
+- FVM 阶段：3,207 pieces → 3,154 unique 几何、16,650 实例、33 tiles（512），FVM 19.2 MB，总耗时 457 ms（parse 304 ms 占 68%）。
+- 查看器（离屏，`--validate --all-tiles`）：`cull-outputs PASS visible=16650`、`hide-instance PASS visible=16649`；1.67M 实例化三角形、7.79M 顶点、gl-buffer 12.3 MB；`--benchmark 6` = **540 fps**、p50 1.82 / p95 2.20 ms。
+- 说明：这是本地最大、最有代表性的真实 BIM 模型（约为 hitos_hospital 36.6 万三角形的 4.5 倍），远高于 60 fps；需要更强压力时仍用 1M 合成实例资产（§48/§70）。

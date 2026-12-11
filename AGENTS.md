@@ -634,6 +634,17 @@ use the Visual Studio generator.
   同等 60 fps 下 active 41–42 万、drawn 4.84–4.91 M（+10%）。`--no-interactive-budget`
   可回退；门禁 15/15、哈希不变。
 
+- 第 75 轮：较大真实模型（S1_architectural IFC，2026-12-11，`BENCHMARK §88`）。
+  `ifc2fbx.py` 三角化 16,650/16,653 个产品（3,207 去重几何，62.7 s）→
+  `fbx2fvm` 生成 19.2 MB FVM（3,154 几何 / 16,650 实例 / 33 tiles）。
+  `--validate --all-tiles` 双 PASS，1.67M 实例化三角形，540 fps。
+  本地“较大实际模型”缺口已补上（转换链可复现）。
+
+- 第 76 轮：HUD 后处理开关（2026-12-11）。Statistics 面板新增
+  Post-processing 分区：SSAO（含半径）、TAA、Alpha blend、Feature edges、
+  Backface culling 复选框，全部经 feature bus 生效；MSAA 显示为只读状态
+  （启动时由窗口像素格式决定）。门禁 15/15、窗口截图确认面板显示。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
