@@ -165,14 +165,48 @@ void ViewerApp::drawStatisticsPanel()
         displayMode = static_cast<gpu::DisplayMode>(displayIndex);
         bus.configChanged.emit(features);
     }
+    // Post-processing: every optional image effect as a HUD toggle.
+    // MSAA is requested on the OSG context at startup, so it is shown as a
+    // read-only status (changing it at runtime would not take effect).
+    ImGui::Separator();
+    ImGui::TextDisabled("Post-processing");
+    bool ssaoOn = features.is(viewer::Feature::Ssao);
+    if (ImGui::Checkbox("SSAO", &ssaoOn))
+    {
+        features.set(viewer::Feature::Ssao, ssaoOn);
+        bus.configChanged.emit(features);
+    }
+    if (ssaoOn)
+    {
+        if (ImGui::SliderFloat("SSAO radius", &features.ssaoRadius, 0.05f, 3.0f, "%.2f"))
+            bus.configChanged.emit(features);
+    }
+    bool taaOn = taaEnabled;
+    if (ImGui::Checkbox("TAA", &taaOn))
+    {
+        taaEnabled = taaOn;
+        if (taaOn) mrtEnabled = true; // TAA needs the normal+velocity MRT
+        bus.configChanged.emit(features);
+    }
+    bool blendOn = features.is(viewer::Feature::AlphaBlend);
+    if (ImGui::Checkbox("Alpha blend", &blendOn))
+    {
+        features.set(viewer::Feature::AlphaBlend, blendOn);
+        bus.configChanged.emit(features);
+    }
     bool edgesOn = features.is(viewer::Feature::Edges);
     if (ImGui::Checkbox("Feature edges", &edgesOn))
     {
         features.set(viewer::Feature::Edges, edgesOn);
         bus.configChanged.emit(features);
     }
-    if (features.is(viewer::Feature::Ssao))
-        ImGui::Text("SSAO           radius %.2f", features.ssaoRadius);
+    bool backfaceOn = features.is(viewer::Feature::BackfaceCulling);
+    if (ImGui::Checkbox("Backface culling", &backfaceOn))
+    {
+        features.set(viewer::Feature::BackfaceCulling, backfaceOn);
+        bus.configChanged.emit(features);
+    }
+    ImGui::Text("MSAA           %d samples (restart to change)", grantedSamples);
     ImGui::Separator();
     ImGui::ColorEdit3("Background", &backgroundColor.x,
                       ImGuiColorEditFlags_NoInputs);
