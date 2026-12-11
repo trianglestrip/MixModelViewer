@@ -255,6 +255,7 @@ void ViewerApp::applyFeatureConfig(const FeatureConfig& cfg) {
         pipeline->setSsaoRadius(cfg.ssaoRadius);
     }
     if (scheduler) { scheduler->setMaxActive(allTiles ? 0 : cfg.maxActive); scheduler->setHardMaxActive(hardMaxActive); scheduler->setCostWeightedBudget(cfg.is(viewer::Feature::CostBudget)); }
+    budgetController.setInteractiveBudget(interactiveBudget);
     budgetController.configure(cfg);
 }
 

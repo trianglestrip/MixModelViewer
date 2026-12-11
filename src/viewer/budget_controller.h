@@ -47,6 +47,15 @@ public:
     // Re-reads the switch snapshot. Never called from the frame loop.
     void configure(const FeatureConfig& features);
 
+    // Frame-time-aware interaction clamp (derived from target fps when the
+    // feature is on; falls back to the fixed config values otherwise).
+    double interactiveFastMs() const { return _interactiveFastMs; }
+    double interactiveSlowMs() const { return _interactiveSlowMs; }
+    // Operators can A/B the interaction budget against the historical
+    // draw-only deadzone. Default on; --no-interactive-budget restores it.
+    void setInteractiveBudget(bool enabled) { _interactiveBudgetEnabled = enabled; }
+    bool interactiveBudgetEnabled() const { return _interactiveBudgetEnabled; }
+
     // Model reload restarts the trajectory but keeps the chosen switches.
     void reset();
 
@@ -100,6 +109,14 @@ private:
     double _targetFps = 0.0;
     double _shrinkAboveMs = 13.0;
     double _growBelowMs = 10.5;
+    // Interaction clamp endpoints. With target fps on, they follow the frame
+    // deadline so an over-capable GPU (e.g. 12 ms draw at 60 fps) is not
+    // mistaken for "no headroom" by the old fixed 7/12 ms window.
+    double _interactiveFastMs = 7.0;
+    double _interactiveSlowMs = 12.0;
+    bool _interactiveBudgetEnabled = true;
+    std::size_t _interactiveMin = 1024;
+    std::size_t _interactiveMax = 4096;
     std::size_t _fixedBudget = 0;
 
     std::size_t _schedBudget = 4096;

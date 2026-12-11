@@ -74,6 +74,7 @@ struct CliOptions
     bool depthPrepass = false;
     bool hardMaxActive = false;
     bool costCap = true; // sustained active-set cap (default on; --no-cost-cap)
+    bool interactiveBudget = true; // frame-deadline interaction clamp (--no-interactive-budget)
     bool mrtEnabled = false;
     int instancePoolSlots = 0; // 0=all
     int chunkLoadBudget = 0;   // 0=unlimited

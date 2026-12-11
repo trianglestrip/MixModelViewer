@@ -15,13 +15,37 @@ void BudgetController::configure(const FeatureConfig& features)
     if (_targetFpsScaling && _targetFps > 0.0)
     {
         const double deadlineMs = 1000.0 / std::max(_targetFps, 1.0);
-        _shrinkAboveMs = deadlineMs * 0.78;
-        _growBelowMs = deadlineMs * 0.63;
+        // Moderate frame-target deadzone: grow below 0.78, shrink above 0.90.
+        // The old 0.78/0.63 draw-only window pinned the budget at its floor
+        // even with clear GPU headroom; the maximally relaxed 0.90/0.98 pushed
+        // the draw past the 60 fps deadline (p95 > 20 ms, regressing under the
+        // project's 60-fps-stability prerequisite).
+        _shrinkAboveMs = deadlineMs * 0.90;
+        _growBelowMs = deadlineMs * 0.78;
+        // The interaction clamp follows the same frame deadline when enabled;
+        // --no-interactive-budget restores the historical fixed 7/12 ms window
+        // and 1024..4096 budget for A/B.
+        _interactiveMin = _interactiveBudgetEnabled ? 1024 : _cfg.interactiveMin;
+        _interactiveMax = _interactiveBudgetEnabled ? 6144 : _cfg.interactiveMax;
+        if (_interactiveBudgetEnabled)
+        {
+            _interactiveFastMs = deadlineMs * 0.50;   // 8.3 ms at 60 fps
+            _interactiveSlowMs = deadlineMs * 0.85;   // 14.2 ms at 60 fps
+        }
+        else
+        {
+            _interactiveFastMs = _cfg.interactiveFastMs;
+            _interactiveSlowMs = _cfg.interactiveSlowMs;
+        }
     }
     else
     {
         _shrinkAboveMs = _cfg.shrinkAboveMs;
         _growBelowMs = _cfg.growBelowMs;
+        _interactiveMin = _cfg.interactiveMin;
+        _interactiveMax = _cfg.interactiveMax;
+        _interactiveFastMs = _cfg.interactiveFastMs;
+        _interactiveSlowMs = _cfg.interactiveSlowMs;
     }
     _adaptive = features.is(Feature::AdaptiveBudget) && _fixedBudget == 0;
     _jumpBurst = features.is(Feature::JumpBurst);
@@ -148,12 +172,12 @@ void BudgetController::refreshMedian()
 void BudgetController::refreshInteractiveBudget()
 {
     const double headroom = std::clamp(
-        (_cfg.interactiveSlowMs - _controllerMs) /
-            (_cfg.interactiveSlowMs - _cfg.interactiveFastMs),
+        (_interactiveSlowMs - _controllerMs) /
+            (_interactiveSlowMs - _interactiveFastMs),
         0.0, 1.0);
     _interactiveBudget = static_cast<size_t>(
-        _cfg.interactiveMin +
-        headroom * (_cfg.interactiveMax - _cfg.interactiveMin));
+        _interactiveMin +
+        headroom * (_interactiveMax - _interactiveMin));
 }
 
 } // namespace viewer

@@ -628,6 +628,12 @@ use the Visual Studio generator.
   7 个 big 模型 + 1M/77.5k-tile 压力资产离屏 3 s：真实模型 204–2,419 fps，
   压力资产 66–81 fps（默认 cap 下 active 24–27 万），无回归。
 
+- 第 74 轮：交互期预算随帧目标自适应（2026-12-11，`BENCHMARK §87`）。
+  `--motion-test` 旋转缩放时旧的 7/12 ms 固定死区把预算压到 1024，1M 只显示
+  37 万实例；改为帧目标比例（8.3–14.2 ms clamp + 0.78/0.90 AIMD）后，
+  同等 60 fps 下 active 41–42 万、drawn 4.84–4.91 M（+10%）。`--no-interactive-budget`
+  可回退；门禁 15/15、哈希不变。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

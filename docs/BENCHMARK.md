@@ -3479,3 +3479,17 @@ The binary output is unchanged (occlusion_walls SHA-256 still
 | stress_310k_tinytiles（自建，77.5k tiles） | 1 / 310,000 | 104.9 MB | 66 | 12.9 / 42.9 | 236k | 2.81M | 57.4 MB |
 
 结论：7 个真实/合成模型全部远高于 60 fps；1M 与 77.5k-tile 压力资产在默认成本 cap 下 active 被限制在 24–27 万，p95 30–43 ms（Present 尾部），与 §84 的合并后测量一致，无回归。低实例模型（1–2,593 实例）的瓶颈是 Present，合成几何模型的 fps 与提交三角量相关。
+
+## 87. 2026-12-11：交互期预算随帧目标自适应（旋转缩放显示更多 mesh）
+
+- 问题：`--motion-test`（模拟轨道旋转/俯仰/缩放）下，交互期 streaming budget 被固定死区（7/12 ms draw）压到 1024，1M 资产只激活 ~37 万实例 / 446 万三角（p50 恰为 16.66 ms，GPU 仅用 12 ms，仍有余量）。用户要求"60 fps 下显示更多 mesh"。
+- 实现：`BudgetController` 在 target fps 开启时把 AIMD 死区与交互 clamp 改为帧目标比例（grow<0.78、shrink>0.90 帧；交互 clamp 8.3–14.2 ms），使有余量时预算能增长；`--no-interactive-budget` 恢复旧参数供 A/B。注意：更激进的 0.90/0.98 与 2048–8192 实测把 draw 推到 15–19 ms、p95 > 20 ms，违反 60 fps 稳定性前提，已回退到温和档。
+- A/B（`stress_1m.fvm`，窗口模式 `--motion-test --benchmark 6`，每档 3 次）：
+
+| 模式 | fps（p50 / p95） | active | drawn 三角 | gpu draw |
+|---|---:|---:|---:|---:|
+| 旧（`--no-interactive-budget`） | 58.8 / 17.5 ms | 331k–382k | 3.92–4.50 M | 11.8–12.6 ms |
+| 新（默认） | 58.3 / 17.5 ms | **413k–420k** | **4.84–4.91 M** | 13.3 ms |
+
+  同等 60 fps（p50≈16.66 ms）下多显示 **+9~11% 实例 / +10% 三角**。
+- 正确性：`run_gates.py` 15/15、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 与 TAA 哈希不变（这些门禁走全量/状态固定路径，预算只影响交互期速度）。
