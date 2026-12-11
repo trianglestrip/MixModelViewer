@@ -609,6 +609,11 @@ use the Visual Studio generator.
   PASS、hide-instance 不适用（受害者可能不驻留）；16 slots 全驻留时双 PASS。
   之前“需要几百 MB 资产”的阻塞项由自建资产解除。
 
+- 第 70 轮：实例驻留排序并行化（2026-12-11，`BENCHMARK §83`）。新增共享
+  `gpu/parallel_sort.h`，tile 排序与 `inst_sort` 都用 Taskflow 并行 pdqsort
+  （全序比较器，结果与串行一致）。77.5k tiles：`inst_sort` 5.51→1.70 ms，
+  两排序合计 7.93→4.79 ms（−39%）。门禁 15/15、哈希不变。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

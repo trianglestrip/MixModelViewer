@@ -3431,3 +3431,17 @@ The binary output is unchanged (occlusion_walls SHA-256 still
 - `--validate --all-tiles --instance-pool-slots 4`：cull-outputs **PASS**（visible=242,482，只画驻留部分）；hide-instance 不适用——受害者 500000 可能不在驻留 chunk，按缺失 chunk 回退设计本就不可见，不是回归。
 - 对照 `--instance-pool-slots 16`（全驻留）：cull-outputs PASS（visible=948,228）、hide-instance **PASS**。
 - 结论：实例池 LRU/优先级/页表在 1M 实例、12 MB 紧池下工作正常；`validate` 的 hide-instance 只在全驻留时有意义。
+
+## 83. 2026-12-11：实例驻留排序并行化（`inst_sort` 5.5 → 1.7 ms）
+
+- 背景：77,500 tile 的运动场景里 `inst_sort` 平均 5.5 ms（约帧时 26%），是剩余最大的调度相关 CPU 开销；上一轮只并行化了 tile 排序。
+- 实现：新增共享 `gpu/parallel_sort.h`（Taskflow 并行 pdqsort；比较器为全序时结果与 `std::sort` 完全一致）。tile 排序与实例驻留排序都用它，元素数 ≥ 8192 时启用；两个排序共用同一个惰性创建的 executor。
+- 结果（`stress_310k_tinytiles.fvm`，离屏 5 s motion）：
+
+| zone | 前 | 后 |
+|---|---:|---:|
+| `inst_sort` | 5.51 ms | **1.70 ms（−69%）** |
+| `sched`（tile 排序） | 2.42 ms | 3.09 ms（与 inst_sort 争用同一线程池） |
+| 两者合计 | 7.93 ms | **4.79 ms（−39%）** |
+
+- 正确性：两个比较器都以 id 收尾、构成全序 ⇒ 排序前缀与串行一致；门禁 15/15、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 与 TAA 哈希不变。

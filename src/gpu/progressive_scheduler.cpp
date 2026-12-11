@@ -11,26 +11,12 @@
 #include <cstdio>
 #include <cstring>
 
-#include "taskflow/taskflow.hpp"
-#include "taskflow/algorithm/sort.hpp"
+#include "parallel_sort.h"
 
 namespace gpu {
-namespace {
-
-// Parallel tile-order sort. The comparator is a total order (sort keys, then
-// tile id), so the sorted sequence is identical to std::sort's no matter how
-// many workers run - only the wall time changes. Created lazily and shared by
-// every scheduler instance.
-tf::Executor& sortExecutor()
-{
-    static tf::Executor executor;
-    return executor;
-}
 
 // Below this many tiles the Taskflow setup costs more than it saves.
 constexpr size_t kParallelSortMinTiles = 8192;
-
-} // namespace
 
 // ---------------------------------------------------------------------------
 // ProgressiveScheduler
@@ -446,19 +432,8 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             if (sa != sb) return sa > sb;
             return a < b;
         };
-        if (_tileOrder.size() >= kParallelSortMinTiles)
-        {
-            // Parallel pdqsort for high tile counts (million-tile scenes):
-            // same total order, so the prefix the budget walk consumes is
-            // identical.
-            tf::Taskflow sortFlow;
-            sortFlow.sort(_tileOrder.begin(), _tileOrder.end(), tileCmp);
-            sortExecutor().run(sortFlow).wait();
-        }
-        else
-        {
-            std::sort(_tileOrder.begin(), _tileOrder.end(), tileCmp);
-        }
+        parallelSort(_tileOrder.begin(), _tileOrder.end(), tileCmp,
+                     kParallelSortMinTiles);
         _orderValid = true;
         _lastResortFrame = _frameIndex;
 

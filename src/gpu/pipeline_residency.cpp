@@ -20,6 +20,7 @@
 #include <iterator>
 
 #include "pipeline_internal.h"
+#include "parallel_sort.h"
 
 namespace gpu {
 
@@ -1061,12 +1062,12 @@ void Pipeline::ensureFrameResidency(osg::GLExtensions* g,
                                            hasMask ? (_lastTileVisibleMask[t] ? 0 : 1) : 1,
                                            dx*dx+dy*dy+dz*dz, t };
                     }
-                    std::sort(keys.begin(), keys.end(), [](const TileKey& a, const TileKey& b){
+                    parallelSort(keys.begin(), keys.end(), [](const TileKey& a, const TileKey& b){
                         if (a.prio != b.prio) return a.prio > b.prio;
                         if (a.visible != b.visible) return a.visible < b.visible;
                         if (a.d2 != b.d2) return a.d2 < b.d2;
                         return a.tile < b.tile;
-                    });
+                    }, 8192);
                     for (size_t i = 0; i < keys.size(); ++i) activeTiles[i] = keys[i].tile;
                 }
             }
