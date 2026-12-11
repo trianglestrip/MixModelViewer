@@ -74,12 +74,15 @@ void ViewerApp::drawStatisticsPanel()
     // Pinned HUD: never let a stray click collapse the panel.
     if (hudPinned && ImGui::IsWindowCollapsed())
         ImGui::SetWindowCollapsed(false);
-    ImGui::Text("FPS            %.1f", fps);
-    ImGui::Text("Frame time     %.3f ms", p50);
+    // Compact panel: 80% text and two values per row. Restored before End so
+    // the other HUD window keeps its normal size.
+    ImGui::SetWindowFontScale(0.8f);
+    ImGui::Text("FPS %5.1f   Frame %6.3f ms", fps, p50);
     if (pipeline && scheduler)
     {
-        ImGui::Text("Game (CPU)     %.3f ms", pipeline->stats().cullMs + pipeline->stats().drawMs);
-        ImGui::Text("Draw submit    %.3f ms", pipeline->stats().drawMs);
+        ImGui::Text("CPU %6.3f   Submit %5.3f ms",
+                    pipeline->stats().cullMs + pipeline->stats().drawMs,
+                    pipeline->stats().drawMs);
     }
     else
         ImGui::Text("No model loaded");
@@ -104,22 +107,28 @@ void ViewerApp::drawStatisticsPanel()
                                 ? 100.0 * static_cast<double>(drawnVertices) /
                                       static_cast<double>(modelStats.instancedVertices)
                                 : 0.0;
-    ImGui::Text("Vertices src   %s", formatCount(modelStats.geomVertices).c_str());
-    ImGui::Text("Vertices inst  %s", formatCount(modelStats.instancedVertices).c_str());
-    ImGui::Text("Vertices drawn %s (%.0f%%)", formatCount(drawnVertices).c_str(), drawnPct);
-    ImGui::Text("Tris src       %s", formatCount(modelStats.geomTriangles).c_str());
-    ImGui::Text("Tris inst      %s", formatCount(modelStats.instancedTriangles).c_str());
-    ImGui::Text("Tris drawn     %s", formatCount(drawnTriangles).c_str());
-    ImGui::Text("Instances      %u / %zu", lastFrameVisible, model.instanceCount());
+    ImGui::Text("Vtx %s / %s  drawn %s (%.0f%%)",
+                formatCount(modelStats.geomVertices).c_str(),
+                formatCount(modelStats.instancedVertices).c_str(),
+                formatCount(drawnVertices).c_str(), drawnPct);
+    ImGui::Text("Tri %s / %s  drawn %s",
+                formatCount(modelStats.geomTriangles).c_str(),
+                formatCount(modelStats.instancedTriangles).c_str(),
+                formatCount(drawnTriangles).c_str());
+    ImGui::Text("Inst %u / %zu", lastFrameVisible, model.instanceCount());
     if (model.tileCount() > 0)
-        ImGui::Text("Tiles          %u / %zu (frustum)",
+    {
+        ImGui::SameLine(160.0f);
+        ImGui::Text("Tiles %u / %zu",
                     countVisibleTiles(model, frustum), model.tileCount());
+    }
     if (pipeline && scheduler)
     {
-        ImGui::Text("Draw calls     %u", pipeline->stats().drawCalls);
-        ImGui::Text("Cull (GPU)     %.3f ms", pipeline->stats().avgGpuCullMs());
-        ImGui::Text("Cull p2 (GPU)  %.3f ms", pipeline->stats().avgGpuInstanceCullMs());
-        ImGui::Text("Draw (GPU)     %.3f ms", pipeline->stats().avgGpuDrawMs());
+        ImGui::Text("Draws %u   Cull %5.3f ms", pipeline->stats().drawCalls,
+                    pipeline->stats().avgGpuCullMs());
+        ImGui::Text("Cull2 %5.3f   Draw %5.3f ms",
+                    pipeline->stats().avgGpuInstanceCullMs(),
+                    pipeline->stats().avgGpuDrawMs());
     }
     ImGui::Separator();
     // Live per-zone CPU costs of the previous frame; zone names
@@ -129,15 +138,20 @@ void ViewerApp::drawStatisticsPanel()
     ImGui::Separator();
     // Round-7 state: vertex colors, backface culling decision and
     // the progressive scheduler's activation progress.
-    ImGui::Text("Colors         %s", model.hasColors() ? "on" : "off");
-    ImGui::Text("Backface       %s", backfaceCulling ? "on" : "off");
-    ImGui::Text("Alpha blend    %s",
-                features.is(viewer::Feature::AlphaBlend) ? "on" : "off (glass opaque)");
+    ImGui::Text("Colors %s   Backface %s", model.hasColors() ? "on" : "off",
+                backfaceCulling ? "on" : "off");
+    ImGui::Text("Alpha %s", features.is(viewer::Feature::AlphaBlend) ? "on" : "off (glass opaque)");
     if (features.is(viewer::Feature::Edges))
-        ImGui::Text("Edges          %s", model.hasEdges() ? "on" : "n/a (no edge section)");
+    {
+        ImGui::SameLine(160.0f);
+        ImGui::Text("Edges %s", model.hasEdges() ? "on" : "n/a");
+    }
     if (features.is(viewer::Feature::Msaa))
-        ImGui::Text("MSAA           %d samples", static_cast<int>(grantedSamples));
-    ImGui::Text("Selected       %zu%s", selectionCount,
+    {
+        ImGui::SameLine(160.0f);
+        ImGui::Text("MSAA %dx", static_cast<int>(grantedSamples));
+    }
+    ImGui::Text("Selected %zu%s", selectionCount,
                 isolateMode ? " (isolated)" : "");
     {
         static char nameFilter[128] = {};
@@ -178,7 +192,9 @@ void ViewerApp::drawStatisticsPanel()
     }
     if (ssaoOn)
     {
-        if (ImGui::SliderFloat("SSAO radius", &features.ssaoRadius, 0.05f, 3.0f, "%.2f"))
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110.0f);
+        if (ImGui::SliderFloat("radius", &features.ssaoRadius, 0.05f, 3.0f, "%.2f"))
             bus.configChanged.emit(features);
     }
     bool taaOn = taaEnabled;
@@ -188,6 +204,7 @@ void ViewerApp::drawStatisticsPanel()
         if (taaOn) mrtEnabled = true; // TAA needs the normal+velocity MRT
         bus.configChanged.emit(features);
     }
+    ImGui::SameLine();
     bool blendOn = features.is(viewer::Feature::AlphaBlend);
     if (ImGui::Checkbox("Alpha blend", &blendOn))
     {
@@ -200,13 +217,14 @@ void ViewerApp::drawStatisticsPanel()
         features.set(viewer::Feature::Edges, edgesOn);
         bus.configChanged.emit(features);
     }
+    ImGui::SameLine();
     bool backfaceOn = features.is(viewer::Feature::BackfaceCulling);
-    if (ImGui::Checkbox("Backface culling", &backfaceOn))
+    if (ImGui::Checkbox("Backface", &backfaceOn))
     {
         features.set(viewer::Feature::BackfaceCulling, backfaceOn);
         bus.configChanged.emit(features);
     }
-    ImGui::Text("MSAA           %d samples (restart to change)", grantedSamples);
+    ImGui::Text("MSAA %dx (restart to change)", grantedSamples);
     ImGui::Separator();
     ImGui::ColorEdit3("Background", &backgroundColor.x,
                       ImGuiColorEditFlags_NoInputs);
@@ -230,29 +248,32 @@ void ViewerApp::drawStatisticsPanel()
         ImGui::SliderFloat("Clip value", &clipValue, -10000.0f, 10000.0f, "%.2f");
         ImGui::Checkbox("Invert", &clipInvert);
     }
-    ImGui::Text("Shading        PBR (GGX+ACES)");
-    ImGui::Text("PBR            rough=%.2f metal=%.2f", pbrRoughness, pbrMetalness);
+    ImGui::Text("PBR rough=%.2f metal=%.2f", pbrRoughness, pbrMetalness);
     if (scheduler)
-        ImGui::Text("Sched          %llu / %llu",
+        ImGui::Text("Sched %llu / %llu",
                     static_cast<unsigned long long>(scheduler->activeInstanceCount()),
                     static_cast<unsigned long long>(model.instanceCount()));
     if (scheduler && scheduler->activeCostCap() > 0)
-        ImGui::Text("Cost cap       %zu / %zu (total %zu)",
+        ImGui::Text("Cost %zu / %zu (total %zu)",
                     scheduler->activeCost(),
                     scheduler->activeCostCap(),
                     scheduler->totalCost());
-    ImGui::Text("Budget         %zu", budgetController.rawBudget());
+    ImGui::Text("Budget %zu", budgetController.rawBudget());
     if (budgetController.targetFpsEnabled())
-        ImGui::Text("Sched target    %.0f fps (GPU-draw deadzone %.1f-%.1f ms)",
-                    budgetController.targetFps(),
-                    budgetController.shrinkAboveMs(), budgetController.growBelowMs());
+    {
+        ImGui::SameLine(160.0f);
+        ImGui::Text("Target %.0f fps", budgetController.targetFps());
+        ImGui::Text("Deadzone %.1f-%.1f ms",
+                    budgetController.growBelowMs(), budgetController.shrinkAboveMs());
+    }
     if (features.is(viewer::Feature::LodProxyDegrade))
-        ImGui::Text("LOD proxy     %.1f px (interact)", features.lodProxyPx);
+        ImGui::Text("LOD proxy %.1f px (interact)", features.lodProxyPx);
     ImGui::Separator();
     if (pipeline)
-        ImGui::Text("GL memory      %.1f MB",
-                    pipeline->memoryReport().glBufferBytes / (1024.0 * 1024.0));
-    ImGui::Text("RSS            %.1f MB", processRssMb());
+        ImGui::Text("GL %.1f MB", pipeline->memoryReport().glBufferBytes / (1024.0 * 1024.0));
+    ImGui::SameLine(160.0f);
+    ImGui::Text("RSS %.1f MB", processRssMb());
+    ImGui::SetWindowFontScale(1.0f);
     ImGui::End();
 }
 

@@ -645,6 +645,19 @@ use the Visual Studio generator.
   Backface culling 复选框，全部经 feature bus 生效；MSAA 显示为只读状态
   （启动时由窗口像素格式决定）。门禁 15/15、窗口截图确认面板显示。
 
+- 第 77 轮：assets 扁平化与小件清理（2026-12-11）。`external/big/*.fbx`
+  与 `output/big/*.fvm` 上移到各自父目录（一个目录即可看到全部模型），
+  `viewer_app.cpp` 的 big 子目录扫描随之删除。删除重复/临时小件：
+  `build/bench` 中已复制到 output 的 1M/77.5k-tile/S1/hitos-50k FVM、
+  可再生的 `bin/uigen_*.fvm`、`.scratch/` 全部内容、过期的
+  `build/ifc_*` 产物。`assets/output/fixtures/` 与五个官方模型保留。
+
+- 第 78 轮：HUD 紧凑化（2026-12-11）。Statistics 面板用
+  `SetWindowFontScale(0.8f)` 缩小字号，并把成对信息合并到一行
+  （FPS/帧时、CPU/提交、顶点/三角/实例/tile、draw/cull、颜色/背面、
+  后处理复选框并排、调度/成本/预算/目标、显存/RSS）。截图确认布局，
+  门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

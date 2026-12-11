@@ -265,9 +265,6 @@ void ViewerApp::refreshFileLists() {
     for (const auto& e : scanModelDirectory(repoAssets + "/models", true)) fbxFiles.push_back(e);
     for (const auto& e : scanModelDirectory(repoAssets + "/models/external", true)) fbxFiles.push_back(e);
     for (const auto& e : scanModelDirectory(repoAssets + "/output", false)) fvmFiles.push_back(e);
-    // Curated large/synthetic test set lives one level down (non-recursive
-    // scan above would miss it).
-    for (const auto& e : scanModelDirectory(repoAssets + "/output/big", false)) fvmFiles.push_back(e);
     // Everything next to the exe (uigen_/uicli_ conversion products and
     // any FVM the user dropped there) is directly loadable too.
     for (const auto& e : scanModelDirectory(exeDir, false)) fvmFiles.push_back(e);
