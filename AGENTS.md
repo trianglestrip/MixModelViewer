@@ -624,6 +624,10 @@ use the Visual Studio generator.
   3 段命令写回，消除 9 次同步 `glGetBufferSubData`。ferrari_split 深度/颜色
   哈希与改前逐位一致；门禁 15/15。
 
+- 第 73 轮：大/合成模型批量基准（2026-12-11，`BENCHMARK §86`）。
+  7 个 big 模型 + 1M/77.5k-tile 压力资产离屏 3 s：真实模型 204–2,419 fps，
+  压力资产 66–81 fps（默认 cap 下 active 24–27 万），无回归。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

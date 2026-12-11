@@ -3461,3 +3461,21 @@ The binary output is unchanged (occlusion_walls SHA-256 still
 - 注意：早期版本把整块命令缓冲从模板写回，导致 ferrari_split 的帧哈希变空（`0xf648…`、min=max=1.0）；改为只写 chunk 自己三段后恢复 `0x57bd631f5324bfb7`（与改动前一致）。
 - 结果：`ferrari_split_tiny` 12 MB 预算 / 65 chunks / 6 slots：深度 `0x57bd631f5324bfb7`、颜色 `0x709120418481218b` 与改动前逐位一致；1 slot motion 5 s：`loads=4 evictions=2`、2070 fps（该资产换入极少，读回移除主要是结构收益而非本机帧率收益）。
 - 验证：门禁 15/15、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6`。
+
+## 86. 2026-12-11：大/合成模型批量基准（离屏吞吐，不做 A/B 比较）
+
+对 `assets/output/big/` 全部 7 个模型 + 两个自建压力资产跑 `--benchmark 3 --offscreen --no-hud`（MX550，单次运行，噪声大；数字仅作量级参考，不是 A/B 结论）：
+
+| 模型 | 几何/实例 | 文件 | fps | p50/p95 ms | active | 提交三角 | gl-buffer |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| hitos_hospital | 1,683 / 2,593 | 16.5 MB | 910 | 0.97 / 1.84 | 2,593 | 366k | 10.6 MB |
+| oulu_BLOCK5_building3 | 1 / 1 | 2.8 MB | 2,419 | 0.37 / 0.70 | 1 | 44k | 1.6 MB |
+| sponza_modular | 69 / 217 | 6.6 MB | 1,216 | 0.79 / 1.16 | 217 | 265k | 3.9 MB |
+| stanford-bunny_big | 1 / 1 | 1.9 MB | 2,027 | 0.48 / 0.59 | 1 | 30k | 1.0 MB |
+| synth_city_blocks | 3 / 720 | 0.9 MB | 204 | 4.88 / 9.97 | 720 | 2.41M | 0.5 MB |
+| synth_mechanical_assembly | 6 / 18,000 | 4.8 MB | 301 | 3.28 / 6.99 | 18,000 | 798k | 1.9 MB |
+| synth_terrain_scan | 1 / 1 | 127.8 MB | 228 | 4.30 / 8.83 | 1 | 2.09M | 71.9 MB |
+| stress_1m（自建） | 1 / 1,000,000 | 247.4 MB | 81 | 14.8 / 34.3 | 267k | 3.08M | 103.6 MB |
+| stress_310k_tinytiles（自建，77.5k tiles） | 1 / 310,000 | 104.9 MB | 66 | 12.9 / 42.9 | 236k | 2.81M | 57.4 MB |
+
+结论：7 个真实/合成模型全部远高于 60 fps；1M 与 77.5k-tile 压力资产在默认成本 cap 下 active 被限制在 24–27 万，p95 30–43 ms（Present 尾部），与 §84 的合并后测量一致，无回归。低实例模型（1–2,593 实例）的瓶颈是 Present，合成几何模型的 fps 与提交三角量相关。
