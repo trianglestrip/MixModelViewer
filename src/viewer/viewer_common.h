@@ -162,7 +162,11 @@ struct OrbitCamera
     {
         const float worldPerPixel = 2.0f * distance * std::tan(fovYRadians * 0.5f) /
                                     std::max(viewportHeight, 1.0f);
-        const vec3 delta = (right() * dxPixels + up() * dyPixels) * worldPerPixel;
+        // OSG mouse events are y-DOWN (top-left origin; see cursorNdc), so
+        // dragging toward the top gives dy < 0. The scene must follow the
+        // cursor, which means the focus moves OPPOSITE the drag: the vertical
+        // term therefore needs the opposite sign from the horizontal one.
+        const vec3 delta = (right() * dxPixels - up() * dyPixels) * worldPerPixel;
         focus -= delta;
         pivot -= delta;
     }

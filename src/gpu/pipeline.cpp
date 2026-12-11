@@ -33,6 +33,52 @@ Pipeline::Pipeline(const fvm::Model& model) : _model(model) {}
 
 Pipeline::~Pipeline() = default;
 
+void Pipeline::setSkyAmbient(float intensity)
+{
+    _ambientIntensity = std::max(0.0f, intensity);
+    if (_shComputed) return;
+    _shComputed = true;
+    // Project the procedural sky the hemisphere ambient always used (slightly
+    // brighter zenith) onto 3rd-order SH, then convolve per band for
+    // irradiance (A0 = pi, A1 = 2pi/3, A2 = pi/4). Z is up, matching the FVM
+    // world and the shader's evaluation.
+    const glm::vec3 ground(0.24f, 0.22f, 0.20f);
+    const glm::vec3 horizon(0.42f, 0.50f, 0.62f);
+    const glm::vec3 zenith = horizon * 1.4f;
+    constexpr double kPi = 3.14159265358979323846;
+    double acc[9][3] = {};
+    const int nTheta = 64, nPhi = 32;
+    for (int it = 0; it < nTheta; ++it)
+    {
+        const double theta = kPi * (it + 0.5) / nTheta;
+        for (int ip = 0; ip < nPhi; ++ip)
+        {
+            const double phi = 2.0 * kPi * (ip + 0.5) / nPhi;
+            const double x = std::sin(theta) * std::cos(phi);
+            const double y = std::sin(theta) * std::sin(phi);
+            const double z = std::cos(theta);
+            const glm::vec3 c = z >= 0.0 ? glm::mix(horizon, zenith, static_cast<float>(z))
+                                        : glm::mix(horizon, ground, static_cast<float>(-z));
+            const double dw = std::sin(theta) * (kPi / nTheta) * (2.0 * kPi / nPhi);
+            const double b[9] = {
+                0.282095,
+                0.488603 * y, 0.488603 * z, 0.488603 * x,
+                1.092548 * x * y, 1.092548 * y * z,
+                0.315392 * (3.0 * z * z - 1.0),
+                1.092548 * x * z,
+                0.546274 * (x * x - y * y)};
+            for (int k = 0; k < 9; ++k)
+                for (int ch = 0; ch < 3; ++ch)
+                    acc[k][ch] += b[k] * double(c[ch]) * dw;
+        }
+    }
+    const double band[9] = {kPi, 2.0 * kPi / 3.0, 2.0 * kPi / 3.0, 2.0 * kPi / 3.0,
+                            kPi / 4.0, kPi / 4.0, kPi / 4.0, kPi / 4.0, kPi / 4.0};
+    for (int k = 0; k < 9; ++k)
+        for (int ch = 0; ch < 3; ++ch)
+            _sh[k * 3 + ch] = static_cast<float>(acc[k][ch] * band[k]);
+}
+
 Pipeline::MemoryReport Pipeline::memoryReport() const
 {
     MemoryReport report;
@@ -231,6 +277,8 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
         {s.cull, "uIsolate", &s.uIsolate},
         {s.draw, "uRoughness", &s.uRoughness},
         {s.draw, "uMetalness", &s.uMetalness},
+        {s.draw, "uSh[0]", &s.uSh},
+        {s.draw, "uAmbientIntensity", &s.uAmbientIntensity},
     };
     for (const UniformSlot& slot : uniformSlots)
         *slot.dst = uniformLocation(g, slot.program, slot.name);
@@ -365,6 +413,8 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
             {&Pipeline::_uHasColors, &SharedPrograms::uHasColors},
             {&Pipeline::_uRoughness, &SharedPrograms::uRoughness},
             {&Pipeline::_uMetalness, &SharedPrograms::uMetalness},
+            {&Pipeline::_uSh, &SharedPrograms::uSh},
+            {&Pipeline::_uAmbientIntensity, &SharedPrograms::uAmbientIntensity},
             {&Pipeline::_uHasColorsPick, &SharedPrograms::uHasColorsPick},
             {&Pipeline::_uHasMaterials, &SharedPrograms::uHasMaterials},
             {&Pipeline::_uHasMaterialsPick, &SharedPrograms::uHasMaterialsPick},
@@ -834,6 +884,9 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     if (_uTextures1 >= 0) g->glUniform1i(_uTextures1, 5);
     if (_uRoughness >= 0) g->glUniform1f(_uRoughness, pbr.roughness);
     if (_uMetalness >= 0) g->glUniform1f(_uMetalness, pbr.metalness);
+    // Image-based ambient (SH irradiance of the procedural sky).
+    if (_uSh >= 0) g->glUniform3fv(_uSh, 9, _sh);
+    if (_uAmbientIntensity >= 0) g->glUniform1f(_uAmbientIntensity, _ambientIntensity);
     // Monochrome review mode (roadmap P1): flat neutral albedo, lighting
     // kept, so shape reads without per-instance colors.
     if (_uMono >= 0) g->glUniform1i(_uMono, _displayMode == DisplayMode::Mono ? 1 : 0);

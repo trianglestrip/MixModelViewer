@@ -40,6 +40,9 @@ public:
     // Window size, used to derive the pick projection.
     int width() const { return _width; }
     int height() const { return _height; }
+    // The pick projection is built from the window size; the 1x1 target
+    // itself is size-independent, so a window resize only updates these.
+    void setViewportSize(int width, int height) { _width = width; _height = height; }
     // Render target size (1x1 for the point pick, w x h for a rectangle).
     int fboWidth() const { return _fboWidth; }
     int fboHeight() const { return _fboHeight; }

@@ -602,16 +602,74 @@ use the Visual Studio generator.
   occlusion_walls SHA-256 仍 `A179E172...`）。门禁 9/9
   （BENCHMARK §81）。
 
-- 第 69 轮：精确像素框选（2026-12-11）。Shift+LMB 框选原先按实例
-  AABB 中心的投影近似；现在渲染全窗口 id buffer 并只读回矩形子区
-  （`PickTarget::resize/readSubRegion`、`ViewerApp::pickRegion/selectBox`）。
-  尝试过把 1x1 的投影偏斜按矩形缩放，实测大三角形裁剪后光栅化精度不足
-  （屏幕中心 2 像素矩形漏掉点选命中的实例），故矩形路径改为原样全分辨率
-  渲染。>512x512 的矩形仍回退中心近似。新增 `--box-select-test` 门禁：
-  单像素矩形必须与点选一致（凸体资产逐像素一致；规则网格的共享边像素会
-  因取整而差 1 或漏选，已在注释记录）。stress 500x300 → 1790 实例，
-  全屏 → 16,194。门禁 10/10、frame-hash `0xbd2e4a53a1eed5a6` 不变
-  （BENCHMARK §82）。
+- 第 69 轮：大资产驻留压测（2026-12-11，`BENCHMARK §82`）。用合成的
+  `build/bench/stress_1m.fvm`（1M 实例、16 chunk、247 MB）在 4-slot 紧池下跑
+  `--inst-residency-test`：PASS，驻留 chunk=[6,9,13,14]（按调度优先级而非
+  id 顺序），池 12 MB。`--validate --all-tiles` 在 4 slots 下 cull-outputs
+  PASS、hide-instance 不适用（受害者可能不驻留）；16 slots 全驻留时双 PASS。
+  之前“需要几百 MB 资产”的阻塞项由自建资产解除。
+
+- 第 70 轮：实例驻留排序并行化（2026-12-11，`BENCHMARK §83`）。新增共享
+  `gpu/parallel_sort.h`，tile 排序与 `inst_sort` 都用 Taskflow 并行 pdqsort
+  （全序比较器，结果与串行一致）。77.5k tiles：`inst_sort` 5.51→1.70 ms，
+  两排序合计 7.93→4.79 ms（−39%）。门禁 15/15、哈希不变。
+
+- 第 71 轮：合并后基准刷新 + 遥测遍历合并（2026-12-11，`BENCHMARK §84`）。
+  合并上游后重跑 1M（73.0 fps，active 320,064，受上游 VRAM 策略恢复影响）
+  与 77.5k-tile（sched 2.93 / inst_sort 1.72 ms），无回归；遮挡延后与
+  IO-pending 遥测合为一趟 O(T) 遍历。门禁 15/15、哈希不变。
+
+- 第 72 轮：几何 slab 重载去掉同步读回（2026-12-11，`BENCHMARK §85`）。
+  `initGeometrySlab` 时一次性缓存主/pick 命令模板；每 chunk 换入从模板重建
+  3 段命令写回，消除 9 次同步 `glGetBufferSubData`。ferrari_split 深度/颜色
+  哈希与改前逐位一致；门禁 15/15。
+
+- 第 73 轮：大/合成模型批量基准（2026-12-11，`BENCHMARK §86`）。
+  7 个 big 模型 + 1M/77.5k-tile 压力资产离屏 3 s：真实模型 204–2,419 fps，
+  压力资产 66–81 fps（默认 cap 下 active 24–27 万），无回归。
+
+- 第 74 轮：交互期预算随帧目标自适应（2026-12-11，`BENCHMARK §87`）。
+  `--motion-test` 旋转缩放时旧的 7/12 ms 固定死区把预算压到 1024，1M 只显示
+  37 万实例；改为帧目标比例（8.3–14.2 ms clamp + 0.78/0.90 AIMD）后，
+  同等 60 fps 下 active 41–42 万、drawn 4.84–4.91 M（+10%）。`--no-interactive-budget`
+  可回退；门禁 15/15、哈希不变。
+
+- 第 75 轮：较大真实模型（S1_architectural IFC，2026-12-11，`BENCHMARK §88`）。
+  `ifc2fbx.py` 三角化 16,650/16,653 个产品（3,207 去重几何，62.7 s）→
+  `fbx2fvm` 生成 19.2 MB FVM（3,154 几何 / 16,650 实例 / 33 tiles）。
+  `--validate --all-tiles` 双 PASS，1.67M 实例化三角形，540 fps。
+  本地“较大实际模型”缺口已补上（转换链可复现）。
+
+- 第 76 轮：HUD 后处理开关（2026-12-11）。Statistics 面板新增
+  Post-processing 分区：SSAO（含半径）、TAA、Alpha blend、Feature edges、
+  Backface culling 复选框，全部经 feature bus 生效；MSAA 显示为只读状态
+  （启动时由窗口像素格式决定）。门禁 15/15、窗口截图确认面板显示。
+
+- 第 77 轮：assets 扁平化与小件清理（2026-12-11）。`external/big/*.fbx`
+  与 `output/big/*.fvm` 上移到各自父目录（一个目录即可看到全部模型），
+  `viewer_app.cpp` 的 big 子目录扫描随之删除。删除重复/临时小件：
+  `build/bench` 中已复制到 output 的 1M/77.5k-tile/S1/hitos-50k FVM、
+  可再生的 `bin/uigen_*.fvm`、`.scratch/` 全部内容、过期的
+  `build/ifc_*` 产物。`assets/output/fixtures/` 与五个官方模型保留。
+
+- 第 78 轮：HUD 紧凑化（2026-12-11）。Statistics 面板用
+  `SetWindowFontScale(0.8f)` 缩小字号，并把成对信息合并到一行
+  （FPS/帧时、CPU/提交、顶点/三角/实例/tile、draw/cull、颜色/背面、
+  后处理复选框并排、调度/成本/预算/目标、显存/RSS）。截图确认布局，
+  门禁 15/15。
+
+- 第 79 轮：窗口 resize + TAA 稳态 + HUD 字号（2026-12-11，`e49f9ca`）。
+  `width/height` 改为可变成员，处理 OSG RESIZE 事件（视口、相机 aspect、
+  pick 投影、渲染目标全部跟随；900x600 窗口截图验证）。TAA 的 Halton 抖动
+  只在相机移动时推进，静止画面收敛而不再每帧换子像素（边缘闪动），并在
+  模型加载时重置 TAA 历史。HUD 字号恢复 100%，逐 zone 耗时改为一行自动
+  换行。门禁 15/15。
+
+- 第 80 轮：调度优先级死锁修复（2026-12-11，`BENCHMARK §89`）。cap 冻结在
+  activeCost 时，回收段的严格 `>` 使新进入视野的 tile 既不激活也不驱逐；
+  现在 cap 阻塞屏内 tile 即触发按优先级驱逐屏外 tile。新增
+  `--cap-rotate-test` 探针（暂未入门禁，8 s 短跑阈值待标定）；77.5k tiles
+  旋转期实测每帧驱逐 1–3 个 tile。门禁 15/15、哈希不变。
 
 ## 7. Git workflow
 

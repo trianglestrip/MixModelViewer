@@ -253,8 +253,11 @@ void ViewerApp::applyFeatureConfig(const FeatureConfig& cfg) {
         if (chunkLoadBudget > 0) pipeline->setInstanceMaxLoadsPerFrame((uint32_t)chunkLoadBudget);
         pipeline->setSsaoEnabled(cfg.is(viewer::Feature::Ssao));
         pipeline->setSsaoRadius(cfg.ssaoRadius);
+        // Image-based ambient: SH irradiance of the procedural sky.
+        pipeline->setSkyAmbient(cfg.is(viewer::Feature::Ibl) ? 1.0f : 0.0f);
     }
     if (scheduler) { scheduler->setMaxActive(allTiles ? 0 : cfg.maxActive); scheduler->setHardMaxActive(hardMaxActive); scheduler->setCostWeightedBudget(cfg.is(viewer::Feature::CostBudget)); }
+    budgetController.setInteractiveBudget(interactiveBudget);
     budgetController.configure(cfg);
 }
 
@@ -324,6 +327,9 @@ bool ViewerApp::loadModel(const std::string& path) {
     }
     applyVramBudget(g);
     bus.configChanged.emit(features);
+    // The TAA history belongs to the previous model: keeping it would blend
+    // the old image into the new one for ~0.9^n frames (ghosting).
+    if (pipeline) pipeline->resetTaaHistory();
     modelPath = path;
     const double loadTotalMs = std::chrono::duration<double, std::milli>(
         std::chrono::high_resolution_clock::now() - loadStart).count();

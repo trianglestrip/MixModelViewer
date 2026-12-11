@@ -163,7 +163,7 @@ void ViewerApp::processEvents() {
                     // orbit keeps its world-up turntable around the picked
                     // orbit centre (the look target rides along).
                     if (dragButtonMask & osgGA::GUIEventAdapter::MIDDLE_MOUSE_BUTTON)
-                        camera.pan(dx, dy, static_cast<float>(height), 0.9f);
+                        camera.pan(dx * panSpeed, dy * panSpeed, static_cast<float>(height), 0.9f);
                     else
                         camera.orbit(dx, dy);
                     if (std::getenv("FVM_INPUT_DEBUG"))
@@ -215,6 +215,14 @@ void ViewerApp::processEvents() {
             pressEncoded = 0;
             boxSelecting = false;
             break;
+        case osgGA::GUIEventAdapter::RESIZE:
+            // The OSG window already resized its GL surface. Our viewport
+            // (glViewport every frame), camera aspect, pick projection and
+            // offscreen render targets (keyed on width/height) follow.
+            width = std::max(1, static_cast<int>(ev->getWindowWidth()));
+            height = std::max(1, static_cast<int>(ev->getWindowHeight()));
+            pickTarget.setViewportSize(width, height);
+            break;
         case osgGA::GUIEventAdapter::SCROLL:
             if (!hudWantsMouse)
             {
@@ -222,9 +230,16 @@ void ViewerApp::processEvents() {
                 // zoom in, wheel down = zoom out. Zoom toward the cursor:
                 // the point under the mouse stays put on screen and the
                 // view direction does not change, so the image never jumps.
-                const float factor =
+                const float baseFactor =
                     ev->getScrollingMotion() == osgGA::GUIEventAdapter::SCROLL_UP
                         ? 0.88f : 1.14f;
+                // Distance-proportional zoom: near the target the step shrinks
+                // (distance / scene radius), far away it stays the full notch.
+                // Never slower than 2% of the notch so the wheel always works.
+                const float proximity = std::clamp(
+                    camera.distance / std::max(radius, 1e-3f), 0.02f, 1.0f);
+                const float factor =
+                    1.0f + (baseFactor - 1.0f) * proximity * zoomSpeed;
                 float ndcX = 0.0f, ndcY = 0.0f;
                 viewer::cursorNdc(static_cast<int>(ev->getX()),
                                   static_cast<int>(ev->getY()),
@@ -265,7 +280,7 @@ void ViewerApp::processEvents() {
                 std::printf("[input] isolate %s (%zu selected)\n",
                             isolateMode ? "on" : "off", selectionCount);
                 break;
-            case 'c': case 'C':
+            case 'x': case 'X':
                 if (!selectionMask.empty())
                     std::fill(selectionMask.begin(), selectionMask.end(), 0u);
                 selectionCount = 0;
@@ -273,6 +288,12 @@ void ViewerApp::processEvents() {
                 selectionChanged.emit();
                 std::printf("[input] selection cleared\n");
                 break;
+            case 'w': case 'W': keyForward = true; break;
+            case 's': case 'S': keyBack = true; break;
+            case 'a': case 'A': keyLeft = true; break;
+            case 'd': case 'D': keyRight = true; break;
+            case 'e': case 'E': keyUp = true; break;
+            case 'c': case 'C': keyDown = true; break;
             case 'r': case 'R':
                 if (pipeline)
                 {
@@ -297,6 +318,19 @@ void ViewerApp::processEvents() {
                 break;
             default:
                 break;
+            }
+            break;
+        case osgGA::GUIEventAdapter::KEYUP:
+            // Free-fly movement is hold-to-move: release stops it.
+            switch (ev->getKey())
+            {
+            case 'w': case 'W': keyForward = false; break;
+            case 's': case 'S': keyBack = false; break;
+            case 'a': case 'A': keyLeft = false; break;
+            case 'd': case 'D': keyRight = false; break;
+            case 'e': case 'E': keyUp = false; break;
+            case 'c': case 'C': keyDown = false; break;
+            default: break;
             }
             break;
         default:

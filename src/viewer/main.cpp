@@ -559,6 +559,13 @@ void viewer::ViewerApp::run()
     std::vector<uint8_t> tileMask;
     std::vector<uint8_t> tileIoPending;
     bool switchTriggered = false;
+    // --cap-rotate-test probe state: longest run of frames where an on-screen
+    // tile was blocked by the sustained cap while nothing was evicted.
+    int capStuckFrames = 0;
+    int capStuckMax = 0;
+    // Frame time of the previous iteration, used by the WASD free-fly step.
+    float moveDt = 1.0f / 60.0f;
+    if (capRotateTest) features.set(viewer::Feature::Telemetry, true);
     const auto loopStart = std::chrono::high_resolution_clock::now();
 
     while (!done)
@@ -710,6 +717,25 @@ void viewer::ViewerApp::run()
 
         {
             FVM_SCOPED_TIMER("camera");
+            // WASD/E/C free-fly: move along the current camera basis (E/C on
+            // world up) at a scene-relative speed; focus and pivot travel
+            // together so the orbit centre stays glued to the scene.
+            if (keyForward || keyBack || keyLeft || keyRight || keyUp || keyDown)
+            {
+                const float step = moveSpeed * std::max(radius, 1.0f) * 0.6f * moveDt;
+                viewer::vec3 d(0.0f);
+                const viewer::vec3 fwd = camera.forward();
+                const viewer::vec3 right = camera.right();
+                if (keyForward) d += fwd * step;
+                if (keyBack) d -= fwd * step;
+                if (keyRight) d += right * step;
+                if (keyLeft) d -= right * step;
+                if (keyUp) d.z += step;
+                if (keyDown) d.z -= step;
+                camera.focus += d;
+                camera.pivot += d;
+                lastInputTime = std::chrono::steady_clock::now();
+            }
             eyePos = camera.eye();
             const viewer::mat4 viewM = viewer::lookAtRH(eyePos, camera.focus, viewer::vec3(0, 0, 1));
             // Adaptive near plane. A fixed 0.1 against a far plane of
@@ -727,6 +753,22 @@ void viewer::ViewerApp::run()
             // TAA Halton jitter (default off): jitter projection, un-jitter in TAA resolve.
             float taaJitterUv[2] = {0.0f, 0.0f};
             if (taaEnabled && width > 0 && height > 0) {
+                // Advance the jitter sequence only while the view changes.
+                // A static camera otherwise re-samples a different subpixel
+                // offset every frame and the 90%-history blend never
+                // converges - the model shimmers/flickers on edges forever.
+                static viewer::vec3 lastTaaEye;
+                static viewer::vec3 lastTaaFocus;
+                static float lastTaaDist = -1.0f;
+                const viewer::vec3 eyeNow = camera.eye();
+                const bool viewMoved = lastTaaDist < 0.0f ||
+                    glm::length(eyeNow - lastTaaEye) > 1e-5f ||
+                    glm::length(camera.focus - lastTaaFocus) > 1e-5f ||
+                    std::fabs(camera.distance - lastTaaDist) > 1e-5f;
+                lastTaaEye = eyeNow;
+                lastTaaFocus = camera.focus;
+                lastTaaDist = camera.distance;
+                if (viewMoved) ++taaFrameIndex;
                 const int ji = (taaFrameIndex % 8) + 1;
                 const float jx = halton(ji, 2) - 0.5f;
                 const float jy = halton(ji, 3) - 0.5f;
@@ -742,7 +784,8 @@ void viewer::ViewerApp::run()
             std::memcpy(&vpMat[0][0], viewProj, sizeof(float) * 16);
             viewer::buildFrustum(vpMat, frustum);
             if (pipeline) pipeline->setTaaJitter(taaJitterUv[0], taaJitterUv[1], taaPrevJitterUv[0], taaPrevJitterUv[1]);
-            taaPrevJitterUv[0] = taaJitterUv[0]; taaPrevJitterUv[1] = taaJitterUv[1]; ++taaFrameIndex;
+            // The frame index advanced above only when the view moved.
+            taaPrevJitterUv[0] = taaJitterUv[0]; taaPrevJitterUv[1] = taaJitterUv[1];
         }
         const float eyeArr[3] = {eyePos.x, eyePos.y, eyePos.z};
         if (pipeline && scheduler && radius > 0.0f)
@@ -892,6 +935,7 @@ void viewer::ViewerApp::run()
 
         const double frameMs = std::chrono::duration<double, std::milli>(
             std::chrono::high_resolution_clock::now() - frameStart).count();
+        moveDt = std::clamp(static_cast<float>(frameMs) / 1000.0f, 0.001f, 0.1f);
         hudAccum += frameMs;
         frameTimes.push_back(std::chrono::duration<double, std::milli>(
             std::chrono::high_resolution_clock::now() - benchStart).count());
@@ -958,7 +1002,17 @@ void viewer::ViewerApp::run()
         // disables the cap; --no-cost-cap restores the old behaviour.
         if (scheduler)
         {
-            if (!costCap || allTiles)
+            if (capRotateTest)
+            {
+                // Automated deadlock probe: pin the cap at a quarter of the
+                // model cost and disable growth. Rotating then brings new
+                // tiles on screen that cannot activate unless the reclaim
+                // pass evicts stale off-screen ones.
+                const size_t pinned = std::max<size_t>(1024, scheduler->totalCost() / 4);
+                scheduler->setActiveCostCap(pinned);
+                activeCostCap = static_cast<double>(pinned);
+            }
+            else if (!costCap || allTiles)
             {
                 scheduler->setActiveCostCap(0);
                 activeCostCap = 0.0;
@@ -1028,6 +1082,18 @@ void viewer::ViewerApp::run()
             }
         }
 
+        if (capRotateTest && scheduler)
+        {
+            // Deadlock signature: an on-screen tile is cap-blocked while the
+            // reclaim pass had nothing to evict - the visible region cannot
+            // stream in. A healthy frame either evicts or is not blocked.
+            if (scheduler->capBlockedOnScreen() && scheduler->evictedTilesLastUpdate() == 0 &&
+                scheduler->offScreenActiveTiles() > 0)
+                capStuckMax = std::max(capStuckMax, ++capStuckFrames);
+            else
+                capStuckFrames = 0;
+        }
+
         // Close the per-frame profile snapshot now that every zone of this
         // iteration has been recorded.
         fvm::profile::endFrame();
@@ -1074,6 +1140,15 @@ void viewer::ViewerApp::run()
         if (benchmarkSeconds > 0.0 && frameTimes.back() >= benchmarkSeconds * 1000.0) break;
     }
 
+    if (capRotateTest)
+    {
+        // The pinned cap must never leave the visible region stuck: more than
+        // one second of frames blocked with zero evictions is a deadlock.
+        const bool ok = capStuckMax < 120;
+        std::printf("[cap-rotate-test] stuckFramesMax=%d %s\n",
+                    capStuckMax, ok ? "PASS" : "FAIL");
+        if (!ok) exitCode = 1;
+    }
     printFrameHashAndSummary();
     runHeadlessTests();
 

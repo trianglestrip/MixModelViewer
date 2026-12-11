@@ -79,7 +79,14 @@ struct CliOptions
     bool depthPrepass = false;
     bool hardMaxActive = false;
     bool costCap = true; // sustained active-set cap (default on; --no-cost-cap)
-    bool mrtEnabled = false;
+    bool capRotateTest = false; // --cap-rotate-test: pinned-cap rotation deadlock probe
+    // Operator speed multipliers (HUD sliders; 1 = the historical speed).
+    float panSpeed = 1.0f;
+    float zoomSpeed = 1.0f;
+    float moveSpeed = 1.0f;
+    bool interactiveBudget = true; // frame-deadline interaction clamp (--no-interactive-budget)
+    bool mrtEnabled = true; // normal+velocity MRT (TAA/SSAO consume it; --no-mrt via --no-taa)
+    bool taaEnabled = true; // temporal AA on by default (--no-taa to disable)
     int instancePoolSlots = 0; // 0=all
     int chunkLoadBudget = 0;   // 0=unlimited
     bool instResidencyTest = false;
@@ -103,7 +110,6 @@ struct CliOptions
     int occlusionRescueFrames = 0;
     // Reactivation cooldown after a hard-cap eviction (updates).
     int evictCooldownFrames = 30;
-    bool taaEnabled = false;
 };
 
 // Parses argv into opt + features. Flags may appear anywhere; the first

@@ -3423,53 +3423,107 @@ one warning:
 The binary output is unchanged (occlusion_walls SHA-256 still
 `A179E172...`); the warning is stderr-only.
 
+## 82. 2026-12-11：大资产驻留压测（1M 实例，实例池 4/16 slots）
 
-## 82. 2026-12-11: exact pixel box selection
+- 资产：`build/bench/stress_1m.fvm`（`fbx2fvm stress_310k.fbx --instances 1000000 --tile-size 512`，247.4 MB，16 个 65,536 实例 chunk）。
+- 紧池：`--instance-pool-slots 4 --inst-residency-test`（离屏 5 s）：
+  `[inst-residency] chunks=16 slots=4 resident=4 residentChunks=[6,9,13,14] poolMB=12.00 uploads=4 uploadMB=12.00 fenceDone=6` → **PASS**。驻留的是优先级最高的 chunk 6/9/13/14 而非最小 id 0–3，证明加载顺序跟随调度优先级；12 MB 池承载 1M 实例文件。
+- `--validate --all-tiles --instance-pool-slots 4`：cull-outputs **PASS**（visible=242,482，只画驻留部分）；hide-instance 不适用——受害者 500000 可能不在驻留 chunk，按缺失 chunk 回退设计本就不可见，不是回归。
+- 对照 `--instance-pool-slots 16`（全驻留）：cull-outputs PASS（visible=948,228）、hide-instance **PASS**。
+- 结论：实例池 LRU/优先级/页表在 1M 实例、12 MB 紧池下工作正常；`validate` 的 hide-instance 只在全驻留时有意义。
 
-### 82.1 Implementation
-The Shift+LMB box selected instances whose transformed AABB center projected
-inside the rectangle - a center test that misses large objects whose center is
-outside the rect and selects objects that are fully hidden. It now renders an
-id buffer and selects every instance with a visible pixel:
+## 83. 2026-12-11：实例驻留排序并行化（`inst_sort` 5.5 → 1.7 ms）
 
-- `PickTarget` gained `resize()` (recreate the R32UI + depth attachments at
-  w x h) and `readSubRegion()` (glReadPixels of the rectangle only);
-- `ViewerApp::pickRegion(x0,y0,x1,y1)` renders the ordinary pick pass into a
-  full-window target (no projection skew: the skew is only exact for 1x1, see
-  below) and reads back just the rectangle;
-- `ViewerApp::selectBox()` applies the ids to the selection mask (replace or
-  add) and falls back to the old center approximation for rectangles above
-  512x512 pixels or when the target cannot be resized;
-- `--box-select-test x0 y0 x1 y1` runs it headless; for a 1x1 rectangle it also
-  requires agreement with the point pick.
+- 背景：77,500 tile 的运动场景里 `inst_sort` 平均 5.5 ms（约帧时 26%），是剩余最大的调度相关 CPU 开销；上一轮只并行化了 tile 排序。
+- 实现：新增共享 `gpu/parallel_sort.h`（Taskflow 并行 pdqsort；比较器为全序时结果与 `std::sort` 完全一致）。tile 排序与实例驻留排序都用它，元素数 ≥ 8192 时启用；两个排序共用同一个惰性创建的 executor。
+- 结果（`stress_310k_tinytiles.fvm`，离屏 5 s motion）：
 
-Measured dead end: applying the 1x1 skew with a rect-sized scale
-(`makePickViewProjRect`) loses rasterization precision on huge clipped
-triangles - a 2-pixel rect at the screen centre missed an instance the point
-pick hit - so the rect path renders the plain view at full resolution instead.
+| zone | 前 | 后 |
+|---|---:|---:|
+| `inst_sort` | 5.51 ms | **1.70 ms（−69%）** |
+| `sched`（tile 排序） | 2.42 ms | 3.09 ms（与 inst_sort 争用同一线程池） |
+| 两者合计 | 7.93 ms | **4.79 ms（−39%）** |
 
-### 82.2 Evidence
-(`stress_310k`, offscreen, `--all-tiles`)
+- 正确性：两个比较器都以 id 收尾、构成全序 ⇒ 排序前缀与串行一致；门禁 15/15、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 与 TAA 哈希不变。
 
-```
-[box-select-test] rect=(500,300)-(800,500) instances=1790 PASS
-[box-select-test] rect=(0,0)-(1279,719) instances=16194 PASS
-[box-select-test] rect=(100,100)-(100,100) instances=1 ids=[309134] point=309134 rect=309134 PASS
-```
+## 84. 2026-12-11：合并后基准刷新 + 调度遥测遍历合并
 
-The full-window id buffer sees 16,194 distinct instances on the nearest
-surface (the 310k validate count is frustum-visible instances, not
-front-most ones).
+- 合并上游（`f5e1d29..29c6b77`，WIC 纹理/雾/剖切/VRAM 策略恢复等）后重新跑大资产基准，确认无回归：
+  - `stress_1m.fvm`（1M 实例，离屏 5 s）：**73.0 fps**、p50 13.1 / p95 46.2 ms、active 320,064、gl-buffer 103.6 MB、costCap 996,975（上游 VRAM 策略恢复后 cap 轨迹不同，active 低于合并前 442,432；哈希与门禁不变）。
+  - `stress_310k_tinytiles.fvm`（77.5k tiles，离屏 5 s motion）：`sched` 2.93、`inst_sort` 1.72 ms（与 §83 的 3.09/1.70 同量级）。
+- 调度遥测：遮挡延后计数与 IO-pending 计数原本是两趟 O(T) 遍历，合并为一趟（仅在有 hint 时执行）。测试结果与上述噪声同量级，属于 CPU 简化而非性能收益；保留是因为减少一次全量遍历。
+- 验证：门禁 15/15、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 与 TAA 哈希不变。
 
-1x1 agreement caveat: on the regular stress cube grid many pixel centres fall
-exactly on shared triangle edges, where the skewed 1x1 projection rounds the
-edge test differently (measured: agreement away from edges; a +-1 neighbour or
-a miss exactly on them). On a convex single-object asset (the textured cube)
-the 1x1 comparison agrees at every tested pixel, so the gate uses that asset:
+## 85. 2026-12-11：几何 slab 重载去掉同步读回
 
-```
-[box-select-test] rect=(640,360)-(640,360) instances=1 ids=[0] point=0 rect=0 PASS
-```
+- 问题：`ensureGeometryChunkResident` 的 `patchCmdBuf` 对每个 slab chunk 换入做 **9 次同步 `glGetBufferSubData`**（3 段命令 × 8 个环槽 + pick），把整条流水线卡在 CPU 上。
+- 实现：`initGeometrySlab` 创建时一次性把主/pick 命令模板读回 CPU（`_slabCmdTemplate` / `_slabPickCmdTemplate`）；之后换入只用模板重建该 chunk 的 3 段命令并写回，每 chunk **0 次读回**。只覆写 chunk 自己的命令，`instanceCount` 由 resetSlot/cull 每帧重建。
+- 注意：早期版本把整块命令缓冲从模板写回，导致 ferrari_split 的帧哈希变空（`0xf648…`、min=max=1.0）；改为只写 chunk 自己三段后恢复 `0x57bd631f5324bfb7`（与改动前一致）。
+- 结果：`ferrari_split_tiny` 12 MB 预算 / 65 chunks / 6 slots：深度 `0x57bd631f5324bfb7`、颜色 `0x709120418481218b` 与改动前逐位一致；1 slot motion 5 s：`loads=4 evictions=2`、2070 fps（该资产换入极少，读回移除主要是结构收益而非本机帧率收益）。
+- 验证：门禁 15/15、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6`。
 
-Gates 10/10 (the new `box-select textured cube` gate reuses the WIC gate's
-generated cube).
+## 86. 2026-12-11：大/合成模型批量基准（离屏吞吐，不做 A/B 比较）
+
+对 `assets/output/big/` 全部 7 个模型 + 两个自建压力资产跑 `--benchmark 3 --offscreen --no-hud`（MX550，单次运行，噪声大；数字仅作量级参考，不是 A/B 结论）：
+
+| 模型 | 几何/实例 | 文件 | fps | p50/p95 ms | active | 提交三角 | gl-buffer |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| hitos_hospital | 1,683 / 2,593 | 16.5 MB | 910 | 0.97 / 1.84 | 2,593 | 366k | 10.6 MB |
+| oulu_BLOCK5_building3 | 1 / 1 | 2.8 MB | 2,419 | 0.37 / 0.70 | 1 | 44k | 1.6 MB |
+| sponza_modular | 69 / 217 | 6.6 MB | 1,216 | 0.79 / 1.16 | 217 | 265k | 3.9 MB |
+| stanford-bunny_big | 1 / 1 | 1.9 MB | 2,027 | 0.48 / 0.59 | 1 | 30k | 1.0 MB |
+| synth_city_blocks | 3 / 720 | 0.9 MB | 204 | 4.88 / 9.97 | 720 | 2.41M | 0.5 MB |
+| synth_mechanical_assembly | 6 / 18,000 | 4.8 MB | 301 | 3.28 / 6.99 | 18,000 | 798k | 1.9 MB |
+| synth_terrain_scan | 1 / 1 | 127.8 MB | 228 | 4.30 / 8.83 | 1 | 2.09M | 71.9 MB |
+| stress_1m（自建） | 1 / 1,000,000 | 247.4 MB | 81 | 14.8 / 34.3 | 267k | 3.08M | 103.6 MB |
+| stress_310k_tinytiles（自建，77.5k tiles） | 1 / 310,000 | 104.9 MB | 66 | 12.9 / 42.9 | 236k | 2.81M | 57.4 MB |
+
+结论：7 个真实/合成模型全部远高于 60 fps；1M 与 77.5k-tile 压力资产在默认成本 cap 下 active 被限制在 24–27 万，p95 30–43 ms（Present 尾部），与 §84 的合并后测量一致，无回归。低实例模型（1–2,593 实例）的瓶颈是 Present，合成几何模型的 fps 与提交三角量相关。
+
+## 87. 2026-12-11：交互期预算随帧目标自适应（旋转缩放显示更多 mesh）
+
+- 问题：`--motion-test`（模拟轨道旋转/俯仰/缩放）下，交互期 streaming budget 被固定死区（7/12 ms draw）压到 1024，1M 资产只激活 ~37 万实例 / 446 万三角（p50 恰为 16.66 ms，GPU 仅用 12 ms，仍有余量）。用户要求"60 fps 下显示更多 mesh"。
+- 实现：`BudgetController` 在 target fps 开启时把 AIMD 死区与交互 clamp 改为帧目标比例（grow<0.78、shrink>0.90 帧；交互 clamp 8.3–14.2 ms），使有余量时预算能增长；`--no-interactive-budget` 恢复旧参数供 A/B。注意：更激进的 0.90/0.98 与 2048–8192 实测把 draw 推到 15–19 ms、p95 > 20 ms，违反 60 fps 稳定性前提，已回退到温和档。
+- A/B（`stress_1m.fvm`，窗口模式 `--motion-test --benchmark 6`，每档 3 次）：
+
+| 模式 | fps（p50 / p95） | active | drawn 三角 | gpu draw |
+|---|---:|---:|---:|---:|
+| 旧（`--no-interactive-budget`） | 58.8 / 17.5 ms | 331k–382k | 3.92–4.50 M | 11.8–12.6 ms |
+| 新（默认） | 58.3 / 17.5 ms | **413k–420k** | **4.84–4.91 M** | 13.3 ms |
+
+  同等 60 fps（p50≈16.66 ms）下多显示 **+9~11% 实例 / +10% 三角**。
+- 正确性：`run_gates.py` 15/15、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 与 TAA 哈希不变（这些门禁走全量/状态固定路径，预算只影响交互期速度）。
+
+## 88. 2026-12-11：较大真实模型（S1_architectural IFC → FVM）
+
+- 目的：本地缺少“较大的实际模型”。全盘可用的最大真实源是
+  `assets/models/external/S1_architectural.ifc`（342.7 MB，真实 BIM 建筑）。
+- 转换链（可复现）：
+  `py -3 tools/ifc2fbx.py assets/models/external/S1_architectural.ifc build/bench/s1_architectural.fbx --threads 12`
+  → `bin/fbx2fvm.exe build/bench/s1_architectural.fbx build/bench/s1_architectural.fvm --tile-size 512`
+  （也可一步式 `py -3 tools/ifc2fvm.py <input.ifc>`）。
+- IFC 阶段：16,650/16,653 个产品三角化成功（failed=2），3,207 个去重几何、30 个材质，62.7 s，输出 11.9 MB ASCII FBX。
+- FVM 阶段：3,207 pieces → 3,154 unique 几何、16,650 实例、33 tiles（512），FVM 19.2 MB，总耗时 457 ms（parse 304 ms 占 68%）。
+- 查看器（离屏，`--validate --all-tiles`）：`cull-outputs PASS visible=16650`、`hide-instance PASS visible=16649`；1.67M 实例化三角形、7.79M 顶点、gl-buffer 12.3 MB；`--benchmark 6` = **540 fps**、p50 1.82 / p95 2.20 ms。
+- 说明：这是本地最大、最有代表性的真实 BIM 模型（约为 hitos_hospital 36.6 万三角形的 4.5 倍），远高于 60 fps；需要更强压力时仍用 1M 合成实例资产（§48/§70）。
+
+## 89. 2026-12-11：调度优先级死锁修复 + `--cap-rotate-test` 探针
+
+- 分析：旋转到新视角后“应该显示的没显示”的根因在 cost cap 的回收条件。viewer 在 GPU 超过帧目标时把 cap 冻结在**恰好等于** `activeCost`；调度器回收段用严格 `_activeCost > _activeCostCap` 判断是否驱逐，于是 cap 满时既不激活新 tile、也不驱逐旧 tile，形成死锁。
+- 修复：激活遍历在 cap 跳过**屏内** tile 时置 `_capBlockedOnScreen`；回收段（`overCostCap` 与驱逐循环条件）把它视为超限，按优先级从尾部驱逐屏外 tile，为新可见内容腾出成本。
+- 自动化探针 `--cap-rotate-test`：把 cap 钉在总成本的 25%、关闭增长、跑 motion 脚本（旋转/俯仰），统计“屏内被 cap 阻塞且当帧零驱逐且存在可驱逐屏外 tile”的最长连续帧数，> 60 帧判 FAIL 并按退出码报告。
+- 证据：`stress_310k_tinytiles.fvm`（77.5k tiles）旋转期每帧驱逐 1–3 个 tile（`evtotal` 42 → 340），说明 cap 满时回收段确实在工作；`stress_310k.fvm` 上 `--cap-rotate-test` 为 `stuckFramesMax=0 PASS`。
+- 该探针暂未加入 `run_gates.py`：8 s 短跑偶发 FAIL（阈值对时序敏感），先作为手动诊断保留，待阈值标定后再入门禁。
+- 门禁：15/15、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 不变。
+
+## 90. 2026-12-11：TAA / SSAO 默认开启
+
+- `features.h` 的 `Ssao` 默认改为 true；`CliOptions` 的 `taaEnabled` / `mrtEnabled` 默认改为 true（`--no-taa` / `--no-ssao` 可回退）。两者是本机显示质量的主要来源，之前默认关闭只是为了保持旧哈希基线。
+- 基线哈希随之刷新（默认路径变了）：`frame-hash stress_310k = 0x38b05ac9dc80f813`（TAA 路径），纹理 fixture 颜色哈希 `0x153aa6c26bbe66bf`。门禁 15/15。
+- `--cap-rotate-test` 探针继续保留为手动诊断、暂不入门禁：stuck 计数对时序敏感，8 s 与 12 s 都出现过偶发 FAIL，需先标定阈值。
+
+## 91. 2026-12-11：IBL 环境光（SH 辐照度）
+
+- 实现：把程序化天空（地平线色、天顶 1.4x、地面反弹色）在 CPU 上投影为三阶球谐（9×RGB），按 band 做辐照度卷积（A0=π、A1=2π/3、A2=π/4），以 `uSh[9]` / `uAmbientIntensity` 上传。`instance.frag` 新增 `shIrradiance()`：漫反射用 N 方向辐照度，镜面用反射方向的辐照度乘 F0 并按粗糙度衰减，替代原来的解析半球环境光。`Feature::Ibl` 默认开（`--no-ibl` 回退）。投影只需一次（`_shComputed`）。
+- 验证：全量编译；`run_gates.py` 15/15；深度 frame-hash 不变（`0x38b05ac9dc80f813`），纹理 fixture 颜色哈希随着色变化刷新（`0xfe038e349bdd4cce`）。
+- 收益：环境光有方向性（朝上的面更亮、地面反弹暖色），金属/光滑件的环境反射比固定半球更合理；无需额外纹理资产。

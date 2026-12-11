@@ -66,6 +66,23 @@ uniform int uMono;
 // Physically based shading parameters (GGX specular + ACES tone mapping).
 uniform float uRoughness;
 uniform float uMetalness;
+// Image-based ambient lighting: 3rd-order SH irradiance of the environment
+// (z-up world) and an intensity gate (0 = analytic hemisphere fallback).
+uniform vec3 uSh[9];
+uniform float uAmbientIntensity;
+
+// Irradiance from the SH coefficients (band-convolved on the CPU).
+vec3 shIrradiance(vec3 n)
+{
+    return max(vec3(0.0),
+          uSh[0] * 0.282095
+        + uSh[1] * (0.488603 * n.y) + uSh[2] * (0.488603 * n.z)
+        + uSh[3] * (0.488603 * n.x)
+        + uSh[4] * (1.092548 * n.x * n.y) + uSh[5] * (1.092548 * n.y * n.z)
+        + uSh[6] * (0.315392 * (3.0 * n.z * n.z - 1.0))
+        + uSh[7] * (1.092548 * n.x * n.z)
+        + uSh[8] * (0.546274 * (n.x * n.x - n.y * n.y)));
+}
 uniform vec3 uMonoAlbedo;
 uniform bool uHasTriColors;
 
@@ -211,7 +228,18 @@ void main()
     vec3 lightColor = vec3(1.0, 0.97, 0.92) * uLightIntensity;
     // Per-vertex surface parameters: the GPU-driven path forwards the global
     // overrides unchanged; the baseline path bakes per-face values.
-    const float roughness = vRoughness;
+    // Specular anti-aliasing (normal filtering): a surface whose normals vary
+    // quickly across a pixel aliases the GGX highlight into fireflies. Clamp
+    // the roughness by the normal's screen-space variance (Filament's
+    // kernelRoughness): variance = 0.25 * (|dN/dx|² + |dN/dy|²), capped at
+    // 0.18 so flat geometry keeps its authored roughness.
+    float roughness = vRoughness;
+    {
+        vec3 dNdx = dFdx(N);
+        vec3 dNdy = dFdy(N);
+        const float variance = 0.25 * (dot(dNdx, dNdx) + dot(dNdy, dNdy));
+        roughness = clamp(roughness + min(2.0 * variance, 0.18), 0.0, 1.0);
+    }
     const float metalness = vMetalness;
     vec3 F0 = mix(vec3(0.04), albedo, metalness);
     float ndl = max(dot(N, L), 0.0);
@@ -227,6 +255,17 @@ void main()
     vec3 sky = vec3(0.42, 0.50, 0.62);
     vec3 ground = vec3(0.24, 0.22, 0.20);
     vec3 ambient = mix(ground, sky, 0.5 + 0.5 * N.z) * albedo * (1.0 - metalness * 0.5) * 1.35;
+    if (uAmbientIntensity > 0.0)
+    {
+        // Image-based ambient: 3rd-order SH irradiance of the environment for
+        // the diffuse term, plus a cheap specular term evaluated along the
+        // reflection vector. Replaces the analytic hemisphere above.
+        vec3 irr = shIrradiance(N);
+        vec3 R = reflect(-V, N);
+        vec3 envSpec = shIrradiance(R);
+        ambient = (albedo * (1.0 - metalness) * irr / 3.14159265 +
+                   envSpec * F0 * (1.0 - roughness * 0.7)) * uAmbientIntensity;
+    }
 
     // Fresnel-driven rim keeps silhouette readability on dark parts.
     float rim = pow(1.0 - max(dot(N, V), 0.0), 3.5);

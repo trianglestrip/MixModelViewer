@@ -28,10 +28,23 @@ target of the project (310k native FBX instances).
 
 ## `external/`
 
-Large-source sets, kept out of the flat top level: IFC originals
-(`S1_architectural.ifc`, `HITOS_070308.ifc`, DigitalHub FM-*, `LargeBuilding.ifc`)
-with `MODEL_CATALOG.md` / `SOURCES.md`, plus the `big/` (round-43 large
-models), `city_scale/`, `gni_bim/`, `hospital/` and `new_batch/` sets.
+Raw source datasets only: IFC originals (`S1_architectural.ifc`,
+`HITOS_070308.ifc`, DigitalHub FM-*, `LargeBuilding.ifc`) with
+`MODEL_CATALOG.md` / `SOURCES.md`, plus the `city_scale/`, `gni_bim/`,
+`hospital/` and `new_batch/` sets. Every FBX model lives in this directory
+(flat), including the former `big/` set (`hitos_hospital`,
+`oulu_BLOCK5_building3`, `sponza_modular`, `stanford-bunny_big`,
+`synth_city_blocks`, `synth_mechanical_assembly`, `synth_terrain_scan`).
+
+## 2026-12-11 flatten
+
+`assets/models/external/big/*.fbx` and `assets/output/big/*.fvm` were moved
+to their flat parents, so one directory listing shows every model. Small
+duplicates were deleted in the same pass: the `build/bench` copies of the
+1M / 77.5k-tile / S1 / hitos-50k FVMs (kept in `assets/output`), the
+regenerable `bin/uigen_*.fvm` conversion products, the `.scratch/`
+throwaway files and the stale `build/ifc_*` artifacts. `assets/output/
+fixtures/` is unchanged.
 
 ## Removed (2026-12-10 flatten)
 
