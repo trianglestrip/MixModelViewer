@@ -3521,3 +3521,9 @@ The binary output is unchanged (occlusion_walls SHA-256 still
 - `features.h` 的 `Ssao` 默认改为 true；`CliOptions` 的 `taaEnabled` / `mrtEnabled` 默认改为 true（`--no-taa` / `--no-ssao` 可回退）。两者是本机显示质量的主要来源，之前默认关闭只是为了保持旧哈希基线。
 - 基线哈希随之刷新（默认路径变了）：`frame-hash stress_310k = 0x38b05ac9dc80f813`（TAA 路径），纹理 fixture 颜色哈希 `0x153aa6c26bbe66bf`。门禁 15/15。
 - `--cap-rotate-test` 探针继续保留为手动诊断、暂不入门禁：stuck 计数对时序敏感，8 s 与 12 s 都出现过偶发 FAIL，需先标定阈值。
+
+## 91. 2026-12-11：IBL 环境光（SH 辐照度）
+
+- 实现：把程序化天空（地平线色、天顶 1.4x、地面反弹色）在 CPU 上投影为三阶球谐（9×RGB），按 band 做辐照度卷积（A0=π、A1=2π/3、A2=π/4），以 `uSh[9]` / `uAmbientIntensity` 上传。`instance.frag` 新增 `shIrradiance()`：漫反射用 N 方向辐照度，镜面用反射方向的辐照度乘 F0 并按粗糙度衰减，替代原来的解析半球环境光。`Feature::Ibl` 默认开（`--no-ibl` 回退）。投影只需一次（`_shComputed`）。
+- 验证：全量编译；`run_gates.py` 15/15；深度 frame-hash 不变（`0x38b05ac9dc80f813`），纹理 fixture 颜色哈希随着色变化刷新（`0xfe038e349bdd4cce`）。
+- 收益：环境光有方向性（朝上的面更亮、地面反弹暖色），金属/光滑件的环境反射比固定半球更合理；无需额外纹理资产。

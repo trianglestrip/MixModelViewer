@@ -278,6 +278,9 @@ public:
     // by the viewer). Radius is in world units.
     void setSsaoEnabled(bool enabled) { _ssaoEnabled = enabled; }
     void setSsaoRadius(float radius) { _ssaoRadius = std::max(0.0f, radius); }
+    // Image-based ambient: SH irradiance of the procedural sky, projected
+    // once on the CPU. 0 disables it (analytic hemisphere fallback).
+    void setSkyAmbient(float intensity);
     bool ssaoEnabled() const { return _ssaoEnabled; }
 
     // Key light for the PBR pass (roadmap P2 view controls). Direction is
@@ -406,6 +409,8 @@ private:
         int uHasTriColors = -1, uHasTriColorsPick = -1;
         int uTextures0 = -1, uTextures1 = -1, uHasTextures = -1;
         int uRoughness = -1, uMetalness = -1;
+        // Image-based ambient (SH irradiance + intensity gate).
+        int uSh = -1, uAmbientIntensity = -1;
         int uLodPx = -1, uPixelScale = -1, uCameraPosCull = -1;
         int uClipEnabledCull = -1, uClipAxisCull = -1, uClipValueCull = -1, uClipInvertCull = -1;
         int uProxyCmdIndex = -1;   // cull: proxy command slot, 0xFFFFFFFFu = off
@@ -633,6 +638,13 @@ private:
     int _uHasColors = -1;
     int _uRoughness = -1;
     int _uMetalness = -1;
+    // Image-based ambient: SH irradiance coefficients (9 x rgb, z-up world)
+    // and the intensity gate. Computed once from the procedural sky.
+    int _uSh = -1;
+    int _uAmbientIntensity = -1;
+    float _sh[27] = {};
+    float _ambientIntensity = 0.0f;
+    bool _shComputed = false;
     int _uHasColorsPick = -1;
     int _uHasMaterials = -1;
     int _uHasMaterialsPick = -1;

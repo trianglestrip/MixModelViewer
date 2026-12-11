@@ -36,6 +36,7 @@ namespace viewer {
     X(Edges,              false, "--edges",       "--no-edges",      nullptr) \
     X(Msaa,               false, "--msaa",        "--no-msaa",       "--msaa-samples") \
     X(Ssao,               true,  "--ssao",        "--no-ssao",       "--ssao-radius") \
+    X(Ibl,                true,  "--ibl",         "--no-ibl",        nullptr) \
     X(CostBudget,         true,  "--cost-budget", "--no-cost-budget", nullptr)
 
 enum class Feature : std::size_t

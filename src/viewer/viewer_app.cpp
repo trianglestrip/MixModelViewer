@@ -253,6 +253,8 @@ void ViewerApp::applyFeatureConfig(const FeatureConfig& cfg) {
         if (chunkLoadBudget > 0) pipeline->setInstanceMaxLoadsPerFrame((uint32_t)chunkLoadBudget);
         pipeline->setSsaoEnabled(cfg.is(viewer::Feature::Ssao));
         pipeline->setSsaoRadius(cfg.ssaoRadius);
+        // Image-based ambient: SH irradiance of the procedural sky.
+        pipeline->setSkyAmbient(cfg.is(viewer::Feature::Ibl) ? 1.0f : 0.0f);
     }
     if (scheduler) { scheduler->setMaxActive(allTiles ? 0 : cfg.maxActive); scheduler->setHardMaxActive(hardMaxActive); scheduler->setCostWeightedBudget(cfg.is(viewer::Feature::CostBudget)); }
     budgetController.setInteractiveBudget(interactiveBudget);
