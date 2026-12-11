@@ -180,7 +180,9 @@ def main():
 
     # 2e) Textured conversion (WIC): generate a textured cube FBX twice (PNG as
     #     an external file and embedded as base64), convert both, and require
-    #     the texture path active with identical color hashes.
+    #     the texture path active with identical color hashes. A third build
+    #     with zlib compression disabled must render the same colors (the
+    #     compression is lossless).
     conv_exe = REPO / "bin" / "fbx2fvm.exe"
     gen = REPO / "tools" / "gen_textured_fbx.py"
     tmp = REPO / "build" / "verify" / "gate_textured"
@@ -190,12 +192,16 @@ def main():
         tmp.mkdir(parents=True, exist_ok=True)
         hashes = []
         ok = True
-        for extra, name in (([], "ext"), (["--embed"], "emb")):
+        # 64x64: large enough that zlib actually shrinks the payload.
+        for gen_extra, conv_extra, name in (
+                (["--size", "64"], [], "ext"),
+                (["--size", "64", "--embed"], [], "emb"),
+                (["--size", "64"], ["--no-texture-compress"], "raw")):
             fbx = tmp / f"textured_{name}.fbx"
             fvm = tmp / f"textured_{name}.fvm"
-            subprocess.run([sys.executable, str(gen), str(fbx), *extra],
+            subprocess.run([sys.executable, str(gen), str(fbx), *gen_extra],
                            capture_output=True, text=True, timeout=120)
-            conv = subprocess.run([str(conv_exe), str(fbx), str(fvm)],
+            conv = subprocess.run([str(conv_exe), str(fbx), str(fvm), *conv_extra],
                                   capture_output=True, text=True, timeout=120)
             if conv.returncode != 0 or not fvm.exists():
                 ok = False
@@ -206,8 +212,9 @@ def main():
             hashes.append(match.group(1) if match else None)
             ok = ok and proc.returncode == 0 and match is not None and \
                 tex is not None and tex.group(1) == "1"
-        report("textured-convert (WIC)", ok and len(hashes) == 2 and
-               hashes[0] is not None and hashes[0] == hashes[1], f" ({hashes})")
+        report("textured-convert (WIC)", ok and len(hashes) == 3 and
+               hashes[0] is not None and hashes[0] == hashes[1] == hashes[2],
+               f" (ext/emb/raw {hashes})")
 
         # 2e-2) Exact box selection: the rectangle pick must agree with the
         #       point pick on a single pixel. Uses the textured cube (convex,

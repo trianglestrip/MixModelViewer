@@ -3527,3 +3527,33 @@ The binary output is unchanged (occlusion_walls SHA-256 still
 - 实现：把程序化天空（地平线色、天顶 1.4x、地面反弹色）在 CPU 上投影为三阶球谐（9×RGB），按 band 做辐照度卷积（A0=π、A1=2π/3、A2=π/4），以 `uSh[9]` / `uAmbientIntensity` 上传。`instance.frag` 新增 `shIrradiance()`：漫反射用 N 方向辐照度，镜面用反射方向的辐照度乘 F0 并按粗糙度衰减，替代原来的解析半球环境光。`Feature::Ibl` 默认开（`--no-ibl` 回退）。投影只需一次（`_shComputed`）。
 - 验证：全量编译；`run_gates.py` 15/15；深度 frame-hash 不变（`0x38b05ac9dc80f813`），纹理 fixture 颜色哈希随着色变化刷新（`0xfe038e349bdd4cce`）。
 - 收益：环境光有方向性（朝上的面更亮、地面反弹暖色），金属/光滑件的环境反射比固定半球更合理；无需额外纹理资产。
+
+## 92. 2026-12-11: converter zlib-compresses texture payloads
+
+The WIC extraction stored raw RGBA8. `fbx2fvm` now zlib-compresses each texture
+(`TextureRecord.format = 1`, already supported by the viewer's upload path)
+when the result is at least 64 bytes smaller, and the content dedup inflates a
+stored entry before comparing (only on a hash match). `--no-texture-compress`
+restores raw payloads.
+
+Evidence (64x64 checker, `tools/gen_textured_fbx.py --size 64`):
+
+| build | stored texture bytes | FVM size | color-hash |
+|---|---:|---:|---|
+| `--no-texture-compress` | 16,384 | 18,701 B | `0x8d061a7f95511b6c` |
+| default (zlib) | **223** | **2,540 B** | `0x8d061a7f95511b6c` |
+
+7.4x smaller file with a bit-identical rendered color hash - the compression is
+lossless. `run_gates.py` converts the textured cube three ways (external PNG,
+embedded, raw) and requires the same color hash for all of them.
+
+## 93. 2026-12-11: TAA jitter no longer invalidates the tile priority order
+
+The scheduler's projected-area priority is derived from `viewProj`. Under TAA
+the projection carries a subpixel Halton jitter that changes every frame, so
+`setViewProjection` saw a different matrix each frame, invalidated the order,
+and re-sorted every `_resortMinFrames` (2) updates even for a static camera.
+The viewer now feeds the scheduler the un-jittered matrix (`schedulerViewProj`,
+built before the jitter is added); the draw still uses the jittered one.
+
+Rendering is unchanged: the TAA depth hash stays `0xb30498aa1713d8fe`.

@@ -247,6 +247,8 @@ struct ViewerApp : CliOptions
     float view[16] = {};
     float proj[16] = {};
     float viewProj[16] = {};
+    // Un-jittered viewProj for the scheduler (see the camera block in main.cpp).
+    float schedulerViewProj[16] = {};
     float frustum[24] = {};
     vec3 eyePos{0.0f, 0.0f, 0.0f};
     uint64_t profileFrames = 0;

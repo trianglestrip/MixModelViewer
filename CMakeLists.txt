@@ -140,7 +140,10 @@ add_executable(fbx2fvm
 target_include_directories(fbx2fvm PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/converter")
-target_link_libraries(fbx2fvm PRIVATE fvm_core ufbx_lib windowscodecs ole32)
+target_link_libraries(fbx2fvm PRIVATE fvm_core ufbx_lib windowscodecs ole32 ${ZLIB_LIBRARY})
+if (ZLIB_INCLUDE_DIR)
+    target_include_directories(fbx2fvm PRIVATE "${ZLIB_INCLUDE_DIR}")
+endif()
 # Taskflow instantiates std::aligned_storage with extended alignment under
 # MSVC, which trips a hard static_assert unless the conforming mode is opted
 # into explicitly.

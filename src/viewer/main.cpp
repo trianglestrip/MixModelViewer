@@ -750,6 +750,17 @@ void viewer::ViewerApp::run()
                                        std::max(radius * 20.0f, 100.0f));
             viewer::flatten(viewM, view);
             viewer::flatten(projM, proj);
+            // Scheduler matrix: un-jittered. TAA's subpixel jitter changes
+            // viewProj every frame, which would invalidate the tile priority
+            // order and force a re-sort every _resortMinFrames frames for a
+            // priority change far below one pixel. Streaming priority only
+            // needs the stable matrix; the draw below still uses the jittered
+            // one.
+            auto buildViewProj = [&](const float* projIn, float* out) {
+                for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r)
+                    out[c*4+r] = projIn[0*4+r]*view[c*4+0] + projIn[1*4+r]*view[c*4+1] + projIn[2*4+r]*view[c*4+2] + projIn[3*4+r]*view[c*4+3];
+            };
+            buildViewProj(proj, schedulerViewProj);
             // TAA Halton jitter (default off): jitter projection, un-jitter in TAA resolve.
             float taaJitterUv[2] = {0.0f, 0.0f};
             if (taaEnabled && width > 0 && height > 0) {
@@ -778,8 +789,7 @@ void viewer::ViewerApp::run()
                 proj[9] += 2.0f * taaJitterUv[1];   // NDC y offset
             }
             // vp = proj * view (column-major)
-            for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r)
-                viewProj[c*4+r] = proj[0*4+r]*view[c*4+0] + proj[1*4+r]*view[c*4+1] + proj[2*4+r]*view[c*4+2] + proj[3*4+r]*view[c*4+3];
+            buildViewProj(proj, viewProj);
             glm::mat4 vpMat(1.0f);
             std::memcpy(&vpMat[0][0], viewProj, sizeof(float) * 16);
             viewer::buildFrustum(vpMat, frustum);
@@ -808,7 +818,7 @@ void viewer::ViewerApp::run()
         // (NAVISWORKS_PIPELINE 4.1 / section 3).
         if (scheduler)
         {
-            scheduler->setViewProjection(viewProj, width, height);
+            scheduler->setViewProjection(schedulerViewProj, width, height);
             const auto idleMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - lastInputTime).count();
             scheduler->setBackfill(idleMs >= kInteractiveMs);

@@ -28,6 +28,7 @@
 #include "taskflow/algorithm/sort.hpp"
 #include "ufbx.h"
 #include "ufbx_thread_pool.h"
+#include <zlib.h>
 
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -65,7 +66,8 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "Usage: fbx2fvm <input.fbx> <output.fvm> "
                              "[--instances <count>] [--threads <n>] [--ufbx-threads <n>] "
                              "[--tile-size <n|auto>] [--legacy-morton] [--no-colors] [--no-dedup] [--no-index-dedup] [--split-tris <n>] "
-                             "[--manifold-split] [--manifold-min-tris <n>] [--manifold-max-pieces <n>]\n");
+                             "[--manifold-split] [--manifold-min-tris <n>] [--manifold-max-pieces <n>] "
+                             "[--no-texture-compress]\n");
         return 1;
     }
     const std::string input = argv[1];
@@ -83,6 +85,7 @@ int main(int argc, char** argv)
     bool manifoldSplit = false;  // connected-component split before the spatial split
     size_t manifoldMinTris = 512; // components below this merge into one remainder
     size_t manifoldMaxPieces = 64; // cap on large components per source mesh (0 = unlimited)
+    bool textureCompress = true;  // zlib-compress texture payloads when smaller
     for (int i = 3; i < argc; ++i)
     {
         if (std::string(argv[i]) == "--instances" && i + 1 < argc)
@@ -117,6 +120,8 @@ int main(int argc, char** argv)
             manifoldMinTris = std::strtoull(argv[i + 1], nullptr, 10);
         else if (std::string(argv[i]) == "--manifold-max-pieces" && i + 1 < argc)
             manifoldMaxPieces = std::strtoull(argv[i + 1], nullptr, 10);
+        else if (std::string(argv[i]) == "--no-texture-compress")
+            textureCompress = false;
     }
     if (threadCount == 0)
     {
@@ -666,40 +671,76 @@ int main(int argc, char** argv)
             hash = fvm::fnv1aAppend(hash, &image.height, sizeof(image.height));
             hash = fvm::fnv1aAppend(hash, image.rgba.data(), image.rgba.size());
             auto& bucket = pixelBuckets[hash];
+            // Exact content comparison against the stored payload: raw entries
+            // compare directly, zlib entries are inflated first (only reached
+            // on a hash match, so the cost is negligible).
+            auto sameContent = [&](const fvm::TextureRecord& rec) {
+                if (rec.width != image.width || rec.height != image.height)
+                    return false;
+                const uint8_t* stored = model.textureData.data() + rec.dataOffset;
+                if (rec.format == 0)
+                    return rec.dataBytes == image.rgba.size() &&
+                           std::memcmp(stored, image.rgba.data(), image.rgba.size()) == 0;
+                if (rec.format != 1) return false;
+                std::vector<uint8_t> inflated(image.rgba.size());
+                uLongf dstLen = static_cast<uLongf>(inflated.size());
+                if (::uncompress(inflated.data(), &dstLen, stored, rec.dataBytes) != Z_OK ||
+                    dstLen != inflated.size())
+                    return false;
+                return std::memcmp(inflated.data(), image.rgba.data(), inflated.size()) == 0;
+            };
             for (uint32_t id : bucket)
             {
-                const fvm::TextureRecord& rec = model.textures[id];
-                if (rec.width == image.width && rec.height == image.height &&
-                    rec.dataBytes == image.rgba.size() &&
-                    std::memcmp(model.textureData.data() + rec.dataOffset,
-                                image.rgba.data(), image.rgba.size()) == 0)
+                if (sameContent(model.textures[id]))
                 {
                     textureIds[tex] = id;
                     return id;
                 }
             }
-            if (model.textureData.size() + image.rgba.size() >
+            // Store zlib-compressed when it actually shrinks (TextureRecord
+            // format 1): a 2K RGBA8 texture is 16 MB raw. The viewer inflates
+            // it transparently at upload.
+            const uint8_t* payload = image.rgba.data();
+            size_t payloadBytes = image.rgba.size();
+            uint32_t payloadFormat = 0;
+            std::vector<uint8_t> packed;
+            if (textureCompress)
+            {
+                uLongf bound = compressBound(static_cast<uLong>(image.rgba.size()));
+                packed.resize(bound);
+                if (::compress2(packed.data(), &bound, image.rgba.data(),
+                                static_cast<uLong>(image.rgba.size()),
+                                Z_BEST_SPEED) == Z_OK &&
+                    bound + 64 < image.rgba.size())
+                {
+                    packed.resize(bound);
+                    payload = packed.data();
+                    payloadBytes = packed.size();
+                    payloadFormat = 1;
+                }
+            }
+            if (model.textureData.size() + payloadBytes >
                 static_cast<size_t>(UINT32_MAX))
             {
                 decodeFailure(tex, "texture data exceeds 4 GB");
                 textureIds[tex] = 0;
                 return 0;
             }
-            fvm::TextureRecord rec;
-            rec.width = image.width;
-            rec.height = image.height;
-            rec.dataOffset = static_cast<uint32_t>(model.textureData.size());
-            rec.dataBytes = static_cast<uint32_t>(image.rgba.size());
-            rec.format = 0; // raw RGBA8 rows
             if (!textureTableStarted)
             {
                 model.textures.push_back(fvm::TextureRecord{}); // id 0 = none
                 textureTableStarted = true;
             }
+            fvm::TextureRecord rec;
+            rec.width = image.width;
+            rec.height = image.height;
+            rec.dataOffset = static_cast<uint32_t>(model.textureData.size());
+            rec.dataBytes = static_cast<uint32_t>(payloadBytes);
+            rec.format = payloadFormat;
             const uint32_t id = static_cast<uint32_t>(model.textures.size());
             model.textures.push_back(rec);
             model.textureData.insert(model.textureData.end(),
-                                     image.rgba.begin(), image.rgba.end());
+                                     payload, payload + payloadBytes);
             bucket.push_back(id);
             textureIds[tex] = id;
             ++decoded;
