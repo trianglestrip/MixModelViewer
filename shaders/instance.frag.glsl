@@ -228,7 +228,18 @@ void main()
     vec3 lightColor = vec3(1.0, 0.97, 0.92) * uLightIntensity;
     // Per-vertex surface parameters: the GPU-driven path forwards the global
     // overrides unchanged; the baseline path bakes per-face values.
-    const float roughness = vRoughness;
+    // Specular anti-aliasing (normal filtering): a surface whose normals vary
+    // quickly across a pixel aliases the GGX highlight into fireflies. Clamp
+    // the roughness by the normal's screen-space variance (Filament's
+    // kernelRoughness): variance = 0.25 * (|dN/dx|² + |dN/dy|²), capped at
+    // 0.18 so flat geometry keeps its authored roughness.
+    float roughness = vRoughness;
+    {
+        vec3 dNdx = dFdx(N);
+        vec3 dNdy = dFdy(N);
+        const float variance = 0.25 * (dot(dNdx, dNdx) + dot(dNdy, dNdy));
+        roughness = clamp(roughness + min(2.0 * variance, 0.18), 0.0, 1.0);
+    }
     const float metalness = vMetalness;
     vec3 F0 = mix(vec3(0.04), albedo, metalness);
     float ndl = max(dot(N, L), 0.0);
