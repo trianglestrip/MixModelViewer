@@ -862,6 +862,12 @@ public:
     size_t geometrySlabSlotBytes() const;
 private:
     GeometryResidencyManager _geomResidency;
+    // Immutable command template captured once when the slab is created.
+    // patchCmdBuf used to read each command buffer back 3x per chunk load
+    // (synchronous glGetBufferSubData on 9 buffers); now only the changed
+    // baseVertex/firstIndex are rewritten from this CPU copy.
+    std::vector<DrawElementsIndirectCommand> _slabCmdTemplate;
+    std::vector<DrawElementsIndirectCommand> _slabPickCmdTemplate;
     int _geomBudgetMb = 0;
     bool _geomBudgetEvicted = false;
 public:

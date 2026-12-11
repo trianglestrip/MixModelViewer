@@ -3453,3 +3453,11 @@ The binary output is unchanged (occlusion_walls SHA-256 still
   - `stress_310k_tinytiles.fvm`（77.5k tiles，离屏 5 s motion）：`sched` 2.93、`inst_sort` 1.72 ms（与 §83 的 3.09/1.70 同量级）。
 - 调度遥测：遮挡延后计数与 IO-pending 计数原本是两趟 O(T) 遍历，合并为一趟（仅在有 hint 时执行）。测试结果与上述噪声同量级，属于 CPU 简化而非性能收益；保留是因为减少一次全量遍历。
 - 验证：门禁 15/15、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 与 TAA 哈希不变。
+
+## 85. 2026-12-11：几何 slab 重载去掉同步读回
+
+- 问题：`ensureGeometryChunkResident` 的 `patchCmdBuf` 对每个 slab chunk 换入做 **9 次同步 `glGetBufferSubData`**（3 段命令 × 8 个环槽 + pick），把整条流水线卡在 CPU 上。
+- 实现：`initGeometrySlab` 创建时一次性把主/pick 命令模板读回 CPU（`_slabCmdTemplate` / `_slabPickCmdTemplate`）；之后换入只用模板重建该 chunk 的 3 段命令并写回，每 chunk **0 次读回**。只覆写 chunk 自己的命令，`instanceCount` 由 resetSlot/cull 每帧重建。
+- 注意：早期版本把整块命令缓冲从模板写回，导致 ferrari_split 的帧哈希变空（`0xf648…`、min=max=1.0）；改为只写 chunk 自己三段后恢复 `0x57bd631f5324bfb7`（与改动前一致）。
+- 结果：`ferrari_split_tiny` 12 MB 预算 / 65 chunks / 6 slots：深度 `0x57bd631f5324bfb7`、颜色 `0x709120418481218b` 与改动前逐位一致；1 slot motion 5 s：`loads=4 evictions=2`、2070 fps（该资产换入极少，读回移除主要是结构收益而非本机帧率收益）。
+- 验证：门禁 15/15、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6`。

@@ -84,6 +84,25 @@ bool Pipeline::initGeometrySlab(osg::GLExtensions* g, uint32_t chunkGeomCount, u
 {
     configureGeometrySlab(chunkGeomCount, maxSlots);
     if (!_geomResidency.chunked || _geomResidency.chunkCount == 0) return false;
+    // Capture the immutable command template once. The command buffers are
+    // still the full-array ones from upload() at this point; later slab
+    // reloads only rewrite baseVertex/firstIndex from this copy instead of
+    // reading every ring slot back (9x3 synchronous glGetBufferSubData).
+    {
+        auto readCommands = [&](unsigned int buf,
+                                std::vector<DrawElementsIndirectCommand>& out) {
+            if (!buf) return;
+            const size_t count = _buffers.commandCount();
+            out.assign(count, DrawElementsIndirectCommand{});
+            g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, buf);
+            g->glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                                  static_cast<GLsizeiptr>(count * sizeof(DrawElementsIndirectCommand)),
+                                  out.data());
+            g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+        };
+        readCommands(_buffers.commandSsbo[0], _slabCmdTemplate);
+        readCommands(_buffers.pickCommandSsbo, _slabPickCmdTemplate);
+    }
     // Compute slab slot sizes.
     uint32_t maxV=0,maxI=0,maxE=0;
     for (auto& c:_geomChunks){ maxV=std::max(maxV,c.vertexCount); maxI=std::max(maxI,c.indexCount); maxE=std::max(maxE,c.edgeCount); }
@@ -346,37 +365,54 @@ bool Pipeline::ensureGeometryChunkResident(osg::GLExtensions* g, uint32_t chunkI
     g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     // Remap commands for this chunk (main and pick command buffers; all slots).
     // Commands layout: [0..G) tris, [G..2G) edges, [2G] proxy.
-    auto patchCmdBuf=[&](unsigned int buf){
-        if(!buf) return;
+    // The immutable fields (count/firstIndex/baseVertex/baseInstance) are
+    // taken from the CPU template captured in initGeometrySlab; only
+    // baseVertex/firstIndex change with the slot. `instanceCount` is written
+    // by the cull shader and cleared by resetSlot every frame, so the
+    // template's value is irrelevant - zero it for clarity.
+    auto patchCmdBuf=[&](unsigned int buf, const std::vector<DrawElementsIndirectCommand>& tmpl){
+        if(!buf || tmpl.size() < _buffers.commandCount()) return;
+        const size_t triBase = 0;
+        const size_t edgeOff = _buffers.geometryCount;
+        const size_t rescueOff = _buffers.rescueTriangleCommandIndex();
+        // Only the chunk's commands are rewritten; other geometries keep
+        // whatever the cull shader last wrote. instanceCount is cleared by
+        // resetSlot every frame before the cull re-populates it.
         std::vector<DrawElementsIndirectCommand> cmds(ci.geomCount);
-        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, buf);
-        // read existing commands for this chunk
-        g->glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, (GLintptr)(ci.firstGeom*sizeof(DrawElementsIndirectCommand)), (GLsizeiptr)(cmds.size()*sizeof(DrawElementsIndirectCommand)), cmds.data());
-        for(uint32_t i=0;i<ci.geomCount;++i){ cmds[i].baseVertex=recs[i].baseVertex; cmds[i].firstIndex=recs[i].firstIndex; }
-        g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, (GLintptr)(ci.firstGeom*sizeof(DrawElementsIndirectCommand)), (GLsizeiptr)(cmds.size()*sizeof(DrawElementsIndirectCommand)), cmds.data());
-        // edge commands
         std::vector<DrawElementsIndirectCommand> ecmds(ci.geomCount);
-        const size_t edgeOff = (_model.geometryCount() + ci.firstGeom) * sizeof(DrawElementsIndirectCommand);
-        g->glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, (GLintptr)edgeOff, (GLsizeiptr)(ecmds.size()*sizeof(DrawElementsIndirectCommand)), ecmds.data());
+        std::vector<DrawElementsIndirectCommand> rcmds(ci.geomCount);
         for(uint32_t i=0;i<ci.geomCount;++i){
-            const auto gv=_model.geometry(ci.firstGeom+i);
+            const uint32_t gi = ci.firstGeom+i;
+            cmds[i] = tmpl[triBase + gi];
+            cmds[i].instanceCount = 0;
+            cmds[i].baseVertex=recs[i].baseVertex;
+            cmds[i].firstIndex=recs[i].firstIndex;
+            const auto gv=_model.geometry(gi);
             const uint32_t edgeOffGeom = (gv.edges && _model.edgesBase()) ? static_cast<uint32_t>(gv.edges - _model.edgesBase()) : ci.edgeStart;
             const uint32_t eDelta = edgeOffGeom - ci.edgeStart;
+            ecmds[i] = tmpl[edgeOff + gi];
+            ecmds[i].instanceCount = 0;
             ecmds[i].baseVertex=recs[i].baseVertex;
             ecmds[i].firstIndex=(uint32_t)((size_t)slot*maxE + eDelta);
+            rcmds[i] = tmpl[rescueOff + gi];
+            rcmds[i].instanceCount = 0;
+            rcmds[i].baseVertex=recs[i].baseVertex;
+            rcmds[i].firstIndex=recs[i].firstIndex;
         }
-        g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, (GLintptr)edgeOff, (GLsizeiptr)(ecmds.size()*sizeof(DrawElementsIndirectCommand)), ecmds.data());
-        // Rescue triangle segment: mirrors the pass-1 triangles, so the same
-        // slab remap (baseVertex/firstIndex) applies.
-        std::vector<DrawElementsIndirectCommand> rcmds(ci.geomCount);
-        const size_t rescueOff = (_buffers.rescueTriangleCommandIndex() + ci.firstGeom) * sizeof(DrawElementsIndirectCommand);
-        g->glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, (GLintptr)rescueOff, (GLsizeiptr)(rcmds.size()*sizeof(DrawElementsIndirectCommand)), rcmds.data());
-        for(uint32_t i=0;i<ci.geomCount;++i){ rcmds[i].baseVertex=recs[i].baseVertex; rcmds[i].firstIndex=recs[i].firstIndex; }
-        g->glBufferSubData(GL_SHADER_STORAGE_BUFFER, (GLintptr)rescueOff, (GLsizeiptr)(rcmds.size()*sizeof(DrawElementsIndirectCommand)), rcmds.data());
+        g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, buf);
+        auto write=[&](size_t index, const std::vector<DrawElementsIndirectCommand>& v){
+            g->glBufferSubData(GL_SHADER_STORAGE_BUFFER,
+                               (GLintptr)(index*sizeof(DrawElementsIndirectCommand)),
+                               (GLsizeiptr)(v.size()*sizeof(DrawElementsIndirectCommand)), v.data());
+        };
+        write(triBase + ci.firstGeom, cmds);
+        write(edgeOff + ci.firstGeom, ecmds);
+        write(rescueOff + ci.firstGeom, rcmds);
         g->glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
     };
-    for(int k=0;k<UploadedBuffers::kFrameRingSlots;++k) patchCmdBuf(_buffers.commandSsbo[k]);
-    patchCmdBuf(_buffers.pickCommandSsbo);
+    for(int k=0;k<UploadedBuffers::kFrameRingSlots;++k)
+        patchCmdBuf(_buffers.commandSsbo[k], _slabCmdTemplate);
+    patchCmdBuf(_buffers.pickCommandSsbo, _slabPickCmdTemplate);
 
     _geomResidency.slotOfChunk[chunkIdx]=slot;
     _geomResidency.chunkOfSlot[slot]=(int32_t)chunkIdx;

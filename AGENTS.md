@@ -619,6 +619,11 @@ use the Visual Studio generator.
   与 77.5k-tile（sched 2.93 / inst_sort 1.72 ms），无回归；遮挡延后与
   IO-pending 遥测合为一趟 O(T) 遍历。门禁 15/15、哈希不变。
 
+- 第 72 轮：几何 slab 重载去掉同步读回（2026-12-11，`BENCHMARK §85`）。
+  `initGeometrySlab` 时一次性缓存主/pick 命令模板；每 chunk 换入从模板重建
+  3 段命令写回，消除 9 次同步 `glGetBufferSubData`。ferrari_split 深度/颜色
+  哈希与改前逐位一致；门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
