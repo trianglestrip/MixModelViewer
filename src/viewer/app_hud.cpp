@@ -234,6 +234,11 @@ void ViewerApp::drawStatisticsPanel()
         bus.configChanged.emit(features);
     }
     ImGui::Text("MSAA %dx (restart to change)", grantedSamples);
+    // Operator speed multipliers: pan/zoom are applied per input event,
+    // move per frame while WASD/E/C are held.
+    ImGui::SliderFloat("Pan speed", &panSpeed, 0.1f, 5.0f, "%.2f");
+    ImGui::SliderFloat("Zoom speed", &zoomSpeed, 0.1f, 5.0f, "%.2f");
+    ImGui::SliderFloat("Move speed (WASD/EC)", &moveSpeed, 0.1f, 5.0f, "%.2f");
     ImGui::Separator();
     ImGui::ColorEdit3("Background", &backgroundColor.x,
                       ImGuiColorEditFlags_NoInputs);

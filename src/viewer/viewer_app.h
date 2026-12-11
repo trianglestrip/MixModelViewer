@@ -75,6 +75,9 @@ struct ViewerApp : CliOptions
     // aspect, pick projection, render targets) follows.
     int width = 1280;
     int height = 720;
+    // Free-fly keys held (WASD along the view basis, E/C along world up).
+    bool keyForward = false, keyBack = false, keyLeft = false, keyRight = false;
+    bool keyUp = false, keyDown = false;
 
     FeatureConfig features;
     FeatureBus bus;

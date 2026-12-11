@@ -563,6 +563,8 @@ void viewer::ViewerApp::run()
     // tile was blocked by the sustained cap while nothing was evicted.
     int capStuckFrames = 0;
     int capStuckMax = 0;
+    // Frame time of the previous iteration, used by the WASD free-fly step.
+    float moveDt = 1.0f / 60.0f;
     if (capRotateTest) features.set(viewer::Feature::Telemetry, true);
     const auto loopStart = std::chrono::high_resolution_clock::now();
 
@@ -715,6 +717,25 @@ void viewer::ViewerApp::run()
 
         {
             FVM_SCOPED_TIMER("camera");
+            // WASD/E/C free-fly: move along the current camera basis (E/C on
+            // world up) at a scene-relative speed; focus and pivot travel
+            // together so the orbit centre stays glued to the scene.
+            if (keyForward || keyBack || keyLeft || keyRight || keyUp || keyDown)
+            {
+                const float step = moveSpeed * std::max(radius, 1.0f) * 0.6f * moveDt;
+                viewer::vec3 d(0.0f);
+                const viewer::vec3 fwd = camera.forward();
+                const viewer::vec3 right = camera.right();
+                if (keyForward) d += fwd * step;
+                if (keyBack) d -= fwd * step;
+                if (keyRight) d += right * step;
+                if (keyLeft) d -= right * step;
+                if (keyUp) d.z += step;
+                if (keyDown) d.z -= step;
+                camera.focus += d;
+                camera.pivot += d;
+                lastInputTime = std::chrono::steady_clock::now();
+            }
             eyePos = camera.eye();
             const viewer::mat4 viewM = viewer::lookAtRH(eyePos, camera.focus, viewer::vec3(0, 0, 1));
             // Adaptive near plane. A fixed 0.1 against a far plane of
@@ -914,6 +935,7 @@ void viewer::ViewerApp::run()
 
         const double frameMs = std::chrono::duration<double, std::milli>(
             std::chrono::high_resolution_clock::now() - frameStart).count();
+        moveDt = std::clamp(static_cast<float>(frameMs) / 1000.0f, 0.001f, 0.1f);
         hudAccum += frameMs;
         frameTimes.push_back(std::chrono::duration<double, std::milli>(
             std::chrono::high_resolution_clock::now() - benchStart).count());

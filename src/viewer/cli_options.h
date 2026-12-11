@@ -75,6 +75,10 @@ struct CliOptions
     bool hardMaxActive = false;
     bool costCap = true; // sustained active-set cap (default on; --no-cost-cap)
     bool capRotateTest = false; // --cap-rotate-test: pinned-cap rotation deadlock probe
+    // Operator speed multipliers (HUD sliders; 1 = the historical speed).
+    float panSpeed = 1.0f;
+    float zoomSpeed = 1.0f;
+    float moveSpeed = 1.0f;
     bool interactiveBudget = true; // frame-deadline interaction clamp (--no-interactive-budget)
     bool mrtEnabled = false;
     int instancePoolSlots = 0; // 0=all
