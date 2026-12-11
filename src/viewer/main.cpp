@@ -727,6 +727,22 @@ void viewer::ViewerApp::run()
             // TAA Halton jitter (default off): jitter projection, un-jitter in TAA resolve.
             float taaJitterUv[2] = {0.0f, 0.0f};
             if (taaEnabled && width > 0 && height > 0) {
+                // Advance the jitter sequence only while the view changes.
+                // A static camera otherwise re-samples a different subpixel
+                // offset every frame and the 90%-history blend never
+                // converges - the model shimmers/flickers on edges forever.
+                static viewer::vec3 lastTaaEye;
+                static viewer::vec3 lastTaaFocus;
+                static float lastTaaDist = -1.0f;
+                const viewer::vec3 eyeNow = camera.eye();
+                const bool viewMoved = lastTaaDist < 0.0f ||
+                    glm::length(eyeNow - lastTaaEye) > 1e-5f ||
+                    glm::length(camera.focus - lastTaaFocus) > 1e-5f ||
+                    std::fabs(camera.distance - lastTaaDist) > 1e-5f;
+                lastTaaEye = eyeNow;
+                lastTaaFocus = camera.focus;
+                lastTaaDist = camera.distance;
+                if (viewMoved) ++taaFrameIndex;
                 const int ji = (taaFrameIndex % 8) + 1;
                 const float jx = halton(ji, 2) - 0.5f;
                 const float jy = halton(ji, 3) - 0.5f;
@@ -742,7 +758,8 @@ void viewer::ViewerApp::run()
             std::memcpy(&vpMat[0][0], viewProj, sizeof(float) * 16);
             viewer::buildFrustum(vpMat, frustum);
             if (pipeline) pipeline->setTaaJitter(taaJitterUv[0], taaJitterUv[1], taaPrevJitterUv[0], taaPrevJitterUv[1]);
-            taaPrevJitterUv[0] = taaJitterUv[0]; taaPrevJitterUv[1] = taaJitterUv[1]; ++taaFrameIndex;
+            // The frame index advanced above only when the view moved.
+            taaPrevJitterUv[0] = taaJitterUv[0]; taaPrevJitterUv[1] = taaJitterUv[1];
         }
         const float eyeArr[3] = {eyePos.x, eyePos.y, eyePos.z};
         if (pipeline && scheduler && radius > 0.0f)

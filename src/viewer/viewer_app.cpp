@@ -325,6 +325,9 @@ bool ViewerApp::loadModel(const std::string& path) {
     }
     applyVramBudget(g);
     bus.configChanged.emit(features);
+    // The TAA history belongs to the previous model: keeping it would blend
+    // the old image into the new one for ~0.9^n frames (ghosting).
+    if (pipeline) pipeline->resetTaaHistory();
     modelPath = path;
     const double loadTotalMs = std::chrono::duration<double, std::milli>(
         std::chrono::high_resolution_clock::now() - loadStart).count();

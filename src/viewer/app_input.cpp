@@ -240,6 +240,14 @@ void ViewerApp::processEvents() {
             pressEncoded = 0;
             boxSelecting = false;
             break;
+        case osgGA::GUIEventAdapter::RESIZE:
+            // The OSG window already resized its GL surface. Our viewport
+            // (glViewport every frame), camera aspect, pick projection and
+            // offscreen render targets (keyed on width/height) follow.
+            width = std::max(1, static_cast<int>(ev->getWindowWidth()));
+            height = std::max(1, static_cast<int>(ev->getWindowHeight()));
+            pickTarget.setViewportSize(width, height);
+            break;
         case osgGA::GUIEventAdapter::SCROLL:
             if (!hudWantsMouse)
             {

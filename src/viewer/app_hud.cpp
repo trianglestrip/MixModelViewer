@@ -74,9 +74,9 @@ void ViewerApp::drawStatisticsPanel()
     // Pinned HUD: never let a stray click collapse the panel.
     if (hudPinned && ImGui::IsWindowCollapsed())
         ImGui::SetWindowCollapsed(false);
-    // Compact panel: 80% text and two values per row. Restored before End so
-    // the other HUD window keeps its normal size.
-    ImGui::SetWindowFontScale(0.8f);
+    // Compact panel: two values per row; normal font size (the 80% scale
+    // read as too small).
+    ImGui::SetWindowFontScale(1.0f);
     ImGui::Text("FPS %5.1f   Frame %6.3f ms", fps, p50);
     if (pipeline && scheduler)
     {
@@ -131,10 +131,19 @@ void ViewerApp::drawStatisticsPanel()
                     pipeline->stats().avgGpuDrawMs());
     }
     ImGui::Separator();
-    // Live per-zone CPU costs of the previous frame; zone names
-    // are fixed string literals, safe to print.
-    for (const auto& zone : fvm::profile::lastFrameZones())
-        ImGui::Text("%-14s %7.3f ms", zone.first, zone.second);
+    // Live per-zone CPU costs of the previous frame on one wrapped line
+    // (zone names are fixed string literals, safe to print). Saves vertical
+    // space over one row per zone.
+    {
+        std::string zonesText;
+        char item[64];
+        for (const auto& zone : fvm::profile::lastFrameZones())
+        {
+            std::snprintf(item, sizeof(item), "%s %.2f  ", zone.first, zone.second);
+            zonesText += item;
+        }
+        ImGui::TextWrapped("%s", zonesText.c_str());
+    }
     ImGui::Separator();
     // Round-7 state: vertex colors, backface culling decision and
     // the progressive scheduler's activation progress.
