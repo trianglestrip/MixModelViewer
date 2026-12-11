@@ -658,6 +658,13 @@ use the Visual Studio generator.
   后处理复选框并排、调度/成本/预算/目标、显存/RSS）。截图确认布局，
   门禁 15/15。
 
+- 第 79 轮：窗口 resize + TAA 稳态 + HUD 字号（2026-12-11，`e49f9ca`）。
+  `width/height` 改为可变成员，处理 OSG RESIZE 事件（视口、相机 aspect、
+  pick 投影、渲染目标全部跟随；900x600 窗口截图验证）。TAA 的 Halton 抖动
+  只在相机移动时推进，静止画面收敛而不再每帧换子像素（边缘闪动），并在
+  模型加载时重置 TAA 历史。HUD 字号恢复 100%，逐 zone 耗时改为一行自动
+  换行。门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
