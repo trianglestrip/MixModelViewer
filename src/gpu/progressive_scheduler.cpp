@@ -623,31 +623,26 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
     }
 #endif
 
-    // Telemetry for the deferred backlog: inactive tiles currently carrying
-    // mask==0. Cheap O(T) walk; zero when no hint is set. Near a wall with
-    // the camera idle this is the count of tiles behind the wall that the
-    // second pass has not streamed in yet.
+    // Telemetry for the deferred backlog (inactive tiles currently carrying
+    // mask==0) and the IO-pending backlog (inactive tiles whose chunks are not
+    // resident): one fused pass, skipped when neither hint is set.
     _occludedDeferred = 0;
-    if (_hasOcclusionMask)
+    _ioPendingTiles = 0;
+    if (_hasOcclusionMask || _hasTileIoPending)
     {
-        const size_t tiles = _tileOcclusionMask.size();
+        const size_t tiles = _tileActivation.size();
+        const size_t occ = _hasOcclusionMask ? std::min(tiles, _tileOcclusionMask.size()) : 0;
+        const size_t io = _hasTileIoPending ? std::min(tiles, _tileIoPending.size()) : 0;
         for (size_t t = 0; t < tiles; ++t)
-            if (!_tileActivation[t] && _tileOcclusionMask[t] == 0)
-                ++_occludedDeferred;
+        {
+            if (_tileActivation[t]) continue;
+            if (t < occ && _tileOcclusionMask[t] == 0) ++_occludedDeferred;
+            if (t < io && _tileIoPending[t]) ++_ioPendingTiles;
+        }
     }
     // 2-phase HZB candidates: same deferred set (stale-HZB rejects) that will be
     // rescued automatically when the refreshed mask marks them visible.
     _occlusionCandidates = _occludedDeferred;
-
-    // IO-pending backlog: inactive tiles whose instance chunks are not
-    // resident (activation would upload). Telemetry for the IO cost term.
-    _ioPendingTiles = 0;
-    if (_hasTileIoPending)
-    {
-        const size_t tiles = std::min(_tileIoPending.size(), _tileActivation.size());
-        for (size_t t = 0; t < tiles; ++t)
-            if (!_tileActivation[t] && _tileIoPending[t]) ++_ioPendingTiles;
-    }
 
     // Reclaim: bound the working set by deactivating tiles that are off
     // screen and have been for a while. Visible tiles never leave, so the

@@ -614,6 +614,11 @@ use the Visual Studio generator.
   （全序比较器，结果与串行一致）。77.5k tiles：`inst_sort` 5.51→1.70 ms，
   两排序合计 7.93→4.79 ms（−39%）。门禁 15/15、哈希不变。
 
+- 第 71 轮：合并后基准刷新 + 遥测遍历合并（2026-12-11，`BENCHMARK §84`）。
+  合并上游后重跑 1M（73.0 fps，active 320,064，受上游 VRAM 策略恢复影响）
+  与 77.5k-tile（sched 2.93 / inst_sort 1.72 ms），无回归；遮挡延后与
+  IO-pending 遥测合为一趟 O(T) 遍历。门禁 15/15、哈希不变。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

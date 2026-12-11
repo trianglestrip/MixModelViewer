@@ -3445,3 +3445,11 @@ The binary output is unchanged (occlusion_walls SHA-256 still
 | 两者合计 | 7.93 ms | **4.79 ms（−39%）** |
 
 - 正确性：两个比较器都以 id 收尾、构成全序 ⇒ 排序前缀与串行一致；门禁 15/15、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 与 TAA 哈希不变。
+
+## 84. 2026-12-11：合并后基准刷新 + 调度遥测遍历合并
+
+- 合并上游（`f5e1d29..29c6b77`，WIC 纹理/雾/剖切/VRAM 策略恢复等）后重新跑大资产基准，确认无回归：
+  - `stress_1m.fvm`（1M 实例，离屏 5 s）：**73.0 fps**、p50 13.1 / p95 46.2 ms、active 320,064、gl-buffer 103.6 MB、costCap 996,975（上游 VRAM 策略恢复后 cap 轨迹不同，active 低于合并前 442,432；哈希与门禁不变）。
+  - `stress_310k_tinytiles.fvm`（77.5k tiles，离屏 5 s motion）：`sched` 2.93、`inst_sort` 1.72 ms（与 §83 的 3.09/1.70 同量级）。
+- 调度遥测：遮挡延后计数与 IO-pending 计数原本是两趟 O(T) 遍历，合并为一趟（仅在有 hint 时执行）。测试结果与上述噪声同量级，属于 CPU 简化而非性能收益；保留是因为减少一次全量遍历。
+- 验证：门禁 15/15、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 与 TAA 哈希不变。
