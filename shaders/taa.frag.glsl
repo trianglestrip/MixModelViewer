@@ -22,17 +22,21 @@ void main() {
         fragColor = current; return;
     }
     vec4 history = texture(uHistory, prevUv);
-    // Neighborhood clamp (3x3) to reduce ghosting.
-    vec3 mn = current.rgb;
-    vec3 mx = current.rgb;
+    // Variance clipping (3x3) instead of a plain min/max box: tighter in
+    // textured regions (less ghosting) while still rejecting stale history.
+    vec3 m1 = vec3(0.0);
+    vec3 m2 = vec3(0.0);
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
             vec3 c = texture(uCurrent, vUv + vec2(x,y) * uTexel).rgb;
-            mn = min(mn, c);
-            mx = max(mx, c);
+            m1 += c;
+            m2 += c * c;
         }
     }
-    history.rgb = clamp(history.rgb, mn, mx);
+    m1 /= 9.0;
+    m2 /= 9.0;
+    vec3 sigma = sqrt(max(m2 - m1 * m1, vec3(0.0)));
+    history.rgb = clamp(history.rgb, m1 - 1.25 * sigma, m1 + 1.25 * sigma);
     float blend = 0.9;
     fragColor = vec4(mix(current.rgb, history.rgb, blend), 1.0);
 }
