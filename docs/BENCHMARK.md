@@ -3515,3 +3515,9 @@ The binary output is unchanged (occlusion_walls SHA-256 still
 - 证据：`stress_310k_tinytiles.fvm`（77.5k tiles）旋转期每帧驱逐 1–3 个 tile（`evtotal` 42 → 340），说明 cap 满时回收段确实在工作；`stress_310k.fvm` 上 `--cap-rotate-test` 为 `stuckFramesMax=0 PASS`。
 - 该探针暂未加入 `run_gates.py`：8 s 短跑偶发 FAIL（阈值对时序敏感），先作为手动诊断保留，待阈值标定后再入门禁。
 - 门禁：15/15、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 不变。
+
+## 90. 2026-12-11：TAA / SSAO 默认开启
+
+- `features.h` 的 `Ssao` 默认改为 true；`CliOptions` 的 `taaEnabled` / `mrtEnabled` 默认改为 true（`--no-taa` / `--no-ssao` 可回退）。两者是本机显示质量的主要来源，之前默认关闭只是为了保持旧哈希基线。
+- 基线哈希随之刷新（默认路径变了）：`frame-hash stress_310k = 0x38b05ac9dc80f813`（TAA 路径），纹理 fixture 颜色哈希 `0x153aa6c26bbe66bf`。门禁 15/15。
+- `--cap-rotate-test` 探针继续保留为手动诊断、暂不入门禁：stuck 计数对时序敏感，8 s 与 12 s 都出现过偶发 FAIL，需先标定阈值。

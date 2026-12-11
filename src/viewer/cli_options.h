@@ -80,7 +80,8 @@ struct CliOptions
     float zoomSpeed = 1.0f;
     float moveSpeed = 1.0f;
     bool interactiveBudget = true; // frame-deadline interaction clamp (--no-interactive-budget)
-    bool mrtEnabled = false;
+    bool mrtEnabled = true; // normal+velocity MRT (TAA/SSAO consume it; --no-mrt via --no-taa)
+    bool taaEnabled = true; // temporal AA on by default (--no-taa to disable)
     int instancePoolSlots = 0; // 0=all
     int chunkLoadBudget = 0;   // 0=unlimited
     bool instResidencyTest = false;
@@ -104,7 +105,6 @@ struct CliOptions
     int occlusionRescueFrames = 0;
     // Reactivation cooldown after a hard-cap eviction (updates).
     int evictCooldownFrames = 30;
-    bool taaEnabled = false;
 };
 
 // Parses argv into opt + features. Flags may appear anywhere; the first
