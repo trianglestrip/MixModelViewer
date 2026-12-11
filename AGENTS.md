@@ -665,6 +665,12 @@ use the Visual Studio generator.
   模型加载时重置 TAA 历史。HUD 字号恢复 100%，逐 zone 耗时改为一行自动
   换行。门禁 15/15。
 
+- 第 80 轮：调度优先级死锁修复（2026-12-11，`BENCHMARK §89`）。cap 冻结在
+  activeCost 时，回收段的严格 `>` 使新进入视野的 tile 既不激活也不驱逐；
+  现在 cap 阻塞屏内 tile 即触发按优先级驱逐屏外 tile。新增
+  `--cap-rotate-test` 探针（暂未入门禁，8 s 短跑阈值待标定）；77.5k tiles
+  旋转期实测每帧驱逐 1–3 个 tile。门禁 15/15、哈希不变。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

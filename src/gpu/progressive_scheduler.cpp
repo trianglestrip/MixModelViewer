@@ -490,6 +490,11 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
     size_t activated = 0;
     size_t activatedCost = 0;
     bool capReached = false;
+    // Set when the sustained cap skipped a tile that is ON SCREEN: the reclaim
+    // pass then evicts stale off-screen tiles so the visible region can stream
+    // in. Without it a cap frozen exactly at activeCost deadlocks - no tile can
+    // activate and nothing is over cap, so nothing is ever evicted.
+    _capBlockedOnScreen = false;
     const int passes = _hasOcclusionMask ? 2 : 1;
     // Once every instance is active there is nothing to activate: skip the
     // O(T) walk entirely (the steady state of a fully streamed model).
@@ -541,6 +546,8 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             if (_activeCostCap > 0 && _activeCost + cost > _activeCostCap)
             {
                 capReached = true;
+                if (_hasViewProj && tile < _tilePriority.size() && _tilePriority[tile] > 0.0f)
+                    _capBlockedOnScreen = true;
                 continue;
             }
             _tileActivation[tile] = 1;
@@ -650,7 +657,10 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
     // through the normal priority walk. This is what keeps a long orbit over
     // a 10M model from activating every tile it flies past.
     _evictedLastUpdate = 0;
-    const bool overCostCap = (_activeCostCap > 0 && _activeCost > _activeCostCap);
+    // A cap-blocked on-screen tile counts as over-cap: evicting stale
+    // off-screen tiles is the only way it can ever activate.
+    const bool overCostCap = (_activeCostCap > 0 &&
+                              (_activeCost > _activeCostCap || _capBlockedOnScreen));
     const bool overCap = (_maxActive > 0 && _activeInstances > _maxActive) || overCostCap;
     // Hard-cap mode (or any over-cap situation): drop grace to 0 so the cap is
     // actually enforced under motion (otherwise orbit keeps tiles "recent" and
@@ -678,7 +688,8 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         for (size_t t = 0;
              t < _tileActivation.size() &&
              ((_maxActive > 0 && _activeInstances > _maxActive) ||
-              (_activeCostCap > 0 && _activeCost > _activeCostCap)) &&
+              (_activeCostCap > 0 &&
+               (_activeCost > _activeCostCap || _capBlockedOnScreen))) &&
              _evictedLastUpdate < maxEvictionsPerUpdate;
              ++t)
         {
@@ -741,8 +752,10 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         }
         // Recompute resident count defensively (cheap O(T) only when over cap).
         _residentTiles = 0; _prefetchedTiles = 0;
+        _offScreenActive = 0;
         for (size_t t = 0; t < _tileResidency.size(); ++t) {
-            if (_tileActivation[t]) { _tileResidency[t] = 2; ++_residentTiles; }
+            if (_tileActivation[t]) { _tileResidency[t] = 2; ++_residentTiles; 
+                if (_capBlockedOnScreen && _hasViewProj && _tilePriority[t] <= 0.0f) ++_offScreenActive; }
             else if (_tileResidency[t] == 1) ++_prefetchedTiles;
             else if (_tileResidency[t] != 3) _tileResidency[t] = 0;
         }

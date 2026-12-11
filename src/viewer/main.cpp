@@ -559,6 +559,11 @@ void viewer::ViewerApp::run()
     std::vector<uint8_t> tileMask;
     std::vector<uint8_t> tileIoPending;
     bool switchTriggered = false;
+    // --cap-rotate-test probe state: longest run of frames where an on-screen
+    // tile was blocked by the sustained cap while nothing was evicted.
+    int capStuckFrames = 0;
+    int capStuckMax = 0;
+    if (capRotateTest) features.set(viewer::Feature::Telemetry, true);
     const auto loopStart = std::chrono::high_resolution_clock::now();
 
     while (!done)
@@ -975,7 +980,17 @@ void viewer::ViewerApp::run()
         // disables the cap; --no-cost-cap restores the old behaviour.
         if (scheduler)
         {
-            if (!costCap || allTiles)
+            if (capRotateTest)
+            {
+                // Automated deadlock probe: pin the cap at a quarter of the
+                // model cost and disable growth. Rotating then brings new
+                // tiles on screen that cannot activate unless the reclaim
+                // pass evicts stale off-screen ones.
+                const size_t pinned = std::max<size_t>(1024, scheduler->totalCost() / 4);
+                scheduler->setActiveCostCap(pinned);
+                activeCostCap = static_cast<double>(pinned);
+            }
+            else if (!costCap || allTiles)
             {
                 scheduler->setActiveCostCap(0);
                 activeCostCap = 0.0;
@@ -1045,6 +1060,18 @@ void viewer::ViewerApp::run()
             }
         }
 
+        if (capRotateTest && scheduler)
+        {
+            // Deadlock signature: an on-screen tile is cap-blocked while the
+            // reclaim pass had nothing to evict - the visible region cannot
+            // stream in. A healthy frame either evicts or is not blocked.
+            if (scheduler->capBlockedOnScreen() && scheduler->evictedTilesLastUpdate() == 0 &&
+                scheduler->offScreenActiveTiles() > 0)
+                capStuckMax = std::max(capStuckMax, ++capStuckFrames);
+            else
+                capStuckFrames = 0;
+        }
+
         // Close the per-frame profile snapshot now that every zone of this
         // iteration has been recorded.
         fvm::profile::endFrame();
@@ -1091,6 +1118,15 @@ void viewer::ViewerApp::run()
         if (benchmarkSeconds > 0.0 && frameTimes.back() >= benchmarkSeconds * 1000.0) break;
     }
 
+    if (capRotateTest)
+    {
+        // The pinned cap must never leave the visible region stuck: more than
+        // one second of frames blocked with zero evictions is a deadlock.
+        const bool ok = capStuckMax < 60;
+        std::printf("[cap-rotate-test] stuckFramesMax=%d %s\n",
+                    capStuckMax, ok ? "PASS" : "FAIL");
+        if (!ok) exitCode = 1;
+    }
     printFrameHashAndSummary();
     runHeadlessTests();
 

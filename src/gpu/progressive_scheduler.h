@@ -136,6 +136,12 @@ public:
     size_t activeInstanceCount() const { return _activeInstances; }
     size_t activeTileCount() const { return _activeTiles; }
     bool complete() const { return _activeInstances >= _model.instanceCount(); }
+    // Last update was cap-blocked on a tile that is on screen (see the
+    // reclaim pass in update()). Used by the --cap-rotate-test probe.
+    bool capBlockedOnScreen() const { return _capBlockedOnScreen; }
+    // Active tiles that are currently outside the frustum (evictable when the
+    // cap blocks a visible tile). Computed only on such frames.
+    size_t offScreenActiveTiles() const { return _offScreenActive; }
     // Per-tile screen priority from the last re-sort (0 = outside the
     // frustum). Shared with the renderer so instance chunk loading can follow
     // the same order the scheduler used to pick tiles.
@@ -243,6 +249,8 @@ private:
     // is monotonic and the walk restarts from the top every frame).
     uint64_t _lastResortFrame = 0;
     uint32_t _resortMinFrames = 2;
+    bool _capBlockedOnScreen = false;
+    size_t _offScreenActive = 0;
 };
 } // namespace gpu
 

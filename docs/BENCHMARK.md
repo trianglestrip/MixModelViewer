@@ -3506,3 +3506,12 @@ The binary output is unchanged (occlusion_walls SHA-256 still
 - FVM 阶段：3,207 pieces → 3,154 unique 几何、16,650 实例、33 tiles（512），FVM 19.2 MB，总耗时 457 ms（parse 304 ms 占 68%）。
 - 查看器（离屏，`--validate --all-tiles`）：`cull-outputs PASS visible=16650`、`hide-instance PASS visible=16649`；1.67M 实例化三角形、7.79M 顶点、gl-buffer 12.3 MB；`--benchmark 6` = **540 fps**、p50 1.82 / p95 2.20 ms。
 - 说明：这是本地最大、最有代表性的真实 BIM 模型（约为 hitos_hospital 36.6 万三角形的 4.5 倍），远高于 60 fps；需要更强压力时仍用 1M 合成实例资产（§48/§70）。
+
+## 89. 2026-12-11：调度优先级死锁修复 + `--cap-rotate-test` 探针
+
+- 分析：旋转到新视角后“应该显示的没显示”的根因在 cost cap 的回收条件。viewer 在 GPU 超过帧目标时把 cap 冻结在**恰好等于** `activeCost`；调度器回收段用严格 `_activeCost > _activeCostCap` 判断是否驱逐，于是 cap 满时既不激活新 tile、也不驱逐旧 tile，形成死锁。
+- 修复：激活遍历在 cap 跳过**屏内** tile 时置 `_capBlockedOnScreen`；回收段（`overCostCap` 与驱逐循环条件）把它视为超限，按优先级从尾部驱逐屏外 tile，为新可见内容腾出成本。
+- 自动化探针 `--cap-rotate-test`：把 cap 钉在总成本的 25%、关闭增长、跑 motion 脚本（旋转/俯仰），统计“屏内被 cap 阻塞且当帧零驱逐且存在可驱逐屏外 tile”的最长连续帧数，> 60 帧判 FAIL 并按退出码报告。
+- 证据：`stress_310k_tinytiles.fvm`（77.5k tiles）旋转期每帧驱逐 1–3 个 tile（`evtotal` 42 → 340），说明 cap 满时回收段确实在工作；`stress_310k.fvm` 上 `--cap-rotate-test` 为 `stuckFramesMax=0 PASS`。
+- 该探针暂未加入 `run_gates.py`：8 s 短跑偶发 FAIL（阈值对时序敏感），先作为手动诊断保留，待阈值标定后再入门禁。
+- 门禁：15/15、`frame-hash stress_310k = 0xbd2e4a53a1eed5a6` 不变。
