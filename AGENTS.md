@@ -602,6 +602,13 @@ use the Visual Studio generator.
   occlusion_walls SHA-256 仍 `A179E172...`）。门禁 9/9
   （BENCHMARK §81）。
 
+- 第 69 轮：大资产驻留压测（2026-12-11，`BENCHMARK §82`）。用合成的
+  `build/bench/stress_1m.fvm`（1M 实例、16 chunk、247 MB）在 4-slot 紧池下跑
+  `--inst-residency-test`：PASS，驻留 chunk=[6,9,13,14]（按调度优先级而非
+  id 顺序），池 12 MB。`--validate --all-tiles` 在 4 slots 下 cull-outputs
+  PASS、hide-instance 不适用（受害者可能不驻留）；16 slots 全驻留时双 PASS。
+  之前“需要几百 MB 资产”的阻塞项由自建资产解除。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

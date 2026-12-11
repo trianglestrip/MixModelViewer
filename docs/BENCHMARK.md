@@ -3422,3 +3422,12 @@ one warning:
 
 The binary output is unchanged (occlusion_walls SHA-256 still
 `A179E172...`); the warning is stderr-only.
+
+## 82. 2026-12-11：大资产驻留压测（1M 实例，实例池 4/16 slots）
+
+- 资产：`build/bench/stress_1m.fvm`（`fbx2fvm stress_310k.fbx --instances 1000000 --tile-size 512`，247.4 MB，16 个 65,536 实例 chunk）。
+- 紧池：`--instance-pool-slots 4 --inst-residency-test`（离屏 5 s）：
+  `[inst-residency] chunks=16 slots=4 resident=4 residentChunks=[6,9,13,14] poolMB=12.00 uploads=4 uploadMB=12.00 fenceDone=6` → **PASS**。驻留的是优先级最高的 chunk 6/9/13/14 而非最小 id 0–3，证明加载顺序跟随调度优先级；12 MB 池承载 1M 实例文件。
+- `--validate --all-tiles --instance-pool-slots 4`：cull-outputs **PASS**（visible=242,482，只画驻留部分）；hide-instance 不适用——受害者 500000 可能不在驻留 chunk，按缺失 chunk 回退设计本就不可见，不是回归。
+- 对照 `--instance-pool-slots 16`（全驻留）：cull-outputs PASS（visible=948,228）、hide-instance **PASS**。
+- 结论：实例池 LRU/优先级/页表在 1M 实例、12 MB 紧池下工作正常；`validate` 的 hide-instance 只在全驻留时有意义。
