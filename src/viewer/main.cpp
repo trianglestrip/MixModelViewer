@@ -998,7 +998,26 @@ void viewer::ViewerApp::run()
                     ? 1000.0 / budgetController.targetFps() : (1000.0 / 60.0);
                 const float cur = pipeline->renderScale();
                 float next = cur;
-                if (meanMs > targetMs * 1.25)
+                // Two control laws, A/B-able: the threshold heuristic (default)
+                // and a PID (Filament's dynamic-resolution controller style).
+                // FVM_SCALE_PID=1 selects the PID.
+                static const bool scalePid = std::getenv("FVM_SCALE_PID") != nullptr;
+                if (scalePid)
+                {
+                    static double integral = 0.0;
+                    static double prevError = 0.0;
+                    // Positive error = headroom (frame faster than target).
+                    const double error = (targetMs - meanMs) / targetMs;
+                    integral = std::clamp(integral + error * 0.1, -2.0, 2.0);
+                    const double derivative = error - prevError;
+                    prevError = error;
+                    const double kp = 0.10, ki = 0.010, kd = 0.050;
+                    const double u = kp * error + ki * integral + kd * derivative;
+                    // Asymmetric: react quickly downwards, creep upwards.
+                    const double step = std::clamp(u, -0.5, 0.03);
+                    next = std::clamp(static_cast<float>(cur * (1.0 + step)), 0.25f, 1.0f);
+                }
+                else if (meanMs > targetMs * 1.25)
                     next = std::max(0.25f, cur * static_cast<float>(
                         std::clamp(targetMs / meanMs, 0.5, 0.95)));
                 else if (meanMs < targetMs * 0.80)
