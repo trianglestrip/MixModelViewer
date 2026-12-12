@@ -3812,3 +3812,33 @@ relative at the widest cone only, within noise of the fps. Keep opt-in.
 The strategy-B equilibrium moves between runs (S1 window-static active
 56k-112k), so the drawn-triangle coverage check applies only with
 `--pinned-active`; unpinned runs still check fps / p95 / p99.
+
+## 98. 2026-12-12: transparent sort cap 512 -> 4096; zlib texture alpha classification
+
+### Bug found while building the >512 fixture
+`classifyTransparency` (gpu_resources.cpp) scans RGBA8 texture alpha to decide
+whether a geometry belongs to the transparent pass, but skipped `format == 1`
+(zlib-compressed RGBA8) - which is what the converter writes by default since
+§92. A translucent zlib texture was therefore classified opaque. Fixed by
+inflating format-1 payloads before the scan (the viewer already inflates them at
+upload). The raw path keeps its `dataOffset` rebasing.
+
+### Sort cap
+`transparent_sort.comp.glsl` sorted full 44-byte gather records in shared
+memory, capped at 512. It now sorts `(key, source index)` pairs - 8 bytes per
+entry - in 32 KB of shared memory, so the cap is 4096 and the bitonic network
+is sized to the actual count (small sets stay cheap). `validateVisibleCounts`
+checks the far-to-near order up to the same 4096 cap.
+
+### Evidence
+Fixture: `tools/gen_textured_fbx.py transp600.fbx --alpha 0.5 --size 16`
+(translucent PNG) converted with `fbx2fvm --instances 600`:
+
+| step | output |
+|---|---|
+| viewer (validate, all tiles, offscreen) | `[transparent-sort] geometries=1 multi=1 maxCount=600` |
+| `[validate] cull-outputs` | PASS visible=600 submitted=600 |
+| `[validate] hide-instance` | PASS visible=599 submitted=599 |
+| sort-order check | PASS (600 records, far-to-near verified; previously skipped above 512) |
+
+`run_gates.py` stays 11/11 with the unchanged frame hash `0x38b05ac9dc80f813`.

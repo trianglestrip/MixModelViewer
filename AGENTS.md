@@ -717,6 +717,17 @@ use the Visual Studio generator.
   又：Cesium 式 foveated deferral（`--foveated-defer`，`--foveated-cone`，
   默认关）已实现；A/B 无中心覆盖率收益（cone 0.6 反而更低），故保持默认关。
 
+- 第 84 轮：透明排序上限 512→4096 + zlib 纹理 alpha 分类修复（2026-12-12，
+  `BENCHMARK §98`）。发现 `classifyTransparency` 跳过 `format==1`
+  （zlib RGBA8，§92 起为转换器默认），半透明纹理被误判为不透明；改为先 inflate
+  再扫描 alpha。`transparent_sort.comp.glsl` 改为在共享内存排序
+  `(key, 源索引)` 8 字节对（32 KB），上限 4096，bitonic 网络按实际 count 取整，
+  小集合不付全代价；`validateVisibleCounts` 同步校验到 4096。
+  证据：`gen_textured_fbx.py --alpha 0.5` 生成半透明贴图立方体，
+  `fbx2fvm --instances 600` => `[transparent-sort] geometries=1 multi=1
+  maxCount=600`，cull-outputs/hide-instance 双 PASS，600 条记录远到近校验 PASS
+  （此前 >512 直接跳过）。门禁 11/11、frame-hash 不变。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

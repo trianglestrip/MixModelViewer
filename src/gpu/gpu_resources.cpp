@@ -172,14 +172,31 @@ void classifyTransparency(const fvm::Model& model, UploadedBuffers* out)
                 continue;
             const fvm::TextureRecord& tex = model.textureData()[texId];
             if (tex.format == 3) { matTransparent[m] = 1; continue; }
-            if (tex.format != 0) continue;
             const uint8_t* pixels = model.texturePixels();
             if (!pixels || static_cast<size_t>(tex.dataOffset) + tex.dataBytes > model.texturePixelBytes())
                 continue;
             const size_t texels = static_cast<size_t>(tex.width) * tex.height;
+            // Format 1 is zlib-compressed RGBA8 (converter default when the
+            // payload shrinks): it must be inflated before the alpha scan, or
+            // a translucent texture silently classifies as opaque.
+            std::vector<uint8_t> inflated;
+            if (tex.format == 1)
+            {
+                inflated.resize(texels * 4);
+                uLongf dstLen = static_cast<uLongf>(inflated.size());
+                if (::uncompress(inflated.data(), &dstLen, pixels + tex.dataOffset,
+                                 tex.dataBytes) != Z_OK || dstLen != inflated.size())
+                    continue;
+                pixels = inflated.data();
+            }
+            else if (tex.format != 0)
+            {
+                continue; // BC1 carries no usable alpha
+            }
+            if (tex.format == 0) pixels += tex.dataOffset;
             for (size_t k = 0; k < texels; ++k)
             {
-                if (pixels[tex.dataOffset + k * 4 + 3] < 255u)
+                if (pixels[k * 4 + 3] < 255u)
                 {
                     matTransparent[m] = 1;
                     break;

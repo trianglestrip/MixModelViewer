@@ -10,9 +10,10 @@
 // geometry's block (transparentOffset[g]).
 //
 // One workgroup per transparent geometry. Counts above kMaxSort are copied in
-// compact order: sorting huge transparent sets on the GPU is not worth the
-// frame cost yet, and the common case (car glass, windows) is far below the
-// cap. The sort is a bitonic network over 512 shared records (20 KB).
+// compact order (the caller reports them). The sort is a bitonic network over
+// shared (key, source-index) pairs - 8 bytes per entry instead of the 44-byte
+// full record - so the cap is 4096 records in 32 KB of shared memory. The
+// network size is rounded up to the actual count, so small sets stay cheap.
 
 struct GatherRecord {
     float q[4];
@@ -31,10 +32,12 @@ layout(std430, binding = 5) readonly buffer Order { uint order[]; };
 
 uniform vec3 uCameraPos;
 
-const uint kMaxSort = 512u;
+const uint kMaxSort = 4096u;
 
-shared GatherRecord sRec[kMaxSort];
+// Sorted by key only; the records themselves stay in global memory and are
+// written out through sIdx, which halves the shared cost per entry.
 shared float sKey[kMaxSort];
+shared uint sIdx[kMaxSort];
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
@@ -52,21 +55,27 @@ void main() {
         return;
     }
 
-    for (uint i = tid; i < kMaxSort; i += stride) {
+    // Network size: smallest power of two >= count (count <= kMaxSort).
+    uint net = 1u;
+    while (net < count) net <<= 1u;
+
+    for (uint i = tid; i < net; i += stride) {
         if (i < count) {
-            sRec[i] = gather[src + i];
-            const vec3 d = vec3(sRec[i].t[0], sRec[i].t[1], sRec[i].t[2]) - uCameraPos;
+            const vec3 d = vec3(gather[src + i].t[0], gather[src + i].t[1],
+                               gather[src + i].t[2]) - uCameraPos;
             sKey[i] = dot(d, d);
+            sIdx[i] = i;
         } else {
             sKey[i] = -1.0; // padding sorts behind every real instance
+            sIdx[i] = 0u;
         }
     }
     barrier();
 
     // Bitonic sort, descending by squared distance.
-    for (uint k = 2u; k <= kMaxSort; k <<= 1u) {
+    for (uint k = 2u; k <= net; k <<= 1u) {
         for (uint j = k >> 1u; j > 0u; j >>= 1u) {
-            for (uint i = tid; i < kMaxSort; i += stride) {
+            for (uint i = tid; i < net; i += stride) {
                 const uint ixj = i ^ j;
                 if (ixj <= i) continue;
                 const bool ascending = ((i & k) == 0u);
@@ -76,9 +85,9 @@ void main() {
                     const float tk = sKey[i];
                     sKey[i] = sKey[ixj];
                     sKey[ixj] = tk;
-                    const GatherRecord tr = sRec[i];
-                    sRec[i] = sRec[ixj];
-                    sRec[ixj] = tr;
+                    const uint ti = sIdx[i];
+                    sIdx[i] = sIdx[ixj];
+                    sIdx[ixj] = ti;
                 }
             }
             barrier();
@@ -86,5 +95,5 @@ void main() {
     }
 
     for (uint i = tid; i < count; i += stride)
-        sorted[dst + i] = sRec[i];
+        sorted[dst + i] = gather[src + sIdx[i]];
 }

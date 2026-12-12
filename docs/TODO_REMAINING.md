@@ -11,7 +11,7 @@ Baseline (2026-12-12): `python tools/run_gates.py` = **11/11 PASS** (fixture gat
 2. **几何驻留**：chunk 粒度；单几何内部 submesh/index-range 分片未做。
 3. **场景图**：`node_chain` 之外的更丰富层级元数据未存。
 4. **预测性 IO / out-of-core**：整文件 mmap + Win32 预取，无按需分页/轨道预测。
-5. **透明**：>512 可见实例/几何退化为 compact 顺序；救援段不排序。
+5. **透明**：单几何排序上限已由 512 提到 4096（>4096 退化 compact 顺序）；救援段不排序。
 6. **Present 尾部**：10M/1M 的 p95 由 pbuffer/窗口 present 主导（调度压不掉）。
 
 已关闭（本轮）：S1_Combined 整模全览 60fps（§96 策略 B）；`--cap-rotate-test`

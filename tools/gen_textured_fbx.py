@@ -65,6 +65,8 @@ def main():
                         help="embed the PNG in the FBX (base64 Content) "
                              "instead of referencing an external file")
     parser.add_argument("--size", type=int, default=8, help="texture size (px)")
+    parser.add_argument("--alpha", type=float, default=1.0,
+                        help="material alpha (<1 writes a TransparentColor)")
     args = parser.parse_args()
 
     output = Path(args.output)
@@ -73,7 +75,10 @@ def main():
 
     # 2x2 checker of red/green/blue/yellow, upscaled to --size.
     size = max(2, args.size)
-    colors = [(255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 255), (255, 255, 0, 255)]
+    # --alpha < 1 makes the texture translucent, which the viewer's upload
+    # classifies as a transparent geometry (RGBA8 texel alpha scan).
+    ta = max(0, min(255, int(round(args.alpha * 255))))
+    colors = [(255, 0, 0, ta), (0, 255, 0, ta), (0, 0, 255, ta), (255, 255, 0, ta)]
     pixels = bytearray(size * size * 4)
     for y in range(size):
         for x in range(size):
@@ -142,6 +147,18 @@ def main():
     parts.append('\t\tShadingModel: "phong"\n')
     parts.append("\t\tProperties70:  {\n")
     parts.append('\t\t\tP: "DiffuseColor", "Color", "", "A",1,1,1\n')
+    if args.alpha < 1.0:
+        # Legacy transparency factor: sampleMaterial reads
+        # fbx.transparency_factor into the instance alpha.
+        tr = 1.0 - args.alpha
+        parts.append(f'\t\t\tP: "TransparencyFactor", "Number", "", {tr:.6g}\n')
+    parts.append(f'\t\t\tP: "Opacity", "double", "Number", "", {args.alpha:.6g}\n')
+    if args.alpha < 1.0:
+        # Legacy transparency: ufbx folds TransparentColor into opacity,
+        # which the converter samples into the instance alpha (transparent pass).
+        tr = 1.0 - args.alpha
+        parts.append(f'\t\t\tP: "TransparentColor", "Color", "", "A",'
+                     f'{tr:.6g},{tr:.6g},{tr:.6g}\n')
     parts.append("\t\t}\n\t}\n")
 
     parts.append('\tTexture: 4, "Texture::Checker", "" {\n')

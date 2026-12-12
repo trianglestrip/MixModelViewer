@@ -430,7 +430,8 @@ bool Pipeline::validateVisibleCounts(osg::GLExtensions* g, std::string* error,
     // Per-instance transparent sort: the buffer must be far-to-near within
     // every transparent geometry's block. This is the only place the sorted
     // order is observable without a visual A/B; counts above the shader's
-    // 512-record cap are copied unsorted and skipped.
+    // 4096-record cap (transparent_sort.comp.glsl kMaxSort) are copied
+    // unsorted and skipped.
     if (_transparentSortUsed && _buffers.transparentGatherSsbo != 0 &&
         _buffers.transparentInstanceCapacity > 0 && !transOffsets.empty())
     {
@@ -465,7 +466,7 @@ bool Pipeline::validateVisibleCounts(osg::GLExtensions* g, std::string* error,
         for (uint32_t g : _buffers.transparentGeometries)
         {
             const uint32_t count = (g < counts.size()) ? counts[g] : 0;
-            if (count == 0 || count > 512) continue;
+            if (count == 0 || count > 4096) continue; // kMaxSort
             const size_t base = transOffsets[g];
             if (base + count > records.size())
             {
