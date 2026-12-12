@@ -14,8 +14,8 @@ Baseline (2026-12-12): `python tools/run_gates.py` = **11/11 PASS** (fixture gat
 3. **场景图**：已存 parent/name/实例映射、源端 `sourceId`/类型/局部变换（§101/§106），
    HUD/CLI 直接消费持久化层级（§105）。
 4. **预测性 IO / out-of-core**：整文件 mmap + Win32 预取，无按需分页/轨道预测。
-5. **透明**：单几何排序上限 4096；超过时最近的 4096 条精确排序、其余按 compact 顺序置于其前
-   （§102）；救援段未排序，但 `--hiz-rescue` 实测 rescuedInstances=0（§105），当前无可排序内容。
+5. **透明**：整块远到近排序（≤4096 共享内存；超过用 chunk 排序 + Merge Path，§102，2 万条已校验）；
+   救援段未排序，但 `--hiz-rescue` 实测 rescuedInstances=0（§105），当前无可排序内容。
 6. **Present 尾部**：10M/1M 的 p95 由 pbuffer/窗口 present 主导（调度压不掉）。
 
 已关闭（本轮）：S1_Combined 整模全览 60fps（§96 策略 B）；`--cap-rotate-test`
