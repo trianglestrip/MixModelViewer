@@ -671,6 +671,20 @@ use the Visual Studio generator.
   `--cap-rotate-test` 探针（暂未入门禁，8 s 短跑阈值待标定）；77.5k tiles
   旋转期实测每帧驱逐 1–3 个 tile。门禁 15/15、哈希不变。
 
+- 第 81 轮：大资产 VRAM cap 验证 + auto-slab 计费/防 thrash（2026-12-12）。
+  S1_Combined（315 MB 文件 / 199.2 MB GL buffers）与 GNI_Model6_Complex
+  （221 MB / 128.2 MB）在 `--vram-budget-mb 512/1024/2048 --geom-residency-test`
+  下全部 PASS（整块驻留，`chunks=0/0`；48.3 / 337 fps @ `--all-tiles`）。
+  修正 auto-slab 计费：`geometrySlabSlotBytes()` 漏算 UV 槽位（2 float/vertex），
+  S1@128MB 旧为 31 slots × 5.9 MB = 181.8 MB（预算 106.2 MB），现 18 slots。
+  预算路径在“槽位装不下单 tile 的 1/4 chunk 集”（`geometryMaxChunksPerTile()`）
+  或 `--validate` 参考模式时跳过 slab（后者一 chunk 一槽会把每块补齐到最大块，
+  25k × 5.9 MB）；跳过时保留全量几何并报告超预算，避免整块驱逐进入
+  `geomBudgetEvicted` 黑屏。证据：S1@128MB 6.7 fps/150 ms → 47.5 fps；
+  `--validate --all-tiles`@128MB cull-outputs PASS 140,105、hide-instance
+  PASS 140,104；显式 `--geom-slab-slots 2`（pipe_network_1m）residency PASS。
+  门禁 10/10。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

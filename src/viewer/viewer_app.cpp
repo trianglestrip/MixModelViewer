@@ -141,6 +141,7 @@ void ViewerApp::applyVramBudget(osg::GLExtensions* gl) {
         }
     }
     uint64_t used2 = pipeline->memoryReport().glBufferBytes;
+    bool slabSkipped = false;
     // Budget-driven geometry LRU: with a budget set, replace the one-shot
     // whole-buffer eviction with the chunked slab whenever geometry can be
     // split into more than one chunk (the slab keeps high-priority chunks
@@ -162,15 +163,29 @@ void ViewerApp::applyVramBudget(osg::GLExtensions* gl) {
             // real init below reconfigures with the final slot count.
             pipeline->configureGeometrySlab(chunkGeom, 1);
             const size_t slotBytes = pipeline->geometrySlabSlotBytes();
+            const uint32_t perTileChunks = pipeline->geometryMaxChunksPerTile();
             uint32_t slots = slotBytes > 0
                 ? (uint32_t)std::max<uint64_t>(1ull, std::min<uint64_t>(chunkCount, availGeom / slotBytes))
                 : chunkCount;
-            // --validate is the reference mode: a capped slab only draws the
-            // resident chunks, so give it every slot while validating.
-            if (validate) slots = chunkCount;
-            if (pipeline->initGeometrySlab(gl, chunkGeom, slots)) {
+            // A slot is sized to the largest chunk, so a validate-mode slab
+            // with one slot per chunk pads every chunk to max size and
+            // explodes memory (25k chunks x 5.9 MB on S1). Reference mode
+            // keeps the full-size buffers instead.
+            // A slab that cannot hold a meaningful fraction of one tile's
+            // chunk set thrashes: every chunk it loads evicts the one it just
+            // uploaded (S1_Combined at 128 MB measured 6.7 fps at 150 ms).
+            const bool hopeless = perTileChunks > 0 &&
+                static_cast<uint64_t>(slots) * 4ull < static_cast<uint64_t>(perTileChunks);
+            if (validate || hopeless) {
+                pipeline->cancelGeometrySlabConfig();
+                slabSkipped = true;
+                std::printf("[vram] auto geom-slab skipped: slots=%u per-tile chunks=%u%s; keeping full geometry\n",
+                    slots, perTileChunks,
+                    validate ? " (validate reference mode)" : " (would thrash)");
+            } else if (pipeline->initGeometrySlab(gl, chunkGeom, slots)) {
                 used2 = pipeline->memoryReport().glBufferBytes;
-                std::printf("[vram] auto geom-slab (LRU): chunks=%u slots=%u budgetGeom=%.2fMB\n", chunkCount, slots, availGeom/(1024.0*1024.0));
+                std::printf("[vram] auto geom-slab (LRU): chunks=%u slots=%u per-tile=%u budgetGeom=%.2fMB\n",
+                    chunkCount, slots, perTileChunks, availGeom/(1024.0*1024.0));
             }
         }
     }
@@ -184,7 +199,15 @@ void ViewerApp::applyVramBudget(osg::GLExtensions* gl) {
                                       model.indexBytes() + model.edgeBytes();
         const bool evictionHelps = geomBytesNow < used2 &&
                                    (used2 - geomBytesNow) <= budgetBytes;
-        if (gr.resident && gr.bytes > 0 && used2 > budgetBytes && !gr.chunked && evictionHelps) {
+        if (slabSkipped && gr.resident) {
+            // Evicting the only copy of the geometry would leave the render
+            // path with nothing to draw (geomBudgetEvicted early-out = black
+            // frame) until the next model load. Keep it and report the
+            // over-budget state; the optional-target reductions below still
+            // apply.
+            std::printf("[vram] keeping full geometry over budget (slab skipped)\n");
+        }
+        if (gr.resident && gr.bytes > 0 && used2 > budgetBytes && !gr.chunked && !slabSkipped && evictionHelps) {
             pipeline->evictGeometryBuffers(gl);
             pipeline->setGeomBudgetEvicted(true);
             used2 = (pipeline->memoryReport().glBufferBytes > gr.bytes) ? (pipeline->memoryReport().glBufferBytes - gr.bytes) : 0;

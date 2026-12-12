@@ -871,7 +871,16 @@ public:
     // Bytes one slab slot occupies (sized to the largest chunk). Budget-driven
     // slot counts must divide by this, not by the average chunk size, or the
     // slab allocates slots x max-chunk bytes and blows past the budget.
+    // Includes the UV region when the model carries UVs.
     size_t geometrySlabSlotBytes() const;
+    // Largest number of geometry chunks any single tile references. When the
+    // slot count cannot hold even a fraction of one tile's working set the
+    // slab thrashes (each load evicts what it just uploaded), so the budget
+    // path skips the slab in that case.
+    uint32_t geometryMaxChunksPerTile() const;
+    // Undo configureGeometrySlab() before any slab buffer was allocated; the
+    // full-size buffers are still intact, so rendering falls back to them.
+    void cancelGeometrySlabConfig();
 private:
     GeometryResidencyManager _geomResidency;
     // Immutable command template captured once when the slab is created.

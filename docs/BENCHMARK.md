@@ -3557,3 +3557,44 @@ The viewer now feeds the scheduler the un-jittered matrix (`schedulerViewProj`,
 built before the jitter is added); the draw still uses the jittered one.
 
 Rendering is unchanged: the TAA depth hash stays `0xb30498aa1713d8fe`.
+
+## 94. 2026-12-12: large-asset VRAM caps and the auto-slab thrash guard
+
+Large real assets now exercise the budget path (previously missing):
+
+| asset | file | GL buffers | geoms | instances |
+|---|---:|---:|---:|---:|
+| S1_Combined | 315.4 MB | 199.2 MB | 25,248 | 140,105 |
+| GNI_Model6_Complex | 220.9 MB | 128.2 MB | 825 | 920 |
+
+`--vram-budget-mb 512 / 1024 / 2048 --geom-residency-test` (offscreen,
+`--all-tiles`): all PASS with whole-buffer residency (`chunks=0/0`);
+S1 48.3 fps, GNI 337.4 fps.
+
+At a budget below the footprint (S1, 128 MB) the auto-slab used to engage and
+thrash: 31 slots x 5.9 MB = 181.8 MB allocated against a 106.2 MB geometry
+budget (the slot-size helper omitted the UV slot region), and the slot set
+covered only 31 of 25,248 chunks while a single tile references 644 of them.
+Result: 6.7 fps at 150 ms/frame (constant evict + reload).
+
+Fix:
+- `geometrySlabSlotBytes()` includes the UV region (2 floats/vertex), so the
+  budget divides by the real slot size: 18 slots at 128 MB.
+- The auto path skips the slab when it cannot hold a quarter of one tile's
+  chunk set (`geometryMaxChunksPerTile`), and in `--validate` reference mode
+  (one slot per chunk pads every chunk to the largest: 25,248 x 5.9 MB).
+- When skipped, the full geometry stays resident and the over-budget state is
+  logged instead of evicting into the `geomBudgetEvicted` early-out (black
+  frame); optional targets (Hi-Z/SSAO) and `maxActive` are still reduced.
+
+Evidence (S1_Combined, offscreen, `--all-tiles`, 128 MB):
+
+| mode | result |
+|---|---|
+| before | 6.7 fps, 150 ms/frame |
+| after | 47.5 fps, `[vram] auto geom-slab skipped: slots=18 per-tile chunks=644 (would thrash)` |
+| `--validate` after | cull-outputs PASS visible=140105, hide-instance PASS visible=140104 |
+
+The explicit slab path is unchanged: `pipe_network_1m --geom-slab-slots 2
+--geom-slab-chunk-geoms 1 --geom-residency-test` => `chunks=5 slots=2`,
+`loads=5 evictions=1`, PASS, 200.6 fps. Gates 10/10.

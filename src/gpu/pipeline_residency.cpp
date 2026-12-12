@@ -435,9 +435,40 @@ size_t Pipeline::geometrySlabSlotBytes() const
         maxE = std::max(maxE, c.edgeCount);
     }
     if (maxV == 0) return 0;
+    // The slab allocates a UV slot region (2 floats per vertex) whenever the
+    // model carries UVs; leaving it out made the budget divide a too-small
+    // slot size into the geometry budget and overshoot it by the UV share
+    // (S1_Combined at 128 MB: 31 slots x 5.9 MB = 182 MB vs a 106 MB budget).
+    const size_t uvBytes = (_buffers.uvVbo != 0)
+        ? static_cast<size_t>(maxV) * 2 * sizeof(float)
+        : 0;
     return static_cast<size_t>(maxV) * 6 + static_cast<size_t>(maxV) * 2 +
            static_cast<size_t>(std::max(maxI, 1u)) * sizeof(uint32_t) +
-           static_cast<size_t>(std::max(maxE, 1u)) * sizeof(uint32_t);
+           static_cast<size_t>(std::max(maxE, 1u)) * sizeof(uint32_t) + uvBytes;
+}
+
+uint32_t Pipeline::geometryMaxChunksPerTile() const
+{
+    uint32_t worst = 0;
+    for (const auto& list : _tileChunks)
+        worst = std::max<uint32_t>(worst, static_cast<uint32_t>(list.size()));
+    return worst;
+}
+
+void Pipeline::cancelGeometrySlabConfig()
+{
+    if (!_geomResidency.chunked) return;
+    _geomResidency.chunked = false;
+    _geomResidency.chunkCount = 0;
+    _geomResidency.slotCount = 0;
+    _geomResidency.residentChunkCount = 0;
+    _geomChunks.clear();
+    _geomRecordsOrig.clear();
+    _tileChunks.clear();
+    _geomResidency.slotOfChunk.clear();
+    _geomResidency.chunkOfSlot.clear();
+    _geomResidency.lastUse.clear();
+    _geomResidency.chunkPriority.clear();
 }
 
 uint32_t Pipeline::ensureGeometryForActive(osg::GLExtensions* g, const std::vector<uint8_t>& tileActivation)

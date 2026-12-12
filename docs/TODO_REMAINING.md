@@ -194,7 +194,26 @@ Remaining:
 - [x] Deferred cross-frame GL copy (2026-12-08, `--defer-upload`, default off): a chunk is staged into a persistent PBO in one call and the PBO -> instance SSBO copy is issued by the next call once its fence signals (one fence per PBO slot, protecting slot reuse). Verified on stress_310k with `--instance-pool-slots 2`: identical residency to the sync path (`residentChunks=[2,3]`, `uploads=2`) and `[inst-residency-test] PASS` in both modes; `frameUploadMs=0.000` in both, so there is no measurable gain - the CPU staging it overlaps is already negligible. Kept opt-in, not enabled by default.
 - Background DMA queue (worker thread + double-PBO persistent map): ATTEMPTED AND REVERTED 2026-12-08. An opt-in worker staged the next instance chunk into a double-buffered heap area (the existing PBO/fence path untouched, GL staying on the main thread), but the staged data was never consumed: `staged=0` in both the 1-slot and 2-slot `--inst-residency-test` runs (both PASS). Chunk uploads are consumed immediately within the same call, so the worker has no overlap window, and `frameUploadMs=0.000` already shows staging is negligible. Real overlap needs a deferred cross-frame GL copy design; the experiment was reverted to keep the tree free of dead complexity.
 - [x] Large-budget VRAM cap validation (2026-12-08): `ferrari_split.fvm` (14.6 MB buffers, 15.2 MB geometry) with `--vram-budget-mb 512/1024/2048 --geom-residency-test` (offscreen): all three PASS; the footprint fits so the slab is not needed (`chunks=0/0`) and whole-buffer residency is used. Fine-grained geometry-chunk residency/rebuild is covered by the slab tests above.
-- Remaining: a genuinely large asset (hundreds of MB) to exercise the caps under pressure is not available locally.
+- [x] Large real-asset VRAM cap validation (2026-12-12): S1_Combined (315 MB file, 199.2 MB
+  GL buffers, 25,248 geometries) and GNI_Model6_Complex (221 MB file, 128.2 MB buffers) with
+  `--vram-budget-mb 512/1024/2048 --geom-residency-test` (offscreen): all PASS, whole-buffer
+  residency (`chunks=0/0`), 48.3 fps / 337 fps at `--all-tiles`. The earlier "no large asset
+  available" blocker is resolved by these assets.
+- [x] Auto-slab budget accounting + thrash guard (2026-12-12): `geometrySlabSlotBytes()` now
+  includes the UV slot region (2 floats/vertex); on S1 at 128 MB the old count was 31 slots
+  x 5.9 MB = 181.8 MB against a 106.2 MB geometry budget, now 18 slots. The budget path also
+  skips the slab when it cannot hold at least a quarter of one tile's chunk set
+  (`geometryMaxChunksPerTile()`), and in `--validate` (reference mode), because one slot per
+  chunk pads every chunk to max size (25k x 5.9 MB). When skipped, geometry is kept full-size
+  and reported over budget instead of evicting it into the `geomBudgetEvicted` black frame.
+  Evidence: S1 at 128 MB measured 6.7 fps / 150 ms frames before, 47.5 fps after
+  (`[vram] auto geom-slab skipped: slots=18 per-tile chunks=644 (would thrash)`), and
+  `--validate --all-tiles` at the same budget now passes cull-outputs (140,105) and
+  hide-instance (140,104). Explicit `--geom-slab-slots 2` on pipe_network_1m still passes
+  `geom-residency-test` (loads=5, evictions=1).
+- Remaining: an instance-pool cap can still be skipped when the budget is below fixed + pool
+  bytes (logged, no error); geometry residency stays chunk-granular (no intra-geometry
+  submesh split).
 
 ### (4) Scene-graph subtree semantics (PARTIAL)
 Current: node_path exported; name/path substring selection; expandable path-based tree UI; stable node-id SceneGraph index (DFS ids, parent/children/path/instanceIds) built from node_path; subtree select/hide/isolate by node id (`--scene-graph-test --select-node-test --node-ops-test` PASS on pipe_network_359k.fvm). HUD hierarchy tree now has per-node S/H/Iso/Sh (select/hide/isolate/show) actions.
