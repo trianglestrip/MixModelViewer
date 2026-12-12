@@ -4177,7 +4177,22 @@ Evidence (`stress_tinytiles.fvm`, offscreen, `--motion-test`, 3 s,
 | full sort (before the cache) | 1.2676 ms |
 | cached sort, static camera | 0.1331 ms |
 | synchronous sort under motion | 0.5272 ms |
-| background double-buffer under motion | 0.8699 ms (no gain - reverted) |
-| **O(T) order walk under motion** | **0.1451 ms (-73% vs the sync sort)** |
+| background double-buffer under motion (first run) | 0.8699 ms |
+| **O(T) order walk under motion (default)** | **0.1451 ms (-73% vs the sync sort)** |
+
+The background sort is kept as an opt-in experiment switch
+(`--async-inst-sort`, default off). Re-measured with the flag in the final tree
+(`stress_tinytiles`, motion, profile):
+
+| variant | fps | inst_sort |
+|---|---:|---:|
+| walk (default) | 108.1 | 0.1453 ms |
+| `--async-inst-sort` | 99.0 | 1.2181 ms |
+| walk (default), repeat | 109.4 | 0.1478 ms |
+
+With the flag the active set changes every motion frame, so the harvested
+order rarely matches and the synchronous sort runs anyway - the background
+overlap cannot pay off for a set that changes every frame. The walk stays the
+default; the flag exists so the experiment is reproducible.
 
 Gates 12/12, frame hash unchanged.

@@ -74,6 +74,7 @@ bool ViewerApp::createModelObjects(std::string* err) {
     scheduler->setCapEvictVisible(capEvictVisible);
     scheduler->setCenterPriority(centerPriority);
     scheduler->setCoveragePriority(coveragePriority);
+    pipeline->setAsyncInstSort(asyncInstSort);
     scheduler->setCenterCoverageRadius(centerCoverage);
     scheduler->setFoveatedDefer(foveatedDefer);
     scheduler->setFoveatedCone(foveatedCone);

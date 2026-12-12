@@ -847,6 +847,12 @@ use the Visual Studio generator.
   证据（stress_tinytiles 运动，profile）：同步排序 0.5272 → **0.1451 ms/帧**
   （−73%）；静态帧保持 0.1331（缓存）。门禁 12/12、哈希不变。
 
+- 第 99 轮：后台排序保留为实验开关（2026-12-12，`BENCHMARK §111`）。
+  按审阅要求把双缓冲后台排序以 `--async-inst-sort`（默认关）重新加入，
+  O(T) 走顺序仍是默认。终树重测（stress_tinytiles 运动，profile）：
+  默认 0.1453 / 0.1478 ms，`--async-inst-sort` **1.2181 ms**（活跃集每帧变化，
+  后台结果不匹配、同步回退照常执行）。开关保留以便复现实验，文档记录负结果。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

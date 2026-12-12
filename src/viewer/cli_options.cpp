@@ -59,6 +59,7 @@ void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& feat
         else if (arg == "--no-coverage-priority") opt.coveragePriority = false;
         else if (arg == "--select-priority") opt.selectPriority = true;
         else if (arg == "--no-select-priority") opt.selectPriority = false;
+        else if (arg == "--async-inst-sort") opt.asyncInstSort = true;
         else if (arg == "--center-coverage" && i + 1 < argc) opt.centerCoverage = (float)std::atof(argv[++i]);
         else if (arg == "--foveated-defer") opt.foveatedDefer = true;
         else if (arg == "--no-foveated-defer") opt.foveatedDefer = false;

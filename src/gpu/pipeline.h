@@ -5,6 +5,7 @@
 #include "gpu_resources.h"
 
 #include <cstdint>
+#include <future>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -770,6 +771,10 @@ public:
     // Scheduler priority order (highest first). When set, the instance-chunk
     // load order walks it in O(T) instead of sorting the active set.
     void setTileLoadOrder(const std::vector<uint32_t>* order);
+    // Opt-in: sort the instance load order on a Taskflow worker and consume it
+    // the next frame (double buffered). Measured slower than the O(T) order
+    // walk on motion frames; kept for experiments.
+    void setAsyncInstSort(bool enabled) { _asyncInstSort = enabled; }
     void setInstancePoolSlots(uint32_t slots); // 0 = all
     void configureInstanceResidency(uint32_t chunkSize, uint32_t maxSlots);
     // Residency fact for the scheduler's IO cost term: true when every
@@ -815,6 +820,10 @@ private:
     // External tile load priority (see setTileLoadPriority).
     std::vector<float> _tileLoadPriority;
     std::vector<uint32_t> _tileLoadOrder; // scheduler order, highest priority first
+    bool _asyncInstSort = false;
+    std::future<std::vector<uint32_t>> _instSortFuture;
+    bool _instSortPending = false;
+    std::vector<uint32_t> _instSortAsyncOrder;
 
 public:
     struct GeometryResidencyManager {

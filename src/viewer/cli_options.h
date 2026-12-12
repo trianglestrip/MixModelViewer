@@ -94,6 +94,10 @@ struct CliOptions
     // Selected tiles are activated first (default on; --no-select-priority
     // restores the plain priority walk).
     bool selectPriority = true;
+    // Opt-in background (Taskflow) instance load-order sort with double
+    // buffering. Measured slower than the O(T) order walk on motion frames
+    // (0.87 vs 0.15 ms), kept as an experiment switch.
+    bool asyncInstSort = false;
     // Central fraction used by the center-coverage statistic (0.5 = the
     // middle half of the screen).
     float centerCoverage = 0.5f;
