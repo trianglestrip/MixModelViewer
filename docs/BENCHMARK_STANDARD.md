@@ -47,7 +47,7 @@ numbers are not comparable.
 | p95 frame time | <= 17.6 ms | <= 20.0 ms |
 | p99 frame time | <= 33 ms | <= 50 ms |
 | frames > 33 ms | < 1% | < 2% |
-| **coverage** at equal fps | active instances and drawn triangles >= baseline x 0.95 | same |
+| **coverage** at equal fps | active instances and drawn triangles >= baseline x 0.95 (checked only with `--pinned-active`: the strategy-B equilibrium moves 2x between runs) | same |
 | gl-buffer | <= baseline x 1.05 | same |
 | correctness | validate double PASS, deterministic hash equal, gates 11/11 | same |
 

@@ -710,6 +710,10 @@ use the Visual Studio generator.
   （window-static/motion、offscreen-throughput、validate、SHA/GPU/flags 记录、
   3 次中位数、JSON 基线比较，失败退出码 1）与 `bench/baseline_rtx2060s.json`
   （3×10s：stress 60.1、pipe_1m 60.1、S1 60.1/60.0）。门禁 11/11。
+  后续：`center=` 中心覆盖率遥测（`--center-coverage`，默认 0.5）加入；
+  S1 固定 cap 30k/50k/90k 三档 A/B 显示中心次键为中性（覆盖率差 ≤0.0002、
+  fps 相同），加权变体（w=1/2）反而降低覆盖率故删除；覆盖率的
+  drawn-triangle 检查只在 `--pinned-active` 下启用（策略 B 均衡 56k–112k 抖动）。
 
 ## 7. Git workflow
 

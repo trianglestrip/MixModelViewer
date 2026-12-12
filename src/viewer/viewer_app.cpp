@@ -73,6 +73,7 @@ bool ViewerApp::createModelObjects(std::string* err) {
     scheduler->setEvictCooldownFrames((uint32_t)evictCooldownFrames);
     scheduler->setCapEvictVisible(capEvictVisible);
     scheduler->setCenterPriority(centerPriority);
+    scheduler->setCenterCoverageRadius(centerCoverage);
     pipeline->setHizRescue(hizRescue);
     pipeline->setDeferUpload(deferUpload);
     properties = std::make_unique<gpu::PropertyQuery>(model);

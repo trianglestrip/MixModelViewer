@@ -25,6 +25,7 @@ struct ScheduleSnapshot
     // Sustained cost cap state (cost-weighted units) for the cap trajectory.
     std::size_t costCap = 0;
     std::size_t activeCost = 0;
+    float centerCoverage = 0.0f;
     double avgGpuDrawMs = 0.0;
     // Current minimum updates between scheduler re-sorts (build budget).
     std::uint32_t resortMinFrames = 0;

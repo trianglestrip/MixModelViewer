@@ -1,0 +1,177 @@
+{
+  "schema": 1,
+  "generated": "2026-12-12T17:55:31",
+  "exe": "F:\\MixModelViewer\\bin\\fvm_viewer.exe",
+  "repeats": 2,
+  "extra_flags": [],
+  "models": {
+    "stress_310k.fvm": {
+      "path": "F:\\MixModelViewer\\assets\\output\\stress_310k.fvm",
+      "bytes": 85851014,
+      "sha256": "5255d71f680fd303b1b679955fd94ba319a2cfe485d5bc28cdcd43e9db6139a7",
+      "scenarios": {
+        "window-static": {
+          "fps": 60.25,
+          "p50": 16.65,
+          "p95": 17.3955,
+          "p99": 18.2135,
+          "stddev": 1.0870000000000002,
+          "active": 310000.0,
+          "drawn": 3609024.0,
+          "frames": 302.5,
+          "tiles": 303.0,
+          "repeats": [
+            {
+              "frames": 303,
+              "avg_ms": 16.587,
+              "fps": 60.3,
+              "p50": 16.654,
+              "p95": 17.268,
+              "p99": 17.764,
+              "stddev": 1.076,
+              "active": 310000,
+              "total": 310000,
+              "tiles": 303,
+              "visible": 300752,
+              "src_tris": 12,
+              "inst_tris": 3720000,
+              "drawn": 3609024,
+              "gpu": "NVIDIA GeForce RTX 2060 SUPER",
+              "validate": "PASS"
+            },
+            {
+              "frames": 302,
+              "avg_ms": 16.603,
+              "fps": 60.2,
+              "p50": 16.646,
+              "p95": 17.523,
+              "p99": 18.663,
+              "stddev": 1.098,
+              "active": 310000,
+              "total": 310000,
+              "tiles": 303,
+              "visible": 300752,
+              "src_tris": 12,
+              "inst_tris": 3720000,
+              "drawn": 3609024,
+              "gpu": "NVIDIA GeForce RTX 2060 SUPER",
+              "validate": "SKIP"
+            }
+          ]
+        }
+      }
+    },
+    "pipe_network_1m.fvm": {
+      "path": "F:\\MixModelViewer\\assets\\output\\pipe_network_1m.fvm",
+      "bytes": 302716742,
+      "sha256": "5ac4e0830d5e34ca322fb72957be80468e8600de010f4b350578cc084974757d",
+      "scenarios": {
+        "window-static": {
+          "fps": 60.25,
+          "p50": 16.681,
+          "p95": 17.609,
+          "p99": 17.971,
+          "stddev": 1.1585,
+          "active": 1077600.0,
+          "drawn": 32536764.0,
+          "frames": 302.5,
+          "tiles": 1053.0,
+          "repeats": [
+            {
+              "frames": 303,
+              "avg_ms": 16.581,
+              "fps": 60.3,
+              "p50": 16.655,
+              "p95": 17.662,
+              "p99": 17.994,
+              "stddev": 1.246,
+              "active": 1077600,
+              "total": 1077600,
+              "tiles": 1053,
+              "visible": 903799,
+              "src_tris": 180,
+              "inst_tris": 38793600,
+              "drawn": 32536764,
+              "gpu": "NVIDIA GeForce RTX 2060 SUPER",
+              "validate": "PASS"
+            },
+            {
+              "frames": 302,
+              "avg_ms": 16.605,
+              "fps": 60.2,
+              "p50": 16.707,
+              "p95": 17.556,
+              "p99": 17.948,
+              "stddev": 1.071,
+              "active": 1077600,
+              "total": 1077600,
+              "tiles": 1053,
+              "visible": 903799,
+              "src_tris": 180,
+              "inst_tris": 38793600,
+              "drawn": 32536764,
+              "gpu": "NVIDIA GeForce RTX 2060 SUPER",
+              "validate": "SKIP"
+            }
+          ]
+        }
+      }
+    },
+    "S1_Combined.fvm": {
+      "path": "F:\\MixModelViewer\\assets\\output\\S1_Combined.fvm",
+      "bytes": 330715965,
+      "sha256": "4cffa1c78a7d509773b3758aae034ed9ac3c31ca6fee52f60def5e1942142fc0",
+      "scenarios": {
+        "window-static": {
+          "fps": 60.4,
+          "p50": 16.6565,
+          "p95": 17.5015,
+          "p99": 20.552500000000002,
+          "stddev": 2.628,
+          "active": 84297.0,
+          "drawn": 39402680.0,
+          "frames": 303.0,
+          "tiles": 137.0,
+          "repeats": [
+            {
+              "frames": 303,
+              "avg_ms": 16.569,
+              "fps": 60.4,
+              "p50": 16.665,
+              "p95": 17.271,
+              "p99": 20.256,
+              "stddev": 2.367,
+              "active": 60233,
+              "total": 140105,
+              "tiles": 137,
+              "visible": 66377,
+              "src_tris": 5918958,
+              "inst_tris": 59912534,
+              "drawn": 28104392,
+              "gpu": "NVIDIA GeForce RTX 2060 SUPER",
+              "validate": "PASS"
+            },
+            {
+              "frames": 303,
+              "avg_ms": 16.565,
+              "fps": 60.4,
+              "p50": 16.648,
+              "p95": 17.732,
+              "p99": 20.849,
+              "stddev": 2.889,
+              "active": 108361,
+              "total": 140105,
+              "tiles": 137,
+              "visible": 119625,
+              "src_tris": 5918958,
+              "inst_tris": 59912534,
+              "drawn": 50700968,
+              "gpu": "NVIDIA GeForce RTX 2060 SUPER",
+              "validate": "SKIP"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

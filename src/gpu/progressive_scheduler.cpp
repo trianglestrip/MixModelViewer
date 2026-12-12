@@ -433,6 +433,23 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             }
         }
 
+        // Center coverage telemetry: area inside the central fraction of the
+        // screen, split by activation state. Uses the raw priority value
+        // (projected AABB area) as the weight.
+        {
+            _centerVisibleArea = 0.0f;
+            _centerActiveArea = 0.0f;
+            const float lim = _centerCoverageFrac;
+            for (size_t t = 0; t < _tilePriority.size(); ++t)
+            {
+                if (_tilePriority[t] <= 0.0f) continue;
+                if (_sortKeyC[t] < 1.0f - lim) continue; // outside the center square
+                _centerVisibleArea += _tilePriority[t];
+                if (_tileActivation[t]) _centerActiveArea += _tilePriority[t];
+            }
+            _centerCoverage = _centerVisibleArea > 0.0f
+                ? _centerActiveArea / _centerVisibleArea : 0.0f;
+        }
         // Precompute the sort keys once: O(T) heavy math, then every one of
         // the O(T log T) comparisons is two array reads. Order: projected
         // area desc, then screen-center distance (secondary, quantized),
@@ -457,9 +474,10 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             if (_centerPriority)
             {
                 const float area = std::max(_sortKeyA[t], 0.0f);
-                const float areaBucket = std::min(9999.0f,
-                    std::max(0.0f, std::log2(area + 1.0f) * 64.0f));
-                _sortBucketArea[t] = static_cast<uint32_t>(areaBucket);
+                // 8 buckets per octave (~12% area resolution) so near-equal
+                // tiles tie and the center key can order them.
+                _sortBucketArea[t] = static_cast<uint32_t>(std::min(9999.0f,
+                    std::max(0.0f, std::log2(area + 1.0f) * 8.0f)));
                 _sortBucketCenter[t] = static_cast<uint32_t>(
                     std::min(1.0f, std::max(0.0f, _sortKeyC[t])) * 9999.0f);
             }

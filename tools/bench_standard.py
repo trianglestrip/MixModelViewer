@@ -151,7 +151,7 @@ def run_model(model, scenarios, repeats, extra, quick, pinned_active=0):
     return entry
 
 
-def compare(baseline, current):
+def compare(baseline, current, pinned=False):
     failures = []
     print("\n[bench] comparison vs baseline (medians)")
     print(f"{'model':<24}{'scenario':<20}{'fps':>7}{'dFps':>7}"
@@ -173,8 +173,11 @@ def compare(baseline, current):
                     verdict = f"FAIL p95>{lim['p95']}"
                 elif cur.get("p99", 1e9) > lim["p99"]:
                     verdict = f"FAIL p99>{lim['p99']}"
-                elif scen == "window-static" and base.get("drawn") and \
+                elif pinned and scen == "window-static" and base.get("drawn") and \
                         cur.get("drawn", 0) < base["drawn"] * COVERAGE_MIN_RATIO:
+                    # Strategy-B models equilibrate anywhere between ~40% and
+                    # ~80% of the model between runs, so coverage is only
+                    # comparable with a pinned active set (docs/BENCHMARK_STANDARD.md).
                     verdict = "FAIL drawn coverage"
             if verdict != "ok":
                 failures.append(f"{model_name} {scen}: {verdict}")
@@ -210,7 +213,7 @@ def main():
     if args.compare_only:
         b = json.loads((REPO / args.compare_only[0]).read_text(encoding="utf-8"))
         c = json.loads((REPO / args.compare_only[1]).read_text(encoding="utf-8"))
-        failures = compare(b, c)
+        failures = compare(b, c, True)
         print("\n[bench] PASS" if not failures else "\n[bench] FAIL")
         return 1 if failures else 0
 
@@ -255,7 +258,7 @@ def main():
         bp = REPO / baseline_path
         if bp.exists():
             baseline = json.loads(bp.read_text(encoding="utf-8"))
-            failures = compare(baseline, result)
+            failures = compare(baseline, result, args.pinned_active > 0)
         else:
             print(f"[bench] baseline not found: {bp}")
     if args.update_baseline:

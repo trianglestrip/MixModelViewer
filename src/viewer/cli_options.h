@@ -88,7 +88,10 @@ struct CliOptions
     // Secondary priority key: within a projected-area bucket, prefer tiles
     // whose projected center is closer to the screen center (default on).
     // --no-center-priority restores the pure area order.
-    bool centerPriority = true; // --cap-rotate-test: pinned-cap rotation deadlock probe
+    bool centerPriority = true;
+    // Central fraction used by the center-coverage statistic (0.5 = the
+    // middle half of the screen).
+    float centerCoverage = 0.5f; // --cap-rotate-test: pinned-cap rotation deadlock probe
     // Operator speed multipliers (HUD sliders; 1 = the historical speed).
     float panSpeed = 1.0f;
     float zoomSpeed = 1.0f;

@@ -78,6 +78,16 @@ public:
     void setCenterPriority(bool enabled) { _centerPriority = enabled; }
     bool centerPriority() const { return _centerPriority; }
 
+    // Center coverage: share of the projected on-screen area that is active,
+    // restricted to tiles whose projected center lies inside the central
+    // fraction (default 0.5 -> the middle half of the screen). Active area is
+    // weighted by the same projected-AABB area the priority order uses.
+    // 0 when no view is set. Compared between --center-priority on/off.
+    void setCenterCoverageRadius(float fraction) { _centerCoverageFrac = std::clamp(fraction, 0.05f, 1.0f); }
+    float centerCoverage() const { return _centerCoverage; }
+    float centerVisibleArea() const { return _centerVisibleArea; }
+    float centerActiveArea() const { return _centerActiveArea; }
+
     // Screen-space priority input. With the exact view-projection matrix and
     // viewport, a tile's priority is the area its AABB covers in pixels, and
     // the frustum derived from the same matrix supplies the V term of
@@ -179,10 +189,16 @@ private:
     bool _capEvictVisible = true;
     bool _centerPriority = true;
     // Quantized sort keys (precomputed per re-sort): primary = log2(area)
-    // bucket, secondary = screen-center factor bucket. Comparing integers is
-    // cheap and the center key always gets a chance to break near-equal areas.
+    // bucket (8/octave), secondary = screen-center factor bucket. The center
+    // key only breaks near-equal areas - measurements on S1 showed no
+    // steady-state coverage change, but it costs one integer compare and
+    // matches the foveated ordering semantics of CesiumJS 3D Tiles.
     std::vector<uint32_t> _sortBucketArea;
     std::vector<uint32_t> _sortBucketCenter;
+    float _centerCoverageFrac = 0.5f;
+    float _centerCoverage = 0.0f;
+    float _centerVisibleArea = 0.0f;
+    float _centerActiveArea = 0.0f;
     std::vector<uint32_t> _evictCooldown;
     bool _costWeightedBudget = false;
     size_t _activeCost = 0;

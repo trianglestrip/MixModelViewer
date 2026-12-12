@@ -3748,3 +3748,36 @@ at the screen center rather than raw throughput.
 
 Gate: `python tools/bench_standard.py --baseline bench/baseline_rtx2060s.json`
 reports PASS on the current build. `run_gates.py` remains 11/11.
+
+### Center-coverage telemetry (follow-up)
+`ProgressiveScheduler::centerCoverage()` reports the active share of the
+projected area whose tile center lies inside the central fraction of the screen
+(default 0.5, `--center-coverage`). It is logged as `center=<f>` on the
+telemetry line.
+
+A/B on S1_Combined (window, `--hard-max-active --max-active {30000, 50000,
+90000}`, `--motion-test`, tail average of 20 samples):
+
+| cap | center key off | center key on (tie-break) |
+|---:|---:|---:|
+| 30,000 | 0.4466 | 0.4467 |
+| 50,000 | 0.6232 | 0.6232 |
+| 90,000 | 0.8445 | 0.8445 |
+
+The steady-state active set is effectively independent of the ordering (the
+eviction/activation cycle converges to the same top-K), so the center key is a
+neutral tie-break on this scene: fps identical, coverage within 0.0002. A
+weighted variant (`score = log2(area) + w * center`, tested at w=1 and w=2)
+measurably **lowered** center coverage (0.4463 -> 0.4444 -> 0.4408 at the 30k
+cap, 0.8445 -> 0.8442 -> 0.8422 at 90k) because the area-weighted metric
+drops large tiles for smaller centered ones, so it was removed. The strict
+area-then-center tie-break stays: it costs one integer compare and matches the
+foveated ordering semantics, but there is no measured benefit to claim.
+
+Pinned 90k, drawn triangles: center on 37,556,760 vs off 37,453,847 (+0.27%,
+deterministic), fps 60.2 in both - a different tile set, same frame time.
+
+### Coverage check scope
+The strategy-B equilibrium moves between runs (S1 window-static active
+56k-112k), so the drawn-triangle coverage check applies only with
+`--pinned-active`; unpinned runs still check fps / p95 / p99.
