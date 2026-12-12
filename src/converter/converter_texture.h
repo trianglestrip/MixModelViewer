@@ -28,4 +28,12 @@ bool decodeImageMemory(const void* data, size_t size, DecodedImage* out,
 bool decodeImageFile(const std::string& path, DecodedImage* out,
                      std::string* error);
 
+// Encodes RGBA8 to BC1/DXT1 (8 bytes per 4x4 block, sRGB data untouched).
+// Requires width and height to be multiples of 4. The encoder is
+// deterministic (min/max endpoints, nearest palette assignment), so identical
+// source pixels always produce identical blocks - the converter relies on
+// that for texture content dedup.
+bool encodeBc1(uint32_t width, uint32_t height, const std::vector<uint8_t>& rgba,
+               std::vector<uint8_t>* out);
+
 } // namespace fvmconv

@@ -148,6 +148,7 @@ flowchart TD
 - `--ibl` / `--no-ibl` : SH image-based ambient lighting (default on)
 - `--display shaded|edges|wireframe|mono` : display mode
 - `--edges` / `--msaa` / `--msaa-samples N` / `--backface` : optional render features (default off)
+- converter: `fbx2fvm ... [--no-texture-compress] [--texture-bc1]` : zlib (default) or BC1 texture payloads
 - `--fog <start> <end>` / `--fog-color` / `--no-fog` : distance fog
 - `--clip-axis x|y|z` / `--clip-value` / `--clip-invert` : axis-aligned section plane
 - `--bg <r> <g> <b>` / `--light-dir` / `--light-intensity` : background and key light

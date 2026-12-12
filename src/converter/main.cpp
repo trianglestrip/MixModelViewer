@@ -67,7 +67,7 @@ int main(int argc, char** argv)
                              "[--instances <count>] [--threads <n>] [--ufbx-threads <n>] "
                              "[--tile-size <n|auto>] [--legacy-morton] [--no-colors] [--no-dedup] [--no-index-dedup] [--split-tris <n>] "
                              "[--manifold-split] [--manifold-min-tris <n>] [--manifold-max-pieces <n>] "
-                             "[--no-texture-compress]\n");
+                             "[--no-texture-compress] [--texture-bc1]\n");
         return 1;
     }
     const std::string input = argv[1];
@@ -86,6 +86,7 @@ int main(int argc, char** argv)
     size_t manifoldMinTris = 512; // components below this merge into one remainder
     size_t manifoldMaxPieces = 64; // cap on large components per source mesh (0 = unlimited)
     bool textureCompress = true;  // zlib-compress texture payloads when smaller
+    bool textureBc1 = false;       // encode textures as BC1/DXT1 (format 2)
     for (int i = 3; i < argc; ++i)
     {
         if (std::string(argv[i]) == "--instances" && i + 1 < argc)
@@ -122,6 +123,8 @@ int main(int argc, char** argv)
             manifoldMaxPieces = std::strtoull(argv[i + 1], nullptr, 10);
         else if (std::string(argv[i]) == "--no-texture-compress")
             textureCompress = false;
+        else if (std::string(argv[i]) == "--texture-bc1")
+            textureBc1 = true;
     }
     if (threadCount == 0)
     {
@@ -681,6 +684,17 @@ int main(int argc, char** argv)
                 if (rec.format == 0)
                     return rec.dataBytes == image.rgba.size() &&
                            std::memcmp(stored, image.rgba.data(), image.rgba.size()) == 0;
+                if (rec.format == 2)
+                {
+                    // Deterministic encoder: identical pixels produce
+                    // identical blocks, so a byte compare is exact.
+                    std::vector<uint8_t> blocks;
+                    if (!fvmconv::encodeBc1(image.width, image.height,
+                                           image.rgba, &blocks))
+                        return false;
+                    return rec.dataBytes == blocks.size() &&
+                           std::memcmp(stored, blocks.data(), blocks.size()) == 0;
+                }
                 if (rec.format != 1) return false;
                 std::vector<uint8_t> inflated(image.rgba.size());
                 uLongf dstLen = static_cast<uLongf>(inflated.size());
@@ -699,12 +713,22 @@ int main(int argc, char** argv)
             }
             // Store zlib-compressed when it actually shrinks (TextureRecord
             // format 1): a 2K RGBA8 texture is 16 MB raw. The viewer inflates
-            // it transparently at upload.
+            // it transparently at upload. --texture-bc1 encodes BC1/DXT1
+            // blocks instead (format 2, 1/8 of raw or 1/6 of RGB): the viewer
+            // uploads them into the compressed texture array.
             const uint8_t* payload = image.rgba.data();
             size_t payloadBytes = image.rgba.size();
             uint32_t payloadFormat = 0;
+            std::vector<uint8_t> bc1;
             std::vector<uint8_t> packed;
-            if (textureCompress)
+            if (textureBc1 && fvmconv::encodeBc1(image.width, image.height,
+                                                image.rgba, &bc1))
+            {
+                payload = bc1.data();
+                payloadBytes = bc1.size();
+                payloadFormat = 2;
+            }
+            else if (textureCompress)
             {
                 uLongf bound = compressBound(static_cast<uLong>(image.rgba.size()));
                 packed.resize(bound);
@@ -756,11 +780,13 @@ int main(int argc, char** argv)
             if (!tex) continue;
             materialTexture[mi] = resolveTexture(tex);
         }
+        size_t bc1Entries = 0;
+        for (const auto& rec : model.textures) if (rec.format == 2) ++bc1Entries;
         std::printf("[fbx2fvm] textures: decoded=%zu failed=%zu embedded=%zu "
-                    "external=%zu table=%zu bytes=%zu\n",
+                    "external=%zu table=%zu bytes=%zu bc1=%zu\n",
                     decoded, failed, embedded, external,
                     model.textures.empty() ? 0 : model.textures.size() - 1,
-                    model.textureData.size());
+                    model.textureData.size(), bc1Entries);
     }
 
     // Material table: one record per distinct (face color, texture) pair,

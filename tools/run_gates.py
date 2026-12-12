@@ -211,10 +211,13 @@ def main():
         hashes = []
         ok = True
         # 64x64: large enough that zlib actually shrinks the payload.
+        # bc1: the converter-side BC1 encoder. The checker's colors are solid
+        # within 4x4 blocks, so BC1 is exact here and must match too.
         for gen_extra, conv_extra, name in (
                 (["--size", "64"], [], "ext"),
                 (["--size", "64", "--embed"], [], "emb"),
-                (["--size", "64"], ["--no-texture-compress"], "raw")):
+                (["--size", "64"], ["--no-texture-compress"], "raw"),
+                (["--size", "64"], ["--texture-bc1"], "bc1")):
             fbx = tmp / f"textured_{name}.fbx"
             fvm = tmp / f"textured_{name}.fvm"
             subprocess.run([sys.executable, str(gen), str(fbx), *gen_extra],
@@ -230,7 +233,7 @@ def main():
             hashes.append(match.group(1) if match else None)
             ok = ok and proc.returncode == 0 and match is not None and \
                 tex is not None and tex.group(1) == "1"
-        report("textured-convert (WIC)", ok and len(hashes) == 3 and
+        report("textured-convert (WIC)", ok and len(hashes) == 4 and
                hashes[0] is not None and hashes[0] == hashes[1] == hashes[2],
                f" (ext/emb/raw {hashes})")
 

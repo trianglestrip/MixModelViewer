@@ -728,6 +728,15 @@ use the Visual Studio generator.
   maxCount=600`，cull-outputs/hide-instance 双 PASS，600 条记录远到近校验 PASS
   （此前 >512 直接跳过）。门禁 11/11、frame-hash 不变。
 
+- 第 85 轮：转换器侧 BC1 编码（2026-12-12，`BENCHMARK §99`）。
+  `converter_texture` 新增确定性 BC1/DXT1 编码器；`fbx2fvm --texture-bc1`
+  写 `TextureRecord.format=2`（viewer 已有的压缩纹理池）。64x64 checker：
+  纹理 16,384（raw）/223（zlib）→ **2,048 B**（BC1），FVM 18,701/2,540 → 4,365 B；
+  `[tex]` 显示使用压缩池 `[0/0,1/1]`，颜色哈希与 raw/zlib 完全相同
+  `0xf739266a87724b7b`（块内纯色，BC1 无损）。zlib 对该合成图更小，但 BC1 是
+  固定码率（1/8），对照片类纹理才是收益点。`textured-convert` 门禁加入 bc1
+  构建并要求同哈希；门禁 11/11。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

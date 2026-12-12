@@ -3842,3 +3842,28 @@ Fixture: `tools/gen_textured_fbx.py transp600.fbx --alpha 0.5 --size 16`
 | sort-order check | PASS (600 records, far-to-near verified; previously skipped above 512) |
 
 `run_gates.py` stays 11/11 with the unchanged frame hash `0x38b05ac9dc80f813`.
+
+## 99. 2026-12-12: converter-side BC1 texture encoding (--texture-bc1)
+
+`converter_texture` gains a deterministic BC1/DXT1 encoder (min/max RGB565
+endpoints, 4-color palette when `c0 > c1`, nearest-color assignment). `fbx2fvm
+--texture-bc1` writes `TextureRecord.format = 2` (BC1 sRGB blocks); the viewer
+already uploads those into the compressed texture pool. Raw/zlib stay the
+defaults. Dimensions must be multiples of 4, otherwise the image falls back to
+the raw/zlib path.
+
+Evidence (64x64 checker, `tools/gen_textured_fbx.py --size 64`):
+
+| build | texture bytes | FVM size | pool | color-hash |
+|---|---:|---:|---|---|
+| raw | 16,384 | 18,701 B | RGBA8 `[1/1,0/0]` | `0xf739266a87724b7b` |
+| zlib (default) | 223 | 2,540 B | RGBA8 `[1/1,0/0]` | `0xf739266a87724b7b` |
+| **BC1** | **2,048** | 4,365 B | BC1 `[0/0,1/1]` | `0xf739266a87724b7b` |
+
+The 2x2 checker upscaled to 64x64 has solid colors inside every 4x4 block, so
+BC1 is exact here and the rendered color hash matches bit-for-bit; the `[tex]`
+line shows the compressed pool is the one in use. For photographic textures
+BC1 is fixed-rate (1/8 of RGBA8) where zlib's ratio varies with content, which
+is the point of the option. `run_gates.py`'s textured-convert gate now also
+converts the cube with `--texture-bc1` and requires the same color hash
+(gates 11/11).
