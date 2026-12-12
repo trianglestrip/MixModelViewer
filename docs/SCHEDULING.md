@@ -317,8 +317,8 @@
 | **OpenSceneGraph** | ~1.5k★ | DatabasePager（上） | 部分（延迟统计） |
 | **Godot** | ~90k★ | 已读源码 `renderer_scene_occlusion_cull.h`：CPU `HZBuffer`（mip 链）+ AABB 八角投影出屏幕矩形、按屏幕对角线选 mip、最多采样 512 texel；**遮挡超时**：对象在最后一次可见后再保留 9 帧，避免抖动导致闪烁 | **遮挡滞回已吸收**（`--occlusion-hold`��默认 9）：1M/S1 实测中性（evicted 316/317、325/324），遮挡夹具 `occlusion-deferred` 1→0、fps 296→314 |
 | **Filament** | ~18k★ | 已读源码 `filament/src/details/View.h`：`Culler::result_type` 可见性位掩码、`partition()` 把可见项压到 SoA 前部、`prepareVisibleRenderables(js, frustum, …)` 在 JobSystem 上并行剔除、`mCullingCamera` 与 `mViewingCamera` 分离、动态分辨率由 `PIDController` 驱动 | 分区/压紧 = 我们的 compact list；并行剔除已测（内存带宽受限）；**PID 动态分辨率**是可借鉴项（我们的自适应缩放是阈值启发式） |
-| **VTK** | ~13k★ | LOD Actor、视锥剔除、prop 组装 | LOD 不采用；剔除已有 |
-| **OpenUSD / Hydra** | ~5k★ | delegate 拉取式渲染，按需展开 prim | 概念上等价于我们的 tile 激活 |
+| **VTK** | ~13k★ | 已读源码 `Rendering/Core/vtkLODProp3D.h`：每 LOD 实测渲染时间，按 `AllocatedRenderTime`（由目标更新率与屏幕覆盖推出）选级；拾取用单独的 LOD（`GetPickLODID`）；渲染中止时 `RestoreEstimatedRenderTime` | 时间预算选级 ≈ 我们的 cost cap + BudgetController（已用实测 GPU 时间反馈）；拾取独立分辨率我们已有 |
+| **OpenUSD / Hydra** | ~5k★ | 已读源码 `pxr/imaging/hd/renderIndex.h`：扁平化 prim 索引 + `HdChangeTracker` 脏标记 + `HdDirtyList` 两阶段 `SyncAll()`（先同步数据再同步 rprim）；`GetDrawItems(collection, renderTags)` 汇总；TBB `_ConcurrentDrawItems` 并行收集；场景索引通知批处理（`NoticeBatchBegin/End`）；24-bit prim id 压缩回收 | 脏标记/增量同步 ≈ 我们的“输入不变则跳过”；通知批处理 ≈ 延迟提交；并行收集我们试过（带宽受限）；prim id 压缩 ≈ tile id 空间 |
 
 ### 12.3 结论：可吸收的清单
 

@@ -4766,3 +4766,23 @@ tiles (sched 4.65/5.30 vs 4.10/4.68 ms). None was a usable improvement, so the
 whole path was removed (~200 lines: scheduler members, CLI flags, usage text).
 The O(T) cell-projection idea stays recorded here in case a future design wants
 to revisit it. Gates 15/15, frame hash unchanged.
+
+## 132. 2026-12-13: PID dynamic resolution (implemented, measured, not adopted)
+
+Filament drives dynamic resolution with a PID controller. The same was tried for
+`--render-scale auto` (`FVM_SCALE_PID=1`, kp 0.10 / ki 0.01 / kd 0.05 on the
+normalized frame-time error, asymmetric clamp -0.5..+0.03, 200 ms down / 5 s up
+cooldown), against the threshold heuristic. Offscreen, `--motion-test`, 6 s,
+two runs each:
+
+| model | law | scale changes | final scale | fps | p99 |
+|---|---|---:|---:|---:|---:|
+| S1_Combined | threshold | 3 | 0.25 | 132.4 / 134.0 | 45.7 / 40.8 |
+| S1_Combined | PID | 11 | 0.29-0.30 | 132.6 / 131.5 | 45.3 / 43.9 |
+| pipe_network_1m | threshold | 4 | 0.25 | 107.3 / 106.1 | 28.1 / 27.6 |
+| pipe_network_1m | PID | 18-19 | 0.41-0.45 | 104.7 / 105.3 | 28.1 / 28.5 |
+
+The PID changes the scale 3-4x more often (each change recreates the render
+targets and resets the TAA history) and settles higher without any fps or p99
+gain - slightly worse on 1M. The threshold law stays the default; the PID stays
+behind the env switch for reproducibility, documented as not adopted.

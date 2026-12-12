@@ -1042,6 +1042,13 @@ use the Visual Studio generator.
   `--occlusion-hold`（默认 9）。实测：1M 管网 evicted 316→317、S1 325→324、
   fps 不变（中性）；occlusion_walls_proxy `occlusion-deferred` 1→0、fps
   296→314。门禁 15/15。
+- 第 124 轮：VTK/OpenUSD 源码依据 + PID 动态分辨率尝试（2026-12-13，
+  `SCHEDULING §12`、`BENCHMARK §132`）。实际阅读 VTK `vtkLODProp3D.h`
+  （实测渲染时间 + AllocatedRenderTime 选级、独立拾取 LOD）与 OpenUSD
+  `HdRenderIndex.h`（脏列表两阶段同步、TBB 并行收集、通知批处理、prim id 压缩）。
+  按 Filament 思路实现 PID 控制律（`FVM_SCALE_PID=1`）替换阈值律：S1 变更 3→11 次、
+  1M 4→18–19 次，fps/p99 无改善（1M 略差）。PID 保留在环境开关后，阈值律仍是
+  默认，文档记录不采用。门禁 15/15。
 
 ## 7. Git workflow
 
