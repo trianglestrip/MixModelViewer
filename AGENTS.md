@@ -953,6 +953,14 @@ use the Visual Studio generator.
   （4x4x4 变体实测无收益）。因此不实现，仅修正 `converter_tile.cpp` 中
   描述旧“半对角扩展”的过时注释。无代码行为变化，门禁保持不变。
 
+- 第 112 轮：百万 tile 资产验证层级树假设（2026-12-13，`BENCHMARK §124`）。
+  `fbx2fvm stress_10m.fbx --tile-size 8` => 10M 实例 / **1,250,000 tiles**
+  （3.5 GB，`build/verify/stress_10m_t8.fvm`）。离屏运动 profile：
+  **sched 7.782 ms/帧**（77.5k tiles 时约 0.105）、inst_sort 2.941、
+  render 10.326、帧 44.2 ms。调度占 16.7 ms 预算近一半 ⇒ 层级/增量激活
+  从“猜测”变为“有测量依据”；下一步低风险版是只对视锥内 tile 重排。
+  无代码行为变化。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

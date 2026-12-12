@@ -4533,3 +4533,29 @@ projected rectangle), which the per-tile occlusion proxies already address
 (section 63). Implementing a second AABB would add a format section, converter
 work and scheduler state for zero measured difference, so it was not done; the
 stale comment claiming a half-diagonal expansion was corrected instead.
+
+## 124. 2026-12-13: million-tile measurement - the hierarchical tile tree is now justified
+
+The flat scheduler sorts every tile on each re-sort (O(T log T)) and walks the
+whole order per update. At 77,500 tiles that is ~0.1 ms, which is why the
+hierarchical tile tree was rated "only for million-tile scenes". Such a scene
+was generated to test the hypothesis instead of assuming it:
+
+`fbx2fvm stress_10m.fbx --tile-size 8` => 10M instances in **1,250,000 tiles**
+(3.5 GB FVM, `build/verify/stress_10m_t8.fvm`).
+
+`fvm_viewer ... --benchmark 2 --offscreen --no-hud --motion-test --profile-log`:
+
+| zone | 1.25M tiles | (reference: 77.5k tiles) |
+|---|---:|---:|
+| sched | **7.782 ms/frame** | ~0.105 |
+| inst_sort | **2.941 ms/frame** | ~0.13 (cached) |
+| render | 10.326 | - |
+| frame | 44.2 ms avg / 32.4 p50 | - |
+
+The scheduler alone consumes about half of a 16.7 ms frame budget at this
+scale, so the hierarchical/incremental activation idea is now backed by a
+measurement rather than speculation. A first cheap improvement to evaluate
+next: restrict the re-sort to frustum-visible tiles (priority > 0) and append
+the off-screen remainder lazily, which leaves the fit-view case unchanged but
+helps interior views.
