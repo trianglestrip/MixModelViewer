@@ -4654,3 +4654,37 @@ Correctness with the flag: `--validate --all-tiles` double PASS on S1_Combined
 the gather cap). The flag stays opt-in: the win is measured on the synthetic
 million-tile asset, and on small models the unchanged full walk is the
 validated default. Gates 15/15.
+
+## 129. 2026-12-13: hierarchical A/B on the full model set (stays opt-in); sibling prefetch (reverted)
+
+### --hier-activation across the model set
+Offscreen, `--motion-test`, 4 s, default settings:
+
+| model | mode | fps | p95 | active | drawn |
+|---|---|---:|---:|---:|---:|
+| S1_Combined | base | 116.8 | 22.76 | 138,057 | 14.7 M |
+| S1_Combined | hier | 159.7 | 20.58 | **77,641** | 8.5 M |
+| pipe_network_1m | base | 110.4 | 26.82 | 958,464 | 22.7 M |
+| pipe_network_1m | hier | 174.3 | 24.67 | **340,992** | 7.9 M |
+| stress_310k | base | 157.2 | 14.29 | 310,000 | 3.61 M |
+| stress_310k | hier | 163.8 | 14.29 | 308,976 | 3.60 M |
+
+The higher fps on S1/1M is **not** comparable: the working set shrinks by 44% /
+64%. The stop condition (accumulated cell instances >= budget + cap headroom)
+ends the walk too early, and the unvisited tail keeps stale priorities - some of
+which are 0 from an older frame - so the activation walk breaks early and the
+cap stays underfilled. stress_310k is unaffected because everything fits.
+Decision: the flag stays **opt-in** until the under-fill is fixed (e.g., never
+breaking on a stale priority, or refilling the tail after the walk).
+
+### Sibling prefetch (implemented, measured, reverted)
+Prefetching `tileId + 1` next to each priority candidate (Morton-adjacent =
+spatially close) lowered `prefetchHits` instead of raising it - the 8-entry
+prefetch window is better spent on the top of the priority order:
+
+| model | priority only | sibling |
+|---|---:|---:|
+| S1_Combined | 48, 48 | 44, 44 |
+| stress_310k | 122, 122 | 110, 113 |
+
+Reverted; this closes the "argued to overlap" item with a measurement.

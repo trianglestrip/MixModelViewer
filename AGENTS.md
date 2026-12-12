@@ -989,6 +989,13 @@ use the Visual Studio generator.
   开启时 `--validate --all-tiles` S1/proxy 双 PASS；stress_10m（cap）cull PASS。
   `--hier-activation` 默认关（只在合成百万 tile 资产上验证过收益）。门禁 15/15。
 
+- 第 117 轮：层级激活全模型 A/B + 兄弟预取（2026-12-13，`BENCHMARK §129`）。
+  `--hier-activation` 在 S1/1M 上 fps 更高但 active 下降 44%/64%（走法停止条件
+  过早 + 未访问尾部保留陈旧 priority，激活遍历提前 break），因此**保持默认关**，
+  待修复欠填充后再定。stress_310k 不受影响（全部装得下）。
+  兄弟预取（tileId+1）实测降低 `prefetchHits`（S1 48→44；310k 122→110–113），
+  已回退。门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
