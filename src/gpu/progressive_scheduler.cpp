@@ -295,9 +295,27 @@ void ProgressiveScheduler::setTileOcclusionMask(const std::vector<uint8_t>* mask
     // deferred on positive occlusion evidence.
     const size_t tiles = _tileActivation.size();
     _tileOcclusionMask.assign(tiles, 1);
+    _tileMaskHold.resize(tiles, 0);
     const size_t n = std::min(tiles, mask->size());
     for (size_t t = 0; t < n; ++t)
-        _tileOcclusionMask[t] = (*mask)[t] ? 1 : 0;
+    {
+        if ((*mask)[t])
+        {
+            _tileMaskHold[t] = static_cast<uint16_t>(_occlusionHoldFrames);
+            _tileOcclusionMask[t] = 1;
+        }
+        else if (_tileMaskHold[t] > 0)
+        {
+            // Recently visible: keep it in pass 1 until the hold expires so a
+            // jittered Hi-Z result cannot flicker it out.
+            --_tileMaskHold[t];
+            _tileOcclusionMask[t] = 1;
+        }
+        else
+        {
+            _tileOcclusionMask[t] = 0;
+        }
+    }
     _hasOcclusionMask = true;
 }
 

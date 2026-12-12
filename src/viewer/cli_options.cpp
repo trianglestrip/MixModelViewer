@@ -61,6 +61,8 @@ void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& feat
             opt.coverageFromDrawn = std::string(argv[++i]) == "drawn";
         else if (arg == "--select-priority") opt.selectPriority = true;
         else if (arg == "--no-select-priority") opt.selectPriority = false;
+        else if (arg == "--occlusion-hold" && i + 1 < argc)
+            opt.occlusionHoldFrames = (uint32_t)std::max(0, std::atoi(argv[++i]));
         else if (arg == "--oit") opt.oit = true;
         else if (arg == "--no-oit") opt.oit = false;
         else if (arg == "--render-scale" && i + 1 < argc)

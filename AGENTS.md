@@ -1034,6 +1034,15 @@ use the Visual Studio generator.
   实测 1M 管网（默认与 2 slots / budget 1）均为 0 帧排队延迟 ⇒ IO 预算不是瓶颈。
   其余项要么已等价实现，要么因不采用 LOD 而不适用。门禁 15/15。
 
+- 第 123 轮：C++ 桌面端调度源码补齐 + 遮挡滞回（2026-12-13，
+  `SCHEDULING §12`）。实际拉取并阅读了 Godot `renderer_scene_occlusion_cull.h`
+  （CPU HZBuffer、AABB 八角投影、mip 选择、512 texel 采样上限、**可见后保留
+  9 帧防闪烁**）与 Filament `filament/src/details/View.h`（可见性位掩码、
+  partition 压紧、JobSystem 并行剔除、PID 动态分辨率）。吸收 Godot 的遮挡滞回：
+  `--occlusion-hold`（默认 9）。实测：1M 管网 evicted 316→317、S1 325→324、
+  fps 不变（中性）；occlusion_walls_proxy `occlusion-deferred` 1→0、fps
+  296→314。门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

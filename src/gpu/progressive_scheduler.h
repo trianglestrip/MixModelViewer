@@ -142,6 +142,11 @@ public:
     // data, so the caller may reuse its buffer; entries beyond the mask
     // default to visible (never defer a tile without information).
     void setTileOcclusionMask(const std::vector<uint8_t>* mask);
+    // Occlusion hysteresis: a tile stays "visible" for N updates after the
+    // mask last reported it visible (Godot keeps objects for 9 frames to stop
+    // jittered occlusion tests from flickering). 0 = trust the mask directly.
+    void setOcclusionHoldFrames(uint32_t frames) { _occlusionHoldFrames = frames; }
+    uint32_t occlusionHoldFrames() const { return _occlusionHoldFrames; }
     // Pixel-coverage hint (visible proxy boxes 0..8 per tile from the Hi-Z
     // test). The priority area is scaled by 0.25 + 0.75 * coverage/8, so a
     // tile that is 7/8 hidden stops outranking a fully visible one of similar
@@ -314,6 +319,8 @@ private:
     // to frame; hard-gating candidates on them starves the region the user
     // turns to next (Cesium semantics: stop refinement, not cull).
     std::vector<uint8_t> _tileOcclusionMask;
+    std::vector<uint16_t> _tileMaskHold; // frames left before a hidden tile is deferred
+    uint32_t _occlusionHoldFrames = 9;
     bool _hasOcclusionMask = false;
     size_t _occludedDeferred = 0;
     size_t _occlusionCandidates = 0;

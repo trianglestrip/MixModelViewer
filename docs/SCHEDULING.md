@@ -315,8 +315,8 @@
 | 项目 | 规模 | 与调度相关的点 | 是否值得吸收 |
 |---|---|---|---|
 | **OpenSceneGraph** | ~1.5k★ | DatabasePager（上） | 部分（延迟统计） |
-| **Godot** | ~90k★ | 遮挡光栅化（occluder instance）+ 可见性范围 + 实例化剔除；CPU 侧场景树更新 | 遮挡思路不同（光栅化遮挡物），我们的 Hi-Z 已在 GPU 上；可参考其“可见性范围” |
-| **Filament** | ~18k★ | Culler：视锥 + 球形剔除、可见性位掩码、渲染队列分层；无流式 | 分层队列我们已有（opaque/edge/transparent/rescue 段） |
+| **Godot** | ~90k★ | 已读源码 `renderer_scene_occlusion_cull.h`：CPU `HZBuffer`（mip 链）+ AABB 八角投影出屏幕矩形、按屏幕对角线选 mip、最多采样 512 texel；**遮挡超时**：对象在最后一次可见后再保留 9 帧，避免抖动导致闪烁 | **遮挡滞回已吸收**（`--occlusion-hold`��默认 9）：1M/S1 实测中性（evicted 316/317、325/324），遮挡夹具 `occlusion-deferred` 1→0、fps 296→314 |
+| **Filament** | ~18k★ | 已读源码 `filament/src/details/View.h`：`Culler::result_type` 可见性位掩码、`partition()` 把可见项压到 SoA 前部、`prepareVisibleRenderables(js, frustum, …)` 在 JobSystem 上并行剔除、`mCullingCamera` 与 `mViewingCamera` 分离、动态分辨率由 `PIDController` 驱动 | 分区/压紧 = 我们的 compact list；并行剔除已测（内存带宽受限）；**PID 动态分辨率**是可借鉴项（我们的自适应缩放是阈值启发式） |
 | **VTK** | ~13k★ | LOD Actor、视锥剔除、prop 组装 | LOD 不采用；剔除已有 |
 | **OpenUSD / Hydra** | ~5k★ | delegate 拉取式渲染，按需展开 prim | 概念上等价于我们的 tile 激活 |
 
@@ -335,6 +335,12 @@
 
 并行方式：本轮是纯调研，无代码分支，因此未开 worktree；若同时实现上述两项，
 可用 worktree 并行（每项独立验证后再合并）。
+
+### 12.4 后续可吸收项（按价值）
+1. **PID 动态分辨率**（Filament）：把 `--render-scale auto` 的阈值控制器换成
+   PID（已有 p90 窗口输入，替换控制律即可），预期更平滑、少振荡。
+2. **遮挡滞回**已做（Godot 式 9 帧），在真实资产上中性、在遮挡密集资产上有小收益。
+
 ## 10. 变更记录（简）
 
 - 2026-12-08：从代码与既有文档整合为本文；待办改为在 `TODO_REMAINING.md` 单点维护；新增 §8 上层能力跟踪表；§9 记录最小 GPU 两阶段救援设计草案。

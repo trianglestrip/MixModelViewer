@@ -97,6 +97,8 @@ struct CliOptions
     // Selected tiles are activated first (default on; --no-select-priority
     // restores the plain priority walk).
     bool selectPriority = true;
+    // Frames a tile stays visible after the Hi-Z mask last said so.
+    uint32_t occlusionHoldFrames = 9;
     // Weighted blended OIT for the transparent pass (offscreen targets).
     bool oit = false;
     // Offscreen render scale (1 = native). Below 1 the scene targets shrink

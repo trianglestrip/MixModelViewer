@@ -75,6 +75,7 @@ bool ViewerApp::createModelObjects(std::string* err) {
     scheduler->setHardMaxActive(hardMaxActive);
     scheduler->setCostWeightedBudget(features.is(Feature::CostBudget));
     scheduler->setOcclusionRescueFrames((uint32_t)occlusionRescueFrames);
+    scheduler->setOcclusionHoldFrames(occlusionHoldFrames);
     scheduler->setEvictCooldownFrames((uint32_t)evictCooldownFrames);
     scheduler->setCullWhileMoving(cullMoving);
     scheduler->setCullMovingMultiplier(cullMovingMult);
