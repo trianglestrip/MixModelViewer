@@ -338,6 +338,7 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _instResidency.chunkOfSlot[i] = static_cast<int32_t>(i);
     }
     _instResidency.lastUse.assign(_instResidency.chunkCount, 0);
+    _instResidency.queuedTick.assign(_instResidency.chunkCount, 0);
 
     makeBufferResidentIfSupported(_bindlessBufferSupported, _buffers.instanceSsbo, &_instanceBufferAddr);
     makeBufferResidentIfSupported(_bindlessBufferSupported, _buffers.pageTableSsbo, &_pageTableBufferAddr);

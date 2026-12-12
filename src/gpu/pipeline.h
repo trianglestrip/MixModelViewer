@@ -778,6 +778,13 @@ public:
         std::vector<int32_t> slotOfChunk;   // -1 = not resident
         std::vector<int32_t> chunkOfSlot;   // -1 = free
         std::vector<uint64_t> lastUse;
+        // Queueing latency (in residency ticks ~ frames) from first request
+        // to slot assignment, OSG DatabasePager-style merge-latency stats.
+        std::vector<uint64_t> queuedTick;
+        uint64_t latMin = UINT64_MAX;
+        uint64_t latMax = 0;
+        uint64_t latTotal = 0;
+        uint64_t latCount = 0;
         uint64_t tick = 0;
         uint64_t loads = 0;
         uint64_t evictions = 0;
@@ -798,6 +805,7 @@ public:
     };
     const InstanceResidencyManager& instanceResidency() const { return _instResidency; }
     uint32_t ensureInstanceChunksResident(osg::GLExtensions* g, uint32_t begin, uint32_t end);
+    void recordChunkResident(uint32_t chunk);
     uint32_t ensureChunksForActivation(osg::GLExtensions* g, const fvm::Model& model, const std::vector<uint8_t>& activation);
     // Cross-module residency priority: the scheduler's per-tile screen
     // priority. When set (non-empty), the active-tile load order in render()

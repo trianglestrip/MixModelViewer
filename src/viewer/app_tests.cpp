@@ -506,12 +506,15 @@ void ViewerApp::testInstanceResidency()
     std::string residentIds;
     for (size_t c = 0; c < r.slotOfChunk.size() && residentIds.size() < 40; ++c)
         if (r.slotOfChunk[c] >= 0) { residentIds += std::to_string(c); residentIds += ','; }
-    std::printf("[inst-residency] chunks=%u slots=%u resident=%zu residentChunks=[%s] poolMB=%.2f loads=%llu evictions=%llu maxLoads/frame=%u loadsThisFrame=%u pending=%u pendingMB=%.2f queued=%u uploads=%llu uploadMB=%.2f fenceDone=%llu frameUploadMs=%.3f\n",
+    std::printf("[inst-residency] chunks=%u slots=%u resident=%zu residentChunks=[%s] poolMB=%.2f loads=%llu evictions=%llu maxLoads/frame=%u loadsThisFrame=%u pending=%u pendingMB=%.2f queued=%u uploads=%llu uploadMB=%.2f fenceDone=%llu frameUploadMs=%.3f latMin=%llu latAvg=%.1f latMax=%llu\n",
         r.chunkCount, r.slotCount, r.residentChunks(), residentIds.c_str(), r.poolBytes()/(1024.0*1024.0),
         (unsigned long long)r.loads, (unsigned long long)r.evictions,
         r.maxLoadsPerFrame, r.loadsThisFrame, r.pendingChunks, r.pendingBytes/(1024.0*1024.0), r.queuedChunks,
         (unsigned long long)r.uploads, r.uploadBytes/(1024.0*1024.0),
-        (unsigned long long)r.fenceCompleted, r.frameUploadMs);
+        (unsigned long long)r.fenceCompleted, r.frameUploadMs,
+            (unsigned long long)(r.latMin == UINT64_MAX ? 0 : r.latMin),
+            r.latCount ? (double)r.latTotal / (double)r.latCount : 0.0,
+            (unsigned long long)r.latMax);
     const bool ok = (r.chunkCount>0 && r.slotCount>0 && r.residentChunks() <= r.slotCount);
     std::printf("[inst-residency-test] %s\n", ok ? "PASS" : "FAIL");
     if (!ok) exitCode = 1;

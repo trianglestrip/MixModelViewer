@@ -1026,6 +1026,14 @@ use the Visual Studio generator.
   改进，故整体删除（约 200 行：调度器成员、CLI、用法文本）。门禁 15/15、
   frame-hash 不变。
 
+- 第 122 轮：C++ 桌面端调度调研 + OSG 式上传延迟统计（2026-12-13，
+  `SCHEDULING §12`）。调研 OpenSceneGraph `DatabasePager`（请求合并/按帧过期、
+  compile→merge 两段流水线、常驻上限与过期、merge 延迟统计）、Godot、
+  Filament、VTK、OpenUSD。可吸收项里落地了一个：实例 chunk 的排队延迟
+  （`queuedTick` + `latMin/latAvg/latMax`，随 `[inst-residency]` 输出）。
+  实测 1M 管网（默认与 2 slots / budget 1）均为 0 帧排队延迟 ⇒ IO 预算不是瓶颈。
+  其余项要么已等价实现，要么因不采用 LOD 而不适用。门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

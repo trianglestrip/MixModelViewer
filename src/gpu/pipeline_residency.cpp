@@ -675,6 +675,18 @@ void Pipeline::flushDeferredUpload(osg::GLExtensions* g, bool* changed)
     if (changed) *changed = true;
 }
 
+void Pipeline::recordChunkResident(uint32_t chunk)
+{
+    auto& r = _instResidency;
+    if (chunk >= r.queuedTick.size() || r.queuedTick[chunk] == 0) return;
+    const uint64_t lat = r.tick - r.queuedTick[chunk];
+    r.queuedTick[chunk] = 0;
+    r.latMin = std::min(r.latMin, lat);
+    r.latMax = std::max(r.latMax, lat);
+    r.latTotal += lat;
+    ++r.latCount;
+}
+
 uint32_t Pipeline::ensureInstanceChunksResident(osg::GLExtensions* g, uint32_t begin, uint32_t end)
 {
     if (!_instSrc || _instResidency.chunkCount == 0 || !g) return 0;
@@ -715,6 +727,8 @@ uint32_t Pipeline::ensureInstanceChunksResident(osg::GLExtensions* g, uint32_t b
     for (uint32_t c = first; c <= last && c < _instResidency.chunkCount; ++c) {
         _instResidency.lastUse[c] = _instResidency.tick;
         if (_instResidency.slotOfChunk[c] >= 0) continue;
+        if (c < _instResidency.queuedTick.size() && _instResidency.queuedTick[c] == 0)
+            _instResidency.queuedTick[c] = _instResidency.tick;
         _instUploadQueue.push_back(c);
     }
     _instResidency.queuedChunks = (uint32_t)_instUploadQueue.size();
@@ -804,7 +818,9 @@ uint32_t Pipeline::ensureInstanceChunksResident(osg::GLExtensions* g, uint32_t b
             }
             g->glBindBuffer(0x8F36u, 0);
             _instResidency.slotOfChunk[c] = slot;
+        recordChunkResident(c);
             _instResidency.chunkOfSlot[slot] = static_cast<int32_t>(c);
+            recordChunkResident(c);
             _deferredUpload = DeferredUpload{};
             _deferredUpload.active = true;
             _deferredUpload.chunk = c;

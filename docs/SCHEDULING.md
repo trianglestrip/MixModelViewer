@@ -322,8 +322,11 @@
 
 ### 12.3 结论：可吸收的清单
 
-1. **上传延迟统计**（OSG 风格）：记录 chunk 从入队到驻留的时长，输出 min/avg/max。
-   低成本、可验证，能暴露 IO 抖动。
+1. **上传延迟统计**（OSG 风格）已落地：`InstanceResidencyManager` 新增
+   `queuedTick` 与 `latMin/latAvg/latMax`，chunk 首次被请求时打时间戳，
+   分到槽位时结算，随 `[inst-residency]` 输出。实测：1M 管网默认与
+   `--instance-pool-slots 2 --chunk-load-budget 1` 下均为 0 帧排队延迟
+   （队列很少等待），说明当前 IO 预算不是瓶颈。
 2. **请求按帧号过期**：我们每帧从活跃集重建队列，已等价。
 3. deck.gl 的 `debounceTime`（相机稳定后再发请求）与我们测过的移动期裁剪同类，
    已实测无收益（§121）。
