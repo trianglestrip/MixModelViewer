@@ -120,11 +120,13 @@ use the Visual Studio generator.
   现行实现见 `docs/ARCHITECTURE.md`；差距与优先级见 `docs/PARITY_ROADMAP.md`；
   测量证据见 `docs/BENCHMARK.md`。
 - 开关默认（`src/viewer/features.h`）：FrustumCulling / HizOcclusion /
-  WorkingSetEviction / AdaptiveBudget / JumpBurst /
-  TargetFpsBudget / LodProxyDegrade / Hud / Present = 开；
+  WorkingSetEviction / AdaptiveBudget / JumpBurst / TargetFpsBudget /
+  LodProxyDegrade / Hud / Present / AlphaBlend / Ssao / Ibl / CostBudget = 开；
   LodClassification / Telemetry / FrameHash / LodProbe / BackfaceCulling /
-  AlphaBlend / Edges / Msaa / Ssao = 关（`--backface`、`--alpha-blend`、`--edges`、
-  `--msaa`、`--ssao` 显式开启）。
+  Edges / Msaa = 关（`--backface`、`--edges`、`--msaa` 显式开启）。
+  `CliOptions` 另默认 `taaEnabled=true`、`mrtEnabled=true`、`offscreenTargets=true`
+  （`--no-taa`/`--no-ssao`/`--no-ibl`/`--no-alpha-blend`/`--no-cost-budget` 回退；
+  TAA 开启时 MSAA 被禁用）。
   参数默认：`lodProxyPx=2.0`、`maxActive=4,000,000`、`targetFps=60`、`lodPx=0`、
   `msaaSamples=8`、`ssaoRadius=0.6`。
 - 已落地 P0：PBR（GGX+ACES+gamma，aa8dd7a，轮次未标）、逐实例颜色（第 7 轮）、
@@ -135,11 +137,18 @@ use the Visual Studio generator.
   背面剔除（第 7 轮）、属性 blob tile 序（第 8 轮）、P=f(D,A,V) 调度
   （第 7 轮）、活跃集驱逐（第 21 轮）、feature bus 解耦（第 23 轮）、
   target fps 默认 60 死区换算（第 25 轮）、显示模式（第 35 轮）、
-  多选/隔离（第 36 轮，矩形框选与子树仍开放）、SSAO（第 37 轮）。
-- 开放差距（top）：1M 全量已在 60.3 fps（gather 后，32.5M tris，
-  gl-buffer 119.6 MB）；剩余 P1：矩形框选/子树选择、逐面材质/纹理、
-  大网格拆分、预测性 IO/out-of-core；P2：排序透明、剖切、背景/光控、
-  显存回收。详见 `PARITY_ROADMAP §2`。
+  多选/隔离（第 36 轮）、精确像素框选（第 69 轮）、SSAO（第 37 轮）、
+  纹理/材质管线（第 67/80 轮 + zlib 压缩 §92）、排序透明（第 42/65 轮）、
+  雾与剖切（第 66 轮）、IBL/镜面 AA（第 90/91 轮）、场景图显式
+  `node_chain` 层次 + 子树 S/H/Iso（TODO (4)）。
+- 当前基线（2026-12-12）：门禁 **10/10 PASS**，frame-hash
+  `0x38b05ac9dc80f813`（stress_310k，offscreen 默认路径）；本机 GPU 为
+  RTX 2060 SUPER；模型集已按系列只保留最大模型（README）。
+- 开放差距（top）：**S1_Combined 整模全览 43–47 fps**（59.9M 三角、
+  137/137 tiles 全在屏，成本 cap 冻结在 activeCost==totalCost 后无法驱逐
+  屏内 tile）；纹理仅 base-color/UV0（无 ASTC，转换侧未做 BC 编码）；
+  单几何内部 submesh 分片未做；场景图更丰富层级元数据；`--cap-rotate-test`
+  阈值未标定。详见 `docs/TODO_REMAINING.md` 与 `docs/BENCHMARK.md §95`。
 - **决策（2026-12-08，2026-12-10 复核确认）：不采用 LOD**（用户明确要求）。
   1M 等超预算场景通过**调度成本上限 + 渐进激活**保持 60fps：只激活当前 GPU
   预算能承受的面片，剩余面片随预算增长逐步出现；不做代理盒/低模替换，静止
