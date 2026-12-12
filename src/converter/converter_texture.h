@@ -36,4 +36,10 @@ bool decodeImageFile(const std::string& path, DecodedImage* out,
 bool encodeBc1(uint32_t width, uint32_t height, const std::vector<uint8_t>& rgba,
                std::vector<uint8_t>* out);
 
+// Encodes RGBA8 to BC7 using mode 6 only (one subset, 7-bit endpoints + a
+// per-endpoint P-bit, 4-bit indices): the simplest BC7 mode that carries full
+// alpha. Deterministic, like encodeBc1. Requires multiples of 4.
+bool encodeBc7(uint32_t width, uint32_t height, const std::vector<uint8_t>& rgba,
+               std::vector<uint8_t>* out);
+
 } // namespace fvmconv

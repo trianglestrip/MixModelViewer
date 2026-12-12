@@ -3958,3 +3958,34 @@ No p99 improvement (the spread between runs is larger than the difference) while
 more content stays active. The change was reverted (gates 11/11 after the
 revert); the p99 tail is dominated by Present/swap rather than by eviction
 churn.
+
+## 104. 2026-12-12: converter-side BC7 encoding (mode 6) and compressed-alpha classification
+
+`converter_texture` gains `encodeBc7` (mode 6 only: one subset, 7-bit endpoints
+plus one P-bit per endpoint, 4-bit indices with a 3-bit anchor). `fbx2fvm
+--texture-bc7` writes `TextureRecord.format = 3`; the viewer uploads it into
+the BPTC pool. Mode 6 is the simplest BC7 mode that carries full alpha.
+
+Found while testing: a BC7-textured material was *always* classified as
+transparent (the alpha scan cannot decode BC7 cheaply), which pushed the whole
+model into the transparent pass and changed the image even for opaque textures
+(depth hash min=max=1.0 - no depth writes). `TextureRecord` now carries
+`flags` bit 0 = "source RGBA8 had alpha < 255", set by the converter; the
+classification uses it for BC1/BC7 instead of guessing. Opaque BC7 now renders
+through the opaque pass with the same depth hash as RGBA8.
+
+Evidence (64x64 checker cube):
+
+| build | texture bytes | FVM size | pools | depth-hash | color-hash |
+|---|---:|---:|---|---|---|
+| raw | 16,384 | 18,701 B | `[1/1,0/0]` | `0xd326f88b8cb20336` | `0xf739266a87724b7b` |
+| zlib | 223 | 2,556 B | `[1/1,0/0]` | `0xd326f88b8cb20336` | `0xf739266a87724b7b` |
+| BC1 | 2,048 | 4,381 B | `[0/0,1/1]` | `0xd326f88b8cb20336` | `0xf739266a87724b7b` |
+| **BC7 mode 6** | **4,096** | 6,429 B | `[0/0,1/1]` | `0xd326f88b8cb20336` | `0xd2054f439299b68e` |
+
+The BC7 color hash legitimately differs: one P-bit per endpoint covers all four
+channels, so a color mixing odd and even values (255 and 0) cannot be exact,
+unlike BC1's independent 5/6/5 endpoints. The gate `textured-convert (BC7 mode
+6)` therefore requires the compressed pool, a depth hash identical to the RGBA8
+build, and the recorded color hash (a change means the encoder or the driver's
+BC7 decode changed). Gates are 12/12.

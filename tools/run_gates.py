@@ -209,6 +209,7 @@ def main():
     else:
         tmp.mkdir(parents=True, exist_ok=True)
         hashes = []
+        depths = []
         ok = True
         # 64x64: large enough that zlib actually shrinks the payload.
         # bc1: the converter-side BC1 encoder. The checker's colors are solid
@@ -229,13 +230,39 @@ def main():
                 break
             proc = run([str(fvm), "--benchmark", "1", "--no-hud", "--frame-hash"])
             match = re.search(r"color-hash=(0x[0-9a-f]+)", proc.stdout)
+            depth = re.search(r"depth-hash=(0x[0-9a-f]+)", proc.stdout)
             tex = re.search(r"\[tex\].*active=(\d)", proc.stdout)
             hashes.append(match.group(1) if match else None)
+            depths.append(depth.group(1) if depth else None)
             ok = ok and proc.returncode == 0 and match is not None and \
                 tex is not None and tex.group(1) == "1"
         report("textured-convert (WIC)", ok and len(hashes) == 4 and
-               hashes[0] is not None and hashes[0] == hashes[1] == hashes[2],
-               f" (ext/emb/raw {hashes})")
+               hashes[0] is not None and hashes[0] == hashes[1] == hashes[2] == hashes[3],
+               f" (ext/emb/raw/bc1 {hashes})")
+
+        # 2e-1b) BC7 mode 6: the converter's BC7 encoder is lossy on channels
+        #        with mixed parity (one P-bit per endpoint covers RGBA), so the
+        #        color hash is recorded instead of compared with RGBA8. The
+        #        depth hash must match the RGBA8 build (same geometry path) and
+        #        the compressed pool must be the one in use. A color-hash change
+        #        means the encoder or the driver's BC7 decode changed.
+        bc7_fvm = tmp / "textured_bc7.fvm"
+        conv = subprocess.run([str(conv_exe), str(tmp / "textured_ext.fbx"),
+                               str(bc7_fvm), "--texture-bc7"],
+                              capture_output=True, text=True, timeout=120)
+        bc7_ok = conv.returncode == 0 and bc7_fvm.exists()
+        bc7_color = bc7_depth = None
+        if bc7_ok:
+            proc = run([str(bc7_fvm), "--benchmark", "1", "--no-hud", "--frame-hash"])
+            cm = re.search(r"color-hash=(0x[0-9a-f]+)", proc.stdout)
+            dm = re.search(r"depth-hash=(0x[0-9a-f]+)", proc.stdout)
+            pool = re.search(r"\[tex\].*layers=\[0/0,1/1\]", proc.stdout)
+            bc7_color = cm.group(1) if cm else None
+            bc7_depth = dm.group(1) if dm else None
+            bc7_ok = proc.returncode == 0 and pool is not None and \
+                bc7_depth == depths[0] and bc7_color == "0xd2054f439299b68e"
+        report("textured-convert (BC7 mode 6)", bc7_ok,
+               f" (depth {bc7_depth} color {bc7_color})")
 
         # 2e-2) Exact box selection: the rectangle pick must agree with the
         #       point pick on a single pixel. Uses the textured cube (convex,

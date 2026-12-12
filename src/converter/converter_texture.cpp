@@ -286,4 +286,154 @@ bool encodeBc1(uint32_t width, uint32_t height, const std::vector<uint8_t>& rgba
     return true;
 }
 
+// BC7 mode 6: 7-bit endpoints per channel + one P-bit per endpoint, 4-bit
+// indices (3 for the anchor texel 0). Bit fields follow the BPTC spec order:
+// mode, color (R0 R1 G0 G1 B0 B1), alpha (A0 A1), P0 P1, indices x-major.
+namespace {
+
+// 6-bit interpolation weights for 4-bit indices (BPTC spec).
+const int kWeights4[16] = {0, 4, 9, 13, 17, 21, 26, 30,
+                           34, 38, 43, 47, 51, 55, 60, 64};
+
+struct Bc7Bits
+{
+    uint64_t lo = 0;
+    uint64_t hi = 0;
+    uint32_t pos = 0;
+    void put(uint32_t value, uint32_t bits)
+    {
+        for (uint32_t i = 0; i < bits; ++i)
+        {
+            const uint64_t bit = (value >> i) & 1u;
+            if (pos < 64) lo |= bit << pos;
+            else hi |= bit << (pos - 64);
+            ++pos;
+        }
+    }
+    void bytes(uint8_t* out) const
+    {
+        for (int i = 0; i < 8; ++i) out[i] = static_cast<uint8_t>((lo >> (8 * i)) & 0xff);
+        for (int i = 0; i < 8; ++i) out[8 + i] = static_cast<uint8_t>((hi >> (8 * i)) & 0xff);
+    }
+};
+
+} // namespace
+
+bool encodeBc7(uint32_t width, uint32_t height, const std::vector<uint8_t>& rgba,
+               std::vector<uint8_t>* out)
+{
+    if (!out) return false;
+    if (width == 0 || height == 0 || (width % 4u) != 0 || (height % 4u) != 0)
+        return false;
+    if (rgba.size() < static_cast<size_t>(width) * height * 4u)
+        return false;
+    out->clear();
+    out->reserve(static_cast<size_t>(width / 4u) * (height / 4u) * 16u);
+    for (uint32_t by = 0; by < height; by += 4)
+    {
+        for (uint32_t bx = 0; bx < width; bx += 4)
+        {
+            uint8_t texel[16][4];
+            int mn[4] = {255, 255, 255, 255};
+            int mx[4] = {0, 0, 0, 0};
+            for (uint32_t y = 0; y < 4; ++y)
+                for (uint32_t x = 0; x < 4; ++x)
+                {
+                    const uint32_t k = y * 4 + x;
+                    for (int c = 0; c < 4; ++c)
+                    {
+                        texel[k][c] = rgba[((by + y) * width + (bx + x)) * 4u + c];
+                        mn[c] = std::min<int>(mn[c], texel[k][c]);
+                        mx[c] = std::max<int>(mx[c], texel[k][c]);
+                    }
+                }
+
+            // Endpoint search over the four P-bit combinations; the palette
+            // that minimizes the summed squared error wins.
+            int bestErr = INT_MAX;
+            uint8_t bestE[2][4];
+            uint8_t bestP[2] = {0, 0};
+            uint8_t bestIdx[16] = {};
+            for (int p0 = 0; p0 <= 1; ++p0)
+                for (int p1 = 0; p1 <= 1; ++p1)
+                {
+                    uint8_t e[2][4];
+                    for (int c = 0; c < 4; ++c)
+                    {
+                        e[0][c] = static_cast<uint8_t>(std::clamp((mx[c] - p0) / 2, 0, 127));
+                        e[1][c] = static_cast<uint8_t>(std::clamp((mn[c] - p1) / 2, 0, 127));
+                    }
+                    int pal[16][4];
+                    for (int k = 0; k < 16; ++k)
+                    {
+                        const int w = kWeights4[k];
+                        for (int c = 0; c < 4; ++c)
+                        {
+                            const int a = (e[0][c] << 1) | p0;
+                            const int b = (e[1][c] << 1) | p1;
+                            pal[k][c] = (a * (64 - w) + b * w + 32) >> 6;
+                        }
+                    }
+                    int err = 0;
+                    uint8_t idx[16];
+                    for (int k = 0; k < 16; ++k)
+                    {
+                        int best = 0, bestD = INT_MAX;
+                        for (int j = 0; j < 16; ++j)
+                        {
+                            int d = 0;
+                            for (int c = 0; c < 4; ++c)
+                            {
+                                const int dd = texel[k][c] - pal[j][c];
+                                d += dd * dd;
+                            }
+                            if (d < bestD) { bestD = d; best = j; }
+                        }
+                        idx[k] = static_cast<uint8_t>(best);
+                        err += bestD;
+                    }
+                    if (err < bestErr)
+                    {
+                        bestErr = err;
+                        for (int c = 0; c < 4; ++c) { bestE[0][c] = e[0][c]; bestE[1][c] = e[1][c]; }
+                        bestP[0] = static_cast<uint8_t>(p0);
+                        bestP[1] = static_cast<uint8_t>(p1);
+                        for (int k = 0; k < 16; ++k) bestIdx[k] = idx[k];
+                    }
+                }
+
+            // Anchor texel 0 must carry the high index bit as 0. Swapping the
+            // endpoints and inverting every index keeps the image identical.
+            if (bestIdx[0] >= 8)
+            {
+                std::swap(bestE[0][0], bestE[1][0]);
+                std::swap(bestE[0][1], bestE[1][1]);
+                std::swap(bestE[0][2], bestE[1][2]);
+                std::swap(bestE[0][3], bestE[1][3]);
+                std::swap(bestP[0], bestP[1]);
+                for (int k = 0; k < 16; ++k) bestIdx[k] = static_cast<uint8_t>(15 - bestIdx[k]);
+            }
+
+            Bc7Bits bits;
+            bits.put(0x40u, 7); // mode 6 = 7 bits, LSB-first "0000001"
+            // Color: R0 R1 G0 G1 B0 B1 (endpoint-major per component).
+            for (int c = 0; c < 3; ++c)
+                for (int e = 0; e < 2; ++e) bits.put(bestE[e][c], 7);
+            // Alpha: A0 A1.
+            for (int e = 0; e < 2; ++e) bits.put(bestE[e][3], 7);
+            // Per-endpoint P-bits.
+            bits.put(bestP[0], 1);
+            bits.put(bestP[1], 1);
+            // Indices, x-major; the anchor texel has one bit fewer.
+            for (int k = 0; k < 16; ++k)
+                bits.put(bestIdx[k], k == 0 ? 3u : 4u);
+
+            uint8_t block[16];
+            bits.bytes(block);
+            out->insert(out->end(), block, block + 16);
+        }
+    }
+    return true;
+}
+
 } // namespace fvmconv

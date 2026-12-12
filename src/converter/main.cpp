@@ -67,7 +67,7 @@ int main(int argc, char** argv)
                              "[--instances <count>] [--threads <n>] [--ufbx-threads <n>] "
                              "[--tile-size <n|auto>] [--legacy-morton] [--no-colors] [--no-dedup] [--no-index-dedup] [--split-tris <n>] "
                              "[--manifold-split] [--manifold-min-tris <n>] [--manifold-max-pieces <n>] "
-                             "[--no-texture-compress] [--texture-bc1]\n");
+                             "[--no-texture-compress] [--texture-bc1] [--texture-bc7]\n");
         return 1;
     }
     const std::string input = argv[1];
@@ -87,6 +87,7 @@ int main(int argc, char** argv)
     size_t manifoldMaxPieces = 64; // cap on large components per source mesh (0 = unlimited)
     bool textureCompress = true;  // zlib-compress texture payloads when smaller
     bool textureBc1 = false;       // encode textures as BC1/DXT1 (format 2)
+    bool textureBc7 = false;       // encode textures as BC7 mode 6 (format 3)
     for (int i = 3; i < argc; ++i)
     {
         if (std::string(argv[i]) == "--instances" && i + 1 < argc)
@@ -125,6 +126,8 @@ int main(int argc, char** argv)
             textureCompress = false;
         else if (std::string(argv[i]) == "--texture-bc1")
             textureBc1 = true;
+        else if (std::string(argv[i]) == "--texture-bc7")
+            textureBc7 = true;
     }
     if (threadCount == 0)
     {
@@ -684,14 +687,15 @@ int main(int argc, char** argv)
                 if (rec.format == 0)
                     return rec.dataBytes == image.rgba.size() &&
                            std::memcmp(stored, image.rgba.data(), image.rgba.size()) == 0;
-                if (rec.format == 2)
+                if (rec.format == 2 || rec.format == 3)
                 {
-                    // Deterministic encoder: identical pixels produce
+                    // Deterministic encoders: identical pixels produce
                     // identical blocks, so a byte compare is exact.
                     std::vector<uint8_t> blocks;
-                    if (!fvmconv::encodeBc1(image.width, image.height,
-                                           image.rgba, &blocks))
-                        return false;
+                    const bool ok = rec.format == 2
+                        ? fvmconv::encodeBc1(image.width, image.height, image.rgba, &blocks)
+                        : fvmconv::encodeBc7(image.width, image.height, image.rgba, &blocks);
+                    if (!ok) return false;
                     return rec.dataBytes == blocks.size() &&
                            std::memcmp(stored, blocks.data(), blocks.size()) == 0;
                 }
@@ -720,9 +724,17 @@ int main(int argc, char** argv)
             size_t payloadBytes = image.rgba.size();
             uint32_t payloadFormat = 0;
             std::vector<uint8_t> bc1;
+            std::vector<uint8_t> bc7;
             std::vector<uint8_t> packed;
-            if (textureBc1 && fvmconv::encodeBc1(image.width, image.height,
-                                                image.rgba, &bc1))
+            if (textureBc7 && fvmconv::encodeBc7(image.width, image.height,
+                                                image.rgba, &bc7))
+            {
+                payload = bc7.data();
+                payloadBytes = bc7.size();
+                payloadFormat = 3;
+            }
+            else if (textureBc1 && fvmconv::encodeBc1(image.width, image.height,
+                                                     image.rgba, &bc1))
             {
                 payload = bc1.data();
                 payloadBytes = bc1.size();
@@ -761,6 +773,10 @@ int main(int argc, char** argv)
             rec.dataOffset = static_cast<uint32_t>(model.textureData.size());
             rec.dataBytes = static_cast<uint32_t>(payloadBytes);
             rec.format = payloadFormat;
+            // Alpha presence is recorded here because a compressed payload
+            // (BC1/BC7) cannot be scanned cheaply later.
+            for (size_t a = 3; a < image.rgba.size(); a += 4)
+                if (image.rgba[a] < 255u) { rec.flags |= 1u; break; }
             const uint32_t id = static_cast<uint32_t>(model.textures.size());
             model.textures.push_back(rec);
             model.textureData.insert(model.textureData.end(),
@@ -780,13 +796,17 @@ int main(int argc, char** argv)
             if (!tex) continue;
             materialTexture[mi] = resolveTexture(tex);
         }
-        size_t bc1Entries = 0;
-        for (const auto& rec : model.textures) if (rec.format == 2) ++bc1Entries;
+        size_t bc1Entries = 0, bc7Entries = 0;
+        for (const auto& rec : model.textures)
+        {
+            if (rec.format == 2) ++bc1Entries;
+            else if (rec.format == 3) ++bc7Entries;
+        }
         std::printf("[fbx2fvm] textures: decoded=%zu failed=%zu embedded=%zu "
-                    "external=%zu table=%zu bytes=%zu bc1=%zu\n",
+                    "external=%zu table=%zu bytes=%zu bc1=%zu bc7=%zu\n",
                     decoded, failed, embedded, external,
                     model.textures.empty() ? 0 : model.textures.size() - 1,
-                    model.textureData.size(), bc1Entries);
+                    model.textureData.size(), bc1Entries, bc7Entries);
     }
 
     // Material table: one record per distinct (face color, texture) pair,

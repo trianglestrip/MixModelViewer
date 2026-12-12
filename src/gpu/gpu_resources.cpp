@@ -158,10 +158,9 @@ void classifyTransparency(const fvm::Model& model, UploadedBuffers* out)
         // Per-material transparency: baseColor alpha, plus texture alpha
         // (sampled and multiplied in the fragment stage). Material 0 is the
         // default and never consulted by the vertex stage (materialId > 0
-        // gate), so it must not classify either. BC7 alpha cannot be scanned
-        // cheaply - treat BC7-textured materials as potentially transparent;
-        // BC1 carries no usable alpha. RGBA8 is scanned for a translucent
-        // texel.
+        // gate), so it must not classify either. For compressed formats
+        // (BC1/BC7) the alpha cannot be scanned cheaply, so the converter's
+        // hasAlpha flag decides; RGBA8 (raw or zlib) is scanned exactly.
         const fvm::MaterialRecord* mats = model.materialData();
         std::vector<char> matTransparent(model.materialCount(), 0);
         for (size_t m = 1; m < model.materialCount(); ++m)
@@ -171,7 +170,12 @@ void classifyTransparency(const fvm::Model& model, UploadedBuffers* out)
             if (texId == 0 || texId >= model.textureCount() || !model.hasTextures())
                 continue;
             const fvm::TextureRecord& tex = model.textureData()[texId];
-            if (tex.format == 3) { matTransparent[m] = 1; continue; }
+            if (tex.format == 2 || tex.format == 3)
+            {
+                // Compressed blocks: trust the converter's alpha-presence flag.
+                if ((tex.flags & 1u) != 0) matTransparent[m] = 1;
+                continue;
+            }
             const uint8_t* pixels = model.texturePixels();
             if (!pixels || static_cast<size_t>(tex.dataOffset) + tex.dataBytes > model.texturePixelBytes())
                 continue;

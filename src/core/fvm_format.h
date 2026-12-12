@@ -212,7 +212,12 @@ struct TextureRecord
     // 2 = BC1/S3TC sRGB blocks (8 B per 4x4), 3 = BC7/BPTC sRGB blocks
     // (16 B per 4x4).
     uint32_t format = 0;
-    uint32_t reserved[3] = {0, 0, 0};
+    // Bit 0: the source RGBA8 had at least one texel with alpha < 255. Needed
+    // for compressed formats whose alpha cannot be scanned cheaply (BC7 has
+    // mode-dependent alpha; BC1 has 1-bit alpha) - the transparency
+    // classification in the viewer reads it instead of guessing.
+    uint32_t flags = 0;
+    uint32_t reserved[2] = {0, 0};
 };
 static_assert(sizeof(TextureRecord) == 32, "texture record must stay 32 bytes");
 

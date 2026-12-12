@@ -763,6 +763,17 @@ use the Visual Studio generator.
   instance 904 报错（证明检查真实执行且近端从 count-4096 开始）；600 实例
   夹具与 S1_Combined 仍 PASS；门禁 11/11。
 
+- 第 89 轮：转换器侧 BC7 mode 6 编码 + 压缩纹理 alpha 分类修复（2026-12-12，
+  `BENCHMARK §104`）。`encodeBc7`（单 subset、7-bit 端点 + 每端点 1 个 P-bit、
+  4-bit 索引、锚点 3-bit），`--texture-bc7` 写 format=3；BC7 池由 viewer 已有
+  路径上传。发现并修复：BC7 材质原先一律判为透明（alpha 无法便宜扫描），
+  导致不透明模型整体走透明趟、深度不写。`TextureRecord.flags` bit0 记录源
+  RGBA8 是否含 alpha（转换器写入），BC1/BC7 分类据此判断。证据：64x64 checker
+  raw/zlib/BC1/BC7 深度哈希一致 `0xd326f88b8cb20336`；BC7 颜色哈希
+  `0xd2054f439299b68e`（mode 6 单 P-bit 对 0/255 混色固有有损，不同于 BC1 的
+  独立 5/6/5 端点）。新增门禁 `textured-convert (BC7 mode 6)`（要求压缩池、
+  深度哈希一致、颜色哈希等于记录值）；门禁 12/12。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
