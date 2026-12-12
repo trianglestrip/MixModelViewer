@@ -4703,6 +4703,30 @@ Both fill the same cost cap; the hierarchical order spends it on tiles that
 cover less of the screen center and churns twice as many tiles. The higher fps
 is therefore a quality regression, not a win. `--hier-activation` stays
 opt-in and is not recommended for default use; the million-tile `sched` saving
-(§128) is real but only pays off if the cell walk is made quality-preserving
-(e.g., ordering cells by the summed tile priority rather than the cell box
-area, and never activating stale tail tiles).
+(§128) is real but only pays off if the cell walk is made quality-preserving.
+
+### Quality fixes attempted (all measured on S1, 4 s motion)
+1. Never activate stale tail tiles + skip instead of breaking on a stale
+   priority.
+2. Order cells by the highest member priority observed on the previous visit
+   instead of the cell-box area.
+3. Sort the whole visited set by the true tile priority once (the walk then
+   only decides *which* tiles are evaluated).
+4. Size the walk limit by the whole working-set cap instead of the per-frame
+   budget (once the cap is saturated the headroom is ~0, so the walk visited
+   only a few cells).
+
+| variant | center coverage | activeCost / cap | resident tiles |
+|---|---:|---:|---:|
+| base (full sort) | **0.998** | 366,125 / 366,584 | 136 |
+| hierarchical, original | 0.651 | 366,298 / 366,587 | 75 |
+| + fixes 1-2 | 0.580 | 364,637 / 366,587 | 73 |
+| + fixes 3 | 0.837 | 366,489 / 366,590 | 97 |
+| + fix 4 | 0.828 | 365,862 / 366,584 | 97 |
+
+The gap persists: the cost cap is filled by a smaller set of more expensive
+tiles whose projected AABBs do not translate into central screen coverage. The
+cell-first walk would need a heap-based k-way merge (pop the best tile across
+cells, not one cell at a time) to be order-equivalent - a larger rewrite. The
+flag stays opt-in and off; the measured CPU saving at 1.25M tiles is recorded
+but not adopted.

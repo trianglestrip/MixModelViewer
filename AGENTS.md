@@ -1004,6 +1004,14 @@ use the Visual Studio generator.
   百万 tile 的 sched 收益要成立需先让 cell 走法保质量（按成员优先级和排序、
   不激活陈旧尾部）。
 
+- 第 119 轮：层级激活的保质量尝试（2026-12-13，`BENCHMARK §129`）。四项修正：
+  不激活陈旧尾部、按上次观测的成员最大优先级排序 cell、对访问集做一次真实
+  优先级排序、按整个工作集 cap 而不是每帧预算决定走法窗口。S1 中心覆盖率：
+  基线 0.998；原始 0.651；+1-2 0.580；+3 0.837；+4 0.828。差距仍在：同样的
+  cost cap 被更少、更贵的 tile 占满，AABB 大不等于屏幕中心覆盖。要顺序等价需
+  heap 式跨 cell 归并（更大改写）。`--hier-activation` 保持默认关，百万 tile
+  的 CPU 收益记录但不采用。门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

@@ -273,6 +273,12 @@ private:
     std::vector<float> _cellPriority;
     std::vector<uint32_t> _cellOrder;
     std::vector<uint32_t> _cellInstances;
+    // Highest member-tile priority measured the last time the cell was
+    // visited, and whether it was ever visited. Cells are ordered by this
+    // (observed content) instead of the cell-box area once known, which keeps
+    // the walk's order close to the true tile order.
+    std::vector<float> _cellMemberMax;
+    std::vector<uint8_t> _cellSeen;
     std::vector<uint8_t> _visitedScratch; // hierarchical walk bookkeeping
     // 1 = the tile's priority was recomputed in the current re-sort. Stale
     // tiles (hierarchical tail) must not stop the activation walk.

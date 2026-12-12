@@ -127,6 +127,8 @@ ProgressiveScheduler::ProgressiveScheduler(const fvm::Model& model, size_t budge
         _cellPriority.assign(_cellCount, 0.0f);
         _cellOrder.resize(_cellCount);
         _cellInstances.assign(_cellCount, 0u);
+        _cellMemberMax.assign(_cellCount, 0.0f);
+        _cellSeen.assign(_cellCount, 0u);
         for (size_t c = 0; c < _cellCount; ++c)
         {
             const size_t begin = c * kCellTiles;
@@ -516,8 +518,12 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                 for (size_t c = 0; c < _cellCount; ++c)
                 {
                     float area = 0.0f, centerKey = 0.0f;
-                    _cellPriority[c] = projectBox(&_cellCenter[c * 3], &_cellHalf[c * 3],
-                                                 &area, &centerKey) ? area : 0.0f;
+                    const bool visible = projectBox(&_cellCenter[c * 3], &_cellHalf[c * 3],
+                                                    &area, &centerKey);
+                    // Observed member priority once the cell has been visited;
+                    // the box area only seeds the first order.
+                    _cellPriority[c] = !visible ? 0.0f
+                        : (_cellSeen[c] ? _cellMemberMax[c] : area);
                 }
                 std::sort(_cellOrder.begin(), _cellOrder.end(),
                           [&](uint32_t a, uint32_t b) {
@@ -526,9 +532,13 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                     return a < b;
                 });
                 constexpr size_t kCellTiles = 64;
-                const size_t limitCost = std::max<size_t>(
-                    _budget,
-                    (_activeCostCap > _activeCost) ? (_activeCostCap - _activeCost) : 0);
+                // The walk must cover enough candidates to fill the WHOLE
+                // working-set cap, not just this frame's streaming budget:
+                // once the cap is saturated the headroom is ~0 and a
+                // budget-sized window visited only a few cells, which filled
+                // the cap with one cell's members (center coverage 0.58-0.84
+                // vs 0.998).
+                const size_t limitCost = std::max<size_t>(_budget, _activeCostCap);
                 std::vector<uint32_t> oldOrder = _tileOrder;
                 std::vector<uint32_t> cellTiles;
                 std::vector<uint8_t>& visited = _visitedScratch;
@@ -536,6 +546,7 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                 _tileFresh.assign(tiles, 0);
                 _tileOrder.clear();
                 _tileOrder.reserve(tiles);
+                _visibleTileScratch.clear();
                 _cellsVisited = 0;
                 size_t potential = 0;
                 for (uint32_t c : _cellOrder)
@@ -552,6 +563,13 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                         if (k < _tileFresh.size()) _tileFresh[k] = 1;
                         if (_tilePriority[k] > 0.0f) cellTiles.push_back(static_cast<uint32_t>(k));
                     }
+                    {
+                        float memberMax = 0.0f;
+                        for (uint32_t v : cellTiles)
+                            memberMax = std::max(memberMax, _tilePriority[v]);
+                        _cellMemberMax[c] = memberMax;
+                        _cellSeen[c] = 1;
+                    }
                     std::sort(cellTiles.begin(), cellTiles.end(),
                               [&](uint32_t a, uint32_t b) {
                         if (_tilePriority[a] != _tilePriority[b])
@@ -559,10 +577,26 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                         if (_sortKeyC[a] != _sortKeyC[b]) return _sortKeyC[a] > _sortKeyC[b];
                         return a < b;
                     });
-                    for (uint32_t v : cellTiles) _tileOrder.push_back(v);
+                    for (uint32_t v : cellTiles) _visibleTileScratch.push_back(v);
+                    // Potential in cost units (the cap's unit) and with a
+                    // margin: stopping exactly at the limit visited too few
+                    // cells and filled the cap with one cell's low-priority
+                    // members (center coverage 0.58 vs 0.995).
                     potential += _cellInstances[c];
-                    if (potential >= limitCost) break;
+                    if (potential >= limitCost * 4) break;
                 }
+                // Sort the visited set by the true tile priority once (the
+                // cell walk only decides WHICH tiles are evaluated): the
+                // result is the exact order restricted to that set, with the
+                // unvisited remainder after it.
+                std::sort(_visibleTileScratch.begin(), _visibleTileScratch.end(),
+                          [&](uint32_t a, uint32_t b) {
+                    if (_tilePriority[a] != _tilePriority[b])
+                        return _tilePriority[a] > _tilePriority[b];
+                    if (_sortKeyC[a] != _sortKeyC[b]) return _sortKeyC[a] > _sortKeyC[b];
+                    return a < b;
+                });
+                for (uint32_t v : _visibleTileScratch) _tileOrder.push_back(v);
                 for (uint32_t v : oldOrder)
                     if (v < visited.size() && !visited[v]) _tileOrder.push_back(v);
                 _orderValid = true;
@@ -849,6 +883,10 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                 if (tile < _tileFresh.size() && _tileFresh[tile] == 0) continue;
                 break;
             }
+            // Hierarchical mode never activates a tile whose priority was not
+            // recomputed this re-sort: it may be anything from many frames ago.
+            if (_hierActivation && tile < _tileFresh.size() && _tileFresh[tile] == 0)
+                continue;
             const bool deferred = maskedOut;
             if (pass == 0 ? deferred : !deferred) continue;
             // Moving-cull: the camera travelled further this update than the
