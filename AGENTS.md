@@ -683,7 +683,13 @@ use the Visual Studio generator.
   `geomBudgetEvicted` 黑屏。证据：S1@128MB 6.7 fps/150 ms → 47.5 fps；
   `--validate --all-tiles`@128MB cull-outputs PASS 140,105、hide-instance
   PASS 140,104；显式 `--geom-slab-slots 2`（pipe_network_1m）residency PASS。
-  门禁 10/10。
+  门禁 10/10。测试集清理（2026-12-12）：`assets/output` 每系列只保留最大模型，
+  删除 21 个 FVM（764 MB）；门禁引用的 stress_310k / occlusion_walls_proxy /
+  pipe_network_359k 保留，pick 门禁的 S1_Electrical 回退项同步移除。
+  保留集：stress_10m、S1_Combined、pipe_network_1m、GNI_Model6_Complex、
+  stress_310k、Hospital_mech、Revit_Prefab_Concrete、pipe_network_359k、
+  Holter_Tower、Viadotto_Acerno、occlusion_walls_proxy、Dordrecht_Underground、
+  City_BGT、DigitalHub_SAN。
 
 ## 7. Git workflow
 
