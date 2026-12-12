@@ -72,9 +72,69 @@ HNode ViewerApp::buildHierarchy() {
 
 SceneGraph ViewerApp::buildSceneGraph(std::vector<int>* outInstToNode) {
     SceneGraph g;
+    if (outInstToNode) outInstToNode->assign(model.instanceCount(), -1);
+    // The converter persists the source hierarchy (section kSectionSceneNodes:
+    // parent, name, source id, per-instance node id). When present it is
+    // authoritative - the path-derived tree below is only the fallback for
+    // files converted before the section existed.
+    if (model.hasSceneNodes())
+    {
+        const uint32_t nodeCount = model.sceneNodeCount();
+        const fvm::SceneNodeRecord* records = model.sceneNodes();
+        const char* names = model.sceneNodeNames();
+        const int32_t* instNode = model.instanceNodeIds();
+        g.nodes.resize(nodeCount);
+        for (uint32_t i = 0; i < nodeCount; ++i)
+        {
+            SceneNode& n = g.nodes[i];
+            n.parent = records[i].parent;
+            n.name = names ? std::string(names + records[i].nameOffset, records[i].nameLen)
+                           : std::string();
+        }
+        g.root = 0;
+        for (uint32_t i = 0; i < nodeCount; ++i)
+        {
+            const int parent = g.nodes[i].parent;
+            if (parent >= 0 && static_cast<uint32_t>(parent) < nodeCount)
+                g.nodes[parent].children.push_back(static_cast<int>(i));
+        }
+        // Full path labels (parents precede children in the stored order).
+        for (uint32_t i = 0; i < nodeCount; ++i)
+        {
+            const int parent = g.nodes[i].parent;
+            const std::string& name = g.nodes[i].name;
+            if (parent < 0)
+                g.nodes[i].path.clear(); // root: no path prefix in labels
+            else if (static_cast<uint32_t>(parent) < nodeCount &&
+                     !g.nodes[parent].path.empty())
+                g.nodes[i].path = g.nodes[parent].path + "/" + name;
+            else
+                g.nodes[i].path = name;
+        }
+        if (instNode)
+        {
+            // Ancestors receive their whole subtree (subtree select/hide/isolate).
+            for (size_t i = 0; i < model.instanceCount(); ++i)
+            {
+                const int node = instNode[i];
+                if (node < 0 || static_cast<uint32_t>(node) >= nodeCount) continue;
+                g.nodes[node].instanceIds.push_back(static_cast<uint32_t>(i));
+                if (outInstToNode) (*outInstToNode)[i] = node;
+                for (int a = g.nodes[node].parent; a >= 0 && static_cast<uint32_t>(a) < nodeCount;
+                     a = g.nodes[a].parent)
+                    g.nodes[a].instanceIds.push_back(static_cast<uint32_t>(i));
+            }
+        }
+        for (auto& n : g.nodes)
+        {
+            std::sort(n.instanceIds.begin(), n.instanceIds.end());
+            n.instanceIds.erase(std::unique(n.instanceIds.begin(), n.instanceIds.end()),
+                                n.instanceIds.end());
+        }
+        return g;
+    }
     g.root = 0;
     g.nodes.push_back(SceneNode{ -1, "(root)", "", {}, {} });
-    if (outInstToNode) outInstToNode->assign(model.instanceCount(), -1);
     std::map<std::string, int> pathToId;
     pathToId[""] = g.root;
     const auto* inst = model.instanceData();

@@ -3989,3 +3989,37 @@ unlike BC1's independent 5/6/5 endpoints. The gate `textured-convert (BC7 mode
 6)` therefore requires the compressed pool, a depth hash identical to the RGBA8
 build, and the recorded color hash (a change means the encoder or the driver's
 BC7 decode changed). Gates are 12/12.
+
+## 105. 2026-12-12: scene-graph panel reads the persisted hierarchy; rescue-segment verdict
+
+`ViewerApp::buildSceneGraph` rebuilt the hierarchy from `node_path` strings.
+It now uses the persisted section when present (`parent`/`name`/`sourceId`,
+per-instance node ids) and keeps the path-derived tree only as a fallback for
+older files. The HUD tree, subtree select/hide/isolate and the CLI node tests
+all share this one graph.
+
+Evidence:
+
+| model | before (path-derived) | after (persisted) |
+|---|---|---|
+| textured cube | nodes=2, sourceId printed 0 for root | nodes=2, `selected-node=1 name='TexturedCube' path='TexturedCube' subtree-instances=1 sourceId=2`, `[select-node-test] PASS` |
+| pipe_network | - | nodes=358,801, instance mapping sampled 2,000 |
+
+The root keeps an empty path label, so the displayed paths are unchanged.
+
+### Rescue-segment transparent sorting (verdict: no effect, no code)
+`--hiz-rescue` (opt-in, default off) re-tests Hi-Z-rejected tiles against a
+rebuilt pyramid and draws rescued instances through a second MDI. Measured on
+the current build:
+
+| asset | output |
+|---|---|
+| stress_tinytiles.fvm (77,500 tiles) | `[hiz-rescue] candidates=2759 rescuedInstances=0` |
+| occlusion_walls_proxy.fvm | `[hiz-rescue] candidates=0 rescuedInstances=0` |
+
+The candidate set is non-empty but the conservative pyramid re-test rescues
+nothing, so no rescue instance ever reaches the transparent pass - there is
+nothing to sort. The item stays closed unless a future change makes rescue
+effective; then the transparent block must include the rescue range.
+
+Gates 12/12.

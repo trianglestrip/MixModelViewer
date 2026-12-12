@@ -786,6 +786,15 @@ use the Visual Studio generator.
   另：HUD SceneGraph 节点显示 `src=<sourceId>`；修正调度器排序注释与实际
   比较器不一致（去掉未实现的 nearest 项）。门禁 12/12。
 
+- 第 91 轮：场景图面板消费持久化层级 + 救援段结论（2026-12-12，`BENCHMARK §105`）。
+  `buildSceneGraph` 优先使用 FVM 的 scene-node 段（parent/name/sourceId/实例映射），
+  `node_path` 派生树仅作旧文件回退；HUD 树、子树 S/H/Iso 与 CLI 节点测试共用该图。
+  证据：立方体 `selected-node=1 ... path='TexturedCube' subtree-instances=1
+  sourceId=2`、`[select-node-test] PASS`；pipe_network nodes=358,801。
+  `--hiz-rescue` 复测：77.5k-tile 资产 `candidates=2759 rescuedInstances=0`、
+  occlusion_proxy `candidates=0 rescuedInstances=0` ⇒ 透明救援段无可排序内容，
+  该项按实测关闭（若未来救援生效需把救援区间纳入透明块）。门禁 12/12。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
