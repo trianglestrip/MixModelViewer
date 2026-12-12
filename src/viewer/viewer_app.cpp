@@ -81,6 +81,7 @@ bool ViewerApp::createModelObjects(std::string* err) {
     scheduler->setCapEvictVisible(capEvictVisible);
     scheduler->setCenterPriority(centerPriority);
     scheduler->setCoveragePriority(coveragePriority);
+    scheduler->setCoverageFromDrawn(coverageFromDrawn);
     pipeline->setOitEnabled(oit);
     pipeline->setRenderScale(renderScale);
     scheduler->setCenterCoverageRadius(centerCoverage);

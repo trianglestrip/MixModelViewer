@@ -150,22 +150,24 @@ bool Pipeline::pollTileVisibleMask(osg::GLExtensions* g, std::vector<uint8_t>* o
         if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED) continue;
 
         // uint32 flags -> 0/1 bytes for the scheduler.
-        if (_tileMaskStaging.size() != _buffers.tileCount)
-            _tileMaskStaging.assign(_buffers.tileCount, 0);
+        if (_tileMaskStaging.size() != _buffers.tileCount * 2)
+            _tileMaskStaging.assign(_buffers.tileCount * 2, 0);
         g->glBindBuffer(GL_COPY_WRITE_BUFFER, _tileMaskReadSsbo[slot]);
         g->glGetBufferSubData(GL_COPY_WRITE_BUFFER, 0,
-                              static_cast<GLsizeiptr>(_buffers.tileCount * sizeof(uint32_t)),
+                              static_cast<GLsizeiptr>(_buffers.tileCount * sizeof(uint32_t) * 2),
                               _tileMaskStaging.data());
         g->glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
         out->resize(_buffers.tileCount);
         // Bit 0 = visible, bits 8..15 = visible proxy boxes (0..8):
         // pixel-coverage estimate for the scheduling priority.
         _lastTileCoverage.resize(_buffers.tileCount);
+        _lastTileDrawn.resize(_buffers.tileCount);
         for (size_t t = 0; t < _buffers.tileCount; ++t)
         {
             const uint32_t word = _tileMaskStaging[t];
             (*out)[t] = (word & 1u) ? 1 : 0;
             _lastTileCoverage[t] = static_cast<uint8_t>((word >> 8) & 0xffu);
+            _lastTileDrawn[t] = _tileMaskStaging[_buffers.tileCount + t];
         }
         _lastTileVisibleMask = *out;
 

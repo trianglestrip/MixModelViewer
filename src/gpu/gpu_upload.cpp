@@ -319,6 +319,9 @@ static void uploadShaderTables(osg::GLExtensions* g, const fvm::Model& model,
                                    tileEntries * sizeof(fvm::TileRecord),
                                    out->tileCount > 0 ? model.tileData() : nullptr,
                                    GL_STATIC_DRAW);
+        out->tileDrawnSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
+                                        std::max<size_t>(out->tileCount, 1) * sizeof(uint32_t),
+                                        nullptr, GL_DYNAMIC_DRAW);
         out->tileVisibleSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
                                           tileEntries * sizeof(uint32_t),
                                           nullptr, GL_DYNAMIC_DRAW);

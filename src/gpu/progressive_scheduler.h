@@ -144,6 +144,14 @@ public:
     // tile that is 7/8 hidden stops outranking a fully visible one of similar
     // size. Null/empty clears the hint (coverage 1).
     void setTileCoverage(const std::vector<uint8_t>* coverage);
+    // Post-cull drawn instance count per tile (the exact coverage signal, vs
+    // the proxy-box approximation). Only active tiles have counts; inactive
+    // ones read 0 and are uniformly weighted, so the order among activation
+    // candidates is unchanged.
+    void setTileDrawn(const std::vector<uint32_t>* drawn);
+    // true = weight the priority by drawn/total instead of proxy boxes.
+    void setCoverageFromDrawn(bool enabled) { _coverageFromDrawn = enabled; }
+    bool coverageFromDrawn() const { return _coverageFromDrawn; }
     // Whether the coverage hint weights the priority (default on).
     void setCoveragePriority(bool enabled) { _coveragePriority = enabled; }
     bool coveragePriority() const { return _coveragePriority; }
@@ -248,6 +256,8 @@ private:
     std::vector<uint8_t> _tileCoverage;
     bool _hasTileCoverage = false;
     bool _coveragePriority = true;
+    bool _coverageFromDrawn = false;
+    std::vector<uint32_t> _tileDrawnCounts;
     float _coverageActive = 0.0f;
     std::vector<uint32_t> _selectedTiles;
     bool _selectPriority = true;

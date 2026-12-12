@@ -57,6 +57,8 @@ void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& feat
         else if (arg == "--no-center-priority") opt.centerPriority = false;
         else if (arg == "--coverage-priority") opt.coveragePriority = true;
         else if (arg == "--no-coverage-priority") opt.coveragePriority = false;
+        else if (arg == "--coverage-source" && i + 1 < argc)
+            opt.coverageFromDrawn = std::string(argv[++i]) == "drawn";
         else if (arg == "--select-priority") opt.selectPriority = true;
         else if (arg == "--no-select-priority") opt.selectPriority = false;
         else if (arg == "--oit") opt.oit = true;

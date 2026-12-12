@@ -91,6 +91,9 @@ struct CliOptions
     bool centerPriority = true;
     // Hi-Z proxy coverage weights the tile priority (default on).
     bool coveragePriority = true;
+    // Coverage signal for the priority weight: post-cull drawn counts
+    // (default) or the proxy-box approximation (--coverage-source proxy).
+    bool coverageFromDrawn = true;
     // Selected tiles are activated first (default on; --no-select-priority
     // restores the plain priority walk).
     bool selectPriority = true;

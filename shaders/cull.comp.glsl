@@ -35,6 +35,9 @@ layout(std430, binding = 2) buffer Counts {
 layout(std430, binding = 3) readonly buffer GeomOffsets {
     uint geomOffset[];
 };
+layout(std430, binding = 18) buffer TileDrawn {
+    uint tileDrawn[];
+};
 struct DrawCommand {
     uint count;
     uint instanceCount;
@@ -233,6 +236,8 @@ void appendVisible(const InstanceRecord inst, uint i)
     // stay counted (statistics) but are never written or drawn.
     if (slot >= geomOffset[g + 1u] - geomOffset[g]) return;
     visibleIndex[geomOffset[g] + slot] = i;
+    // Coverage feedback: how many instances of this tile survived culling.
+    atomicAdd(tileDrawn[inst.tileId], 1u);
 
     if (uRescuePass != 0u) {
         // Rescue: the count segment was seeded with the pass-1 counts, so

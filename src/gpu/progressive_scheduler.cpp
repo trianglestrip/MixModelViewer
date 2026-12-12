@@ -268,6 +268,18 @@ void ProgressiveScheduler::setTileCoverage(const std::vector<uint8_t>* coverage)
     _hasTileCoverage = true;
 }
 
+void ProgressiveScheduler::setTileDrawn(const std::vector<uint32_t>* drawn)
+{
+    if (!drawn || drawn->empty())
+    {
+        _tileDrawnCounts.clear();
+        return;
+    }
+    _tileDrawnCounts.assign(_tileActivation.size(), 0u);
+    const size_t n = std::min(_tileDrawnCounts.size(), drawn->size());
+    for (size_t t = 0; t < n; ++t) _tileDrawnCounts[t] = (*drawn)[t];
+}
+
 void ProgressiveScheduler::setTileOcclusionMask(const std::vector<uint8_t>* mask)
 {
     if (!mask || mask->empty())
@@ -441,8 +453,19 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                     const float rawArea = std::max((maxX - minX) * (maxY - minY), 1e-3f);
                     _tileRawArea[t] = rawArea;
                     float coverageW = 1.0f;
-                    if (_coveragePriority && _hasTileCoverage && t < _tileCoverage.size())
-                        coverageW = 0.25f + 0.75f * (float(_tileCoverage[t]) * 0.125f);
+                    if (_coveragePriority)
+                    {
+                        if (_coverageFromDrawn && t < _tileDrawnCounts.size())
+                        {
+                            const float total = float(std::max(_tileInstanceCount[t], 1u));
+                            coverageW = 0.25f + 0.75f *
+                                std::min(1.0f, float(_tileDrawnCounts[t]) / total);
+                        }
+                        else if (_hasTileCoverage && t < _tileCoverage.size())
+                        {
+                            coverageW = 0.25f + 0.75f * (float(_tileCoverage[t]) * 0.125f);
+                        }
+                    }
                     _tilePriority[t] = rawArea * coverageW;
                     // Secondary key: normalized distance of the projected tile
                     // center from the screen center (1 = center, 0 = edge or

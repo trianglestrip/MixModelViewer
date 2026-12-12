@@ -4488,3 +4488,31 @@ fast rotation only touches a small fraction of the tiles per update. At high
 multipliers it starts skipping visible tiles for nothing. The path is kept
 opt-in (`--cull-moving`, default off) as a documented negative result rather
 than enabled by default. Gates 15/15.
+
+## 122. 2026-12-13: drawn-instance coverage feedback
+
+The coverage weight previously used the Hi-Z proxy-box count (0..8). The cull
+pass now also counts, per tile, how many instances actually survived culling
+(`atomicAdd(tileDrawn[tileId], 1)` after the slot-cap guard), into a per-tile
+buffer that is cleared by the reset pass and copied into the same 8-slot
+readback ring (the staging slot now holds the visibility word plus the drawn
+count). The scheduler weights the priority by
+`0.25 + 0.75 * min(drawn / tileInstances, 1)` when `--coverage-source drawn`
+(now the default; `--coverage-source proxy` keeps the old signal).
+
+Inactive tiles have no drawn count and get the 0.25 floor uniformly, so the
+order among activation candidates is unchanged; the difference is in the
+eviction/ordering of the active set.
+
+Evidence (`occlusion_walls_proxy.fvm`, offscreen, `--motion-test`, 6 s, cov
+tail average - the metric still uses raw area x proxy coverage, so it is not
+self-referential):
+
+| coverage source | cov | fps |
+|---|---:|---:|
+| proxy boxes | 0.7500 | 323.3 |
+| **drawn counts** | **0.9000 (+20% relative)** | 325.3 |
+
+Validate with the drawn source: occlusion_walls_proxy double PASS
+(120,000/119,999), S1_Combined double PASS (140,105/140,104). Fps is unchanged
+within noise. Gates 15/15.

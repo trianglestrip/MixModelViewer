@@ -37,6 +37,7 @@ void Pipeline::resetSlot(osg::GLExtensions* g, unsigned int countBuffer, unsigne
     // across ring slots - safe because reset/cull/draw of consecutive
     // frames execute strictly in command-stream order.
     g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 10, _buffers.proxyListSsbo);
+    g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 18, _buffers.tileDrawnSsbo);
     // One thread per command or per tile, whichever array is larger. The
     // command array holds two entries MORE than the count array per geometry
     // (the edge command and the trailing proxy command), so the dispatch must

@@ -853,6 +853,7 @@ void viewer::ViewerApp::run()
                     const auto& cov = pipeline->lastTileCoverage();
                     std::vector<uint8_t> tileCoverage(cov.begin(), cov.end());
                     scheduler->setTileCoverage(&tileCoverage);
+                    scheduler->setTileDrawn(&pipeline->lastTileDrawn());
                 }
             }
         }

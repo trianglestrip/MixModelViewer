@@ -737,8 +737,12 @@ public:
     // Visible proxy boxes per tile (0..8) from the last polled Hi-Z snapshot:
     // a cheap pixel-coverage estimate (8 = the whole tile AABB is visible).
     const std::vector<uint8_t>& lastTileCoverage() const { return _lastTileCoverage; }
+    // Post-cull visible instance count per tile from the last polled
+    // snapshot (0 for tiles that were inactive that frame).
+    const std::vector<uint32_t>& lastTileDrawn() const { return _lastTileDrawn; }
 private:
     std::vector<uint8_t> _lastTileCoverage;
+    std::vector<uint32_t> _lastTileDrawn;
 
     // GPU timing of the cull region. A small ring of GL_TIME_ELAPSED query
     // objects; a result is only read once the GPU has passed it, so the

@@ -462,8 +462,9 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
     if (_buffers.tileCount > 0 && _buffers.tileVisibleSsbo != 0 &&
         g->glGenBuffers && g->glBindBuffer && g->glBufferData)
     {
+        // Two arrays per slot: the visibility mask, then the drawn counts.
         const GLsizeiptr slotBytes = static_cast<GLsizeiptr>(
-            std::max<size_t>(_buffers.tileCount, 1) * sizeof(uint32_t));
+            std::max<size_t>(_buffers.tileCount, 1) * sizeof(uint32_t) * 2);
         for (int i = 0; i < UploadedBuffers::kFrameRingSlots; ++i)
         {
             g->glGenBuffers(1, &_tileMaskReadSsbo[i]);
@@ -833,10 +834,16 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         {
             const int maskSlot = _tileMaskSlot;
             if (_tileMaskFence[maskSlot]) g->glDeleteSync(_tileMaskFence[maskSlot]);
+            const GLsizeiptr maskBytes =
+                static_cast<GLsizeiptr>(_buffers.tileCount * sizeof(uint32_t));
             g->glBindBuffer(GL_COPY_READ_BUFFER, _buffers.tileVisibleSsbo);
             g->glBindBuffer(GL_COPY_WRITE_BUFFER, _tileMaskReadSsbo[maskSlot]);
-            copyFn(GL_COPY_READ_BUFFER, 0, GL_COPY_WRITE_BUFFER, 0,
-                   static_cast<GLsizeiptr>(_buffers.tileCount * sizeof(uint32_t)));
+            copyFn(GL_COPY_READ_BUFFER, 0, GL_COPY_WRITE_BUFFER, 0, maskBytes);
+            if (_buffers.tileDrawnSsbo != 0)
+            {
+                g->glBindBuffer(GL_COPY_READ_BUFFER, _buffers.tileDrawnSsbo);
+                copyFn(GL_COPY_READ_BUFFER, 0, GL_COPY_WRITE_BUFFER, maskBytes, maskBytes);
+            }
             g->glBindBuffer(GL_COPY_READ_BUFFER, 0);
             g->glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
             osg::GLsync fence = g->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);

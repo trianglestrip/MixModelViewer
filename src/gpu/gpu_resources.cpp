@@ -32,7 +32,7 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
                                     transparentOrderSsbo, transparentCmdSsbo,
                                     transparentGatherSsbo, transparentOffsetSsbo,
                                     geometrySsbo, geomOffsetSsbo,
-                                    tileSsbo, tileVisibleSsbo, tileActivationSsbo,
+                                    tileSsbo, tileVisibleSsbo, tileActivationSsbo, tileDrawnSsbo,
                                     proxySsbo, lodCountSsbo,
                                     cubePositionVbo, cubeNormalVbo, cubeEbo,
                                     proxyListSsbo, pageTableSsbo};
@@ -76,6 +76,7 @@ void UploadedBuffers::destroy(osg::GLExtensions* g)
     pickCountSsbo = pickCommandSsbo = geometrySsbo = geomOffsetSsbo = 0;
     transparentOrderSsbo = transparentCmdSsbo = 0;
     tileSsbo = tileVisibleSsbo = tileActivationSsbo = proxySsbo = lodCountSsbo = 0;
+    tileDrawnSsbo = 0;
     cubeVao = cubePositionVbo = cubeNormalVbo = cubeEbo = 0;
     proxyListSsbo = 0;
     pageTableSsbo = 0;
