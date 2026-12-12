@@ -320,6 +320,7 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
                      bindlessTexOk ? "on" : "off", bindlessBufOk ? "on" : "off");
     }
 
+    _buffers.gatherSlotCap = _gatherSlotCap;
     if (!upload(g, _model, &_buffers, error))
     {
         if (error && error->empty()) *error = "GPU buffer upload failed";

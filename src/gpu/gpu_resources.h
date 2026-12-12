@@ -74,6 +74,9 @@ struct UploadedBuffers
     // divisor 1. This removes the per-vertex compact-list/page-table/instance
     // fetch from the vertex stage (one fetch per instance instead of 108).
     unsigned int gatherSsbo = 0;
+    // Per-geometry cap applied to the compact-list slot space (0 = no cap).
+    // Set before upload(); each geometry gets min(instanceCount, cap) slots.
+    uint32_t gatherSlotCap = 0;
     unsigned int slotToGeomSsbo = 0;
     unsigned int gatherVao = 0;
     unsigned int gatherEdgeVao = 0;

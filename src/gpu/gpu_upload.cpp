@@ -371,7 +371,9 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
     // heap; the vertex, index and instance data is uploaded by pointer.
     std::vector<GeometryRecord> geomRecords;
     geomRecords.reserve(model.geometryCount());
-    std::vector<uint32_t> geomOffsets(model.geometryCount(), 0);
+    // One extra entry: the sentinel at [geometryCount] lets the shaders test
+    // a slot against its geometry's capped capacity without another buffer.
+    std::vector<uint32_t> geomOffsets(model.geometryCount() + 1, 0);
     std::vector<DrawElementsIndirectCommand> commands;
     // [0..G) triangles, [G..2G) edges, [2G] proxy, [2G+1..3G+1) rescue
     // triangles. Always the full layout so the command offsets never depend
@@ -397,6 +399,23 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
             if (gid < capacity.size()) ++capacity[gid];
             maxTileId = std::max(maxTileId, instances[i].tileId);
         }
+    }
+    // Per-geometry slot cap (out-of-core slice): the compact list of a
+    // geometry never needs more slots than the active-set limit, because at
+    // most that many instances can be active at once. Capping shrinks the
+    // gather + slot map to sum(min(n_g, cap)) instead of instanceCount; the
+    // shaders clamp writes to geomOffset[g+1] - geomOffset[g].
+    if (out->gatherSlotCap > 0)
+    {
+        size_t before = 0, after = 0;
+        for (size_t g = 0; g < capacity.size(); ++g)
+        {
+            before += capacity[g];
+            capacity[g] = std::min(capacity[g], out->gatherSlotCap);
+            after += capacity[g];
+        }
+        std::fprintf(stderr, "[gather-cap] %zu -> %zu slots (cap %u per geometry)\n",
+                     before, after, out->gatherSlotCap);
     }
     out->geometryCapacity = capacity;
     classifyTransparency(model, out);
@@ -448,6 +467,7 @@ bool upload(osg::GLExtensions* g, const fvm::Model& model,
         geomOffsets[g] = running;
         running += capacity[g];
     }
+    geomOffsets[model.geometryCount()] = running; // sentinel = total slots
 
     // Compact-list slot -> geometry id. The gather pass uses it to reject
     // slots past each geometry's visible count and to write the gather record

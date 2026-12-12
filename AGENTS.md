@@ -910,6 +910,16 @@ use the Visual Studio generator.
   首次降档（3 秒门禁 0 次）；热身改为 4 帧，p90 按已有样本计算。
   结果：`PASS (0 changes)` / `PASS (2 changes, final 0.25)`，门禁 **15/15**。
 
+- 第 107 轮：gather/slot 缓冲按 active-set 上限逐几何裁剪（2026-12-12，
+  `BENCHMARK §119`）。`capacity[g]=min(n_g,maxActive)`，`geomOffset` 增加
+  `[G]` 哨兵；cull 越界槽只计数不写不画，gather/透明排序把可见数钳到同一
+  容量，validate 期望 `min(count,capacity)`（无 cap 时仍报真溢出），cap 下
+  跳过 hide-instance（受害者可能被丢弃）。证据（stress_10m）：槽位
+  10,000,000 → 4,000,000，gl-buffer **1030.8 → 756.1 MB（−26.6%）**；
+  cap 下 `--validate` cull-outputs PASS 4,000,000，`--all-tiles` 参考双 PASS
+  （9,080,980/9,080,979）；251 fps。S1/1M/310k 均小于 cap，不受影响。
+  门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

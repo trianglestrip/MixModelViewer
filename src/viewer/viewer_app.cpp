@@ -56,6 +56,11 @@ void ViewerApp::updateCullState(const fvm::Model& m) {
 bool ViewerApp::createModelObjects(std::string* err) {
     if (pipeline) pipeline->release(g);
     pipeline = std::make_unique<gpu::Pipeline>(model);
+    // Out-of-core slice: the gather/slot buffers never need more slots than
+    // the working-set limit (at most maxActive instances can be active).
+    // --all-tiles is the full reference, so it keeps the full capacity.
+    pipeline->setGatherSlotCap(allTiles ? 0u
+                              : static_cast<uint32_t>(std::min<size_t>(features.maxActive, 0xFFFFFFFFu)));
     if (!pipeline->initialize(g, err))
     {
         pipeline.reset();

@@ -86,7 +86,8 @@ void bitonicSharedAscending(uint net) {
 
 void main() {
     const uint g = order[gl_WorkGroupID.x];
-    const uint count = counts[g];
+    // Clamp to the geometry's capped slot capacity (see cull.comp.glsl).
+    const uint count = min(counts[g], geomOffset[g + 1u] - geomOffset[g]);
     const uint src = geomOffset[g];
     const uint dst = transOffset[g];
     const uint tid = gl_LocalInvocationID.x;

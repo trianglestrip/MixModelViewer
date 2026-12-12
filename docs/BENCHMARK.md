@@ -4412,3 +4412,38 @@ Every scenario is 59.9-60.2 fps with p95 <= 18.1 ms; S1's drawn-triangle count
 again moves with the strategy-B equilibrium (the coverage check only applies
 with `--pinned-active`). The new opt-in features (OIT, render scale) are off in
 the baseline, so this confirms the defaults are unchanged.
+
+## 119. 2026-12-12: capping the gather / slot-map to the active-set limit
+
+The last fully-resident per-instance buffers were the gather records
+(40 B/instance) and the slot->geometry map (4 B). Their slot space is a static
+per-geometry prefix sum, so the cap is applied per geometry:
+`capacity[g] = min(n_g, maxActive)` - at most `maxActive` instances can be
+active at once, so no geometry ever needs more slots than that.
+
+Guards (all four consumers):
+- `cull.comp.glsl`: `geomOffset` gained a sentinel entry at `[G]`; a slot past
+  `geomOffset[g+1] - geomOffset[g]` is counted but not written or drawn.
+- `gather.comp.glsl` and `transparent_sort.comp.glsl` clamp the visible count
+  to the same capacity.
+- `validateVisibleCounts` expects `min(count, capacity)`; a true overflow is
+  still an error when no cap is set. hide-instance is skipped under a cap
+  (the victim may be dropped), like the section-plane case.
+
+Evidence (`stress_10m.fvm`, 10M instances in one geometry):
+
+| mode | slots | gl-buffer |
+|---|---:|---:|
+| before | 10,000,000 | 1030.8 MB |
+| capped (maxActive 4M) | 4,000,000 | **756.1 MB (-274.7 MB, -26.6%)** |
+
+| check | result |
+|---|---|
+| capped `--validate` | cull-outputs PASS 4,000,000/4,000,000; hide-instance SKIP (cap) |
+| `--all-tiles --validate` (uncapped reference) | cull-outputs PASS 9,080,980; hide-instance PASS 9,080,979 |
+| capped benchmark | 251 fps, p95 7.7 ms |
+
+Models below the cap are unaffected (S1 140k, 1M pipes 1.08M, 310k): the cap
+only changes the slot count when one geometry holds more instances than
+`maxActive`. Picking a dropped instance is not possible while the cap is hit -
+the same trade-off as the visible-eviction policy. Gates 15/15.

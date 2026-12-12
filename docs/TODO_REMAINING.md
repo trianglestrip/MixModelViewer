@@ -13,7 +13,8 @@ Baseline (2026-12-12): `python tools/run_gates.py` = **11/11 PASS** (fixture gat
    分片只能部分绘制；用转换期 `--split-tris`/`--manifold-split` 拆分）。chunk 顶点跨度 3x 计费 bug 已修。
 3. **场景图**：已存 parent/name/实例映射、源端 `sourceId`/类型/局部变换（§101/§106），
    HUD/CLI 直接消费持久化层级（§105）。
-4. **预测性 IO / out-of-core**：整文件 mmap + Win32 预取，无按需分页/轨道预测。
+4. **预测性 IO / out-of-core**：整文件 mmap + Win32 预取；gather/slot 已按 active-set 上限
+   逐几何裁剪（§119，stress_10m gl-buffer 1030.8→756.1 MB）；轨道预测预取未做。
 5. **透明**：整块远到近排序（≤4096 共享内存；超过用 chunk 排序 + Merge Path，§102，2 万条已校验）；
    可选 WBOIT（`--oit`，顺序无关但更慢，§114）；`--render-scale <f>` 可直接削减
    overdraw 成本（§115，代价是分辨率）；救援段未排序，但 `--hiz-rescue` 实测

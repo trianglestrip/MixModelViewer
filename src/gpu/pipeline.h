@@ -351,6 +351,10 @@ public:
     void setOffscreenTargets(bool enabled) { _offscreenTargets = enabled; }
     // Weighted blended OIT for the transparent pass (requires the offscreen
     // targets; default off).
+    // Compact-list slot cap per geometry (0 = no cap). Must be set before
+    // initialize(): the gather/slot buffers are sized once at upload.
+    void setGatherSlotCap(uint32_t cap) { _gatherSlotCap = cap; }
+    uint32_t gatherSlotCap() const { return _gatherSlotCap; }
     void setOitEnabled(bool enabled) { _oitEnabled = enabled; }
     bool oitEnabled() const { return _oitEnabled; }
     // Offscreen render scale (0.1..1). The scene targets and the Hi-Z depth
@@ -616,6 +620,7 @@ private:
     int _uOitReveal = -1;
     bool _oitEnabled = false;
     float _renderScale = 1.0f;
+    uint32_t _gatherSlotCap = 0;
     unsigned int _oitCompositeProgram = 0;
     int _uTransparentSortCamera = -1;
     int _uTransparentCopyUseGather = -1;

@@ -299,22 +299,26 @@ bool Pipeline::validateVisibleCounts(osg::GLExtensions* g, std::string* error,
     for (size_t gi = 0; gi < counts.size(); ++gi)
     {
         const uint32_t count = counts[gi];
-        total += count;
+        const uint32_t capacity = gi < _buffers.geometryCapacity.size()
+                                ? _buffers.geometryCapacity[gi] : 0u;
+        // With the out-of-core slot cap the cull counts every visible
+        // instance but can only store `capacity` of them; without it the
+        // count must fit.
+        const uint32_t expected = std::min(count, capacity);
+        total += expected;
         submitted += commands[gi].instanceCount;
 
-        if (commands[gi].instanceCount != count)
+        if (commands[gi].instanceCount != expected)
         {
             if (error)
                 *error = "geometry " + std::to_string(gi) + ": visible count " +
-                         std::to_string(count) + " but command.instanceCount " +
+                         std::to_string(expected) + " but command.instanceCount " +
                          std::to_string(commands[gi].instanceCount) +
                          " (the per-frame reset did not clear the previous count)";
             return false;
         }
 
-        const uint32_t capacity = gi < _buffers.geometryCapacity.size()
-                                ? _buffers.geometryCapacity[gi] : 0u;
-        if (count > capacity)
+        if (_buffers.gatherSlotCap == 0 && count > capacity)
         {
             if (error)
                 *error = "geometry " + std::to_string(gi) + ": visible count " +
@@ -329,7 +333,7 @@ bool Pipeline::validateVisibleCounts(osg::GLExtensions* g, std::string* error,
         const uint32_t edgeCount = commands[edgeBase + gi].instanceCount;
         if (edgesExpected)
         {
-            if (edgeCount != count)
+            if (edgeCount != expected)
             {
                 if (error)
                     *error = "geometry " + std::to_string(gi) +
@@ -352,7 +356,7 @@ bool Pipeline::validateVisibleCounts(osg::GLExtensions* g, std::string* error,
         // Rescue segment: the pass-1 and rescued instances share the compact
         // list, so their sum can never exceed the geometry's capacity.
         const uint32_t rescueCount = commands[rescueBase + gi].instanceCount;
-        if (count + rescueCount > capacity)
+        if (expected + rescueCount > capacity)
         {
             if (error)
                 *error = "geometry " + std::to_string(gi) + ": pass-1 count " +

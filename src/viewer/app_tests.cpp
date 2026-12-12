@@ -319,11 +319,15 @@ void ViewerApp::testValidate()
     // Hide one instance and check that the visible count drops by one.
     // A stale instance count would keep the old value and the draw would
     // still submit the hidden instance. A section plane can remove the
-    // chosen victim, so the drop check is skipped while clipping is active
-    // (the cull-output consistency check above still runs).
-    if (clipEnabled)
+    // chosen victim, and the out-of-core slot cap can drop it (the compact
+    // list is capped per geometry), so the drop check is skipped in those
+    // cases (the cull-output consistency check above still runs).
+    const bool gatherCapped = pipeline && pipeline->gatherSlotCap() > 0 &&
+        pipeline->gatherSlotCap() < model.instanceCount();
+    if (clipEnabled || gatherCapped)
     {
-        std::printf("[validate] hide-instance SKIP (section plane active)\n");
+        std::printf("[validate] hide-instance SKIP (%s active)\n",
+                    clipEnabled ? "section plane" : "gather slot cap");
     }
     else if (ok && model.instanceCount() > 0)
     {

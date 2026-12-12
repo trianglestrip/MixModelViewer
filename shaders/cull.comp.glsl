@@ -228,6 +228,10 @@ void appendVisible(const InstanceRecord inst, uint i)
         }
     }
     uint slot = atomicAdd(counts[uCountBase + g], 1u);
+    // Out-of-core slot cap: geomOffset[G] is the sentinel total, so the
+    // geometry's capped capacity is a simple difference. Dropped instances
+    // stay counted (statistics) but are never written or drawn.
+    if (slot >= geomOffset[g + 1u] - geomOffset[g]) return;
     visibleIndex[geomOffset[g] + slot] = i;
 
     if (uRescuePass != 0u) {

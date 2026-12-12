@@ -103,9 +103,12 @@ void main() {
     if (slot >= uInstanceCount) return;
     const uint g = slotToGeom[slot];
     const uint base = geomOffset[g];
-    const uint count = (uRescueCountBase != 0xFFFFFFFFu)
+    uint count = (uRescueCountBase != 0xFFFFFFFFu)
         ? counts[uRescueCountBase + g]
         : counts[g];
+    // The cull may count more instances than the geometry's capped slot
+    // capacity holds (out-of-core slice): only the stored ones exist.
+    count = min(count, geomOffset[g + 1u] - geomOffset[g]);
     if (slot < base || slot >= base + count) return;
 
     const uint idx = visibleIndex[slot];
