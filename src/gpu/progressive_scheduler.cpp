@@ -118,6 +118,9 @@ ProgressiveScheduler::ProgressiveScheduler(const fvm::Model& model, size_t budge
     _tilePriority.assign(bucketCount, 0.0f);
     _sortKeyA.assign(bucketCount, 0.0f);
     _sortKeyB.assign(bucketCount, 0.0f);
+    _sortKeyC.assign(bucketCount, 0.0f);
+    _sortBucketArea.assign(bucketCount, 0u);
+    _sortBucketCenter.assign(bucketCount, 0u);
 
     // Per-tile render-cost estimate for cost-weighted budgeting (triangles).
     // Normalized to "instance-equivalent" units so default budgets keep meaning.
@@ -398,16 +401,45 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                     maxY = std::max(maxY, py);
                 }
                 if (behind == 8)
+                {
                     _tilePriority[t] = 0.0f;
+                    _sortKeyC[t] = 0.0f;
+                }
                 else
+                {
                     _tilePriority[t] = std::max((maxX - minX) * (maxY - minY), 1e-3f);
+                    // Secondary key: normalized distance of the projected tile
+                    // center from the screen center (1 = center, 0 = edge or
+                    // behind). CesiumJS uses the angular foveatedFactor; the
+                    // NDC radius is the equivalent screen-space measure.
+                    const float cx = _tileCenter[t * 3 + 0];
+                    const float cy = _tileCenter[t * 3 + 1];
+                    const float cz = _tileCenter[t * 3 + 2];
+                    const float ccx = m[0] * cx + m[4] * cy + m[8] * cz + m[12];
+                    const float ccy = m[1] * cx + m[5] * cy + m[9] * cz + m[13];
+                    const float ccw = m[3] * cx + m[7] * cy + m[11] * cz + m[15];
+                    if (ccw > 1e-5f)
+                    {
+                        const float nx = ccx / ccw;
+                        const float ny = ccy / ccw;
+                        const float r = std::min(1.0f, std::sqrt(nx * nx + ny * ny) * 0.70710678f);
+                        _sortKeyC[t] = 1.0f - r;
+                    }
+                    else
+                    {
+                        _sortKeyC[t] = 0.0f;
+                    }
+                }
             }
         }
 
         // Precompute the sort keys once: O(T) heavy math, then every one of
-        // the O(T log T) comparisons is two array reads. Ordering matches the
-        // old per-comparison version: projected area desc, then angular size
-        // (halfDiag^2 / distance^2) desc, then nearest, then tile id.
+        // the O(T log T) comparisons is two array reads. Order: projected
+        // area desc, then screen-center distance (secondary, quantized),
+        // then angular size (halfDiag^2 / distance^2) desc, then tile id.
+        // The area bucket is log2-spaced (64 buckets per octave, ~1% area
+        // resolution) so the center key actually breaks near-equal areas; a
+        // raw float tie-break would almost never fire.
         const size_t keyTiles = _tileCenter.size() / 3;
         for (size_t t = 0; t < keyTiles; ++t)
         {
@@ -422,8 +454,31 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             // h>0: angular-size key; h==0 (legacy buckets): -distance^2 so a
             // plain descending sort keeps the nearest first.
             _sortKeyB[t] = h > 0.0f ? (h * h) / (d2 + 1e-6f) : -d2;
+            if (_centerPriority)
+            {
+                const float area = std::max(_sortKeyA[t], 0.0f);
+                const float areaBucket = std::min(9999.0f,
+                    std::max(0.0f, std::log2(area + 1.0f) * 64.0f));
+                _sortBucketArea[t] = static_cast<uint32_t>(areaBucket);
+                _sortBucketCenter[t] = static_cast<uint32_t>(
+                    std::min(1.0f, std::max(0.0f, _sortKeyC[t])) * 9999.0f);
+            }
+            else
+            {
+                _sortBucketArea[t] = 0u;
+                _sortBucketCenter[t] = 0u;
+            }
         }
         const auto tileCmp = [this](uint32_t a, uint32_t b) {
+            if (_centerPriority)
+            {
+                const uint32_t ba = _sortBucketArea[a];
+                const uint32_t bb = _sortBucketArea[b];
+                if (ba != bb) return ba > bb;
+                const uint32_t ca = _sortBucketCenter[a];
+                const uint32_t cb = _sortBucketCenter[b];
+                if (ca != cb) return ca > cb;
+            }
             const float pa = _sortKeyA[a];
             const float pb = _sortKeyA[b];
             if (pa != pb) return pa > pb;

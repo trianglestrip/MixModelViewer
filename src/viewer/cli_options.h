@@ -84,7 +84,11 @@ struct CliOptions
     // current working set, evict the lowest-priority on-screen tiles so the
     // target frame rate is recovered (default). --no-cap-evict-visible keeps
     // visible tiles and only freezes the cap.
-    bool capEvictVisible = true; // --cap-rotate-test: pinned-cap rotation deadlock probe
+    bool capEvictVisible = true;
+    // Secondary priority key: within a projected-area bucket, prefer tiles
+    // whose projected center is closer to the screen center (default on).
+    // --no-center-priority restores the pure area order.
+    bool centerPriority = true; // --cap-rotate-test: pinned-cap rotation deadlock probe
     // Operator speed multipliers (HUD sliders; 1 = the historical speed).
     float panSpeed = 1.0f;
     float zoomSpeed = 1.0f;

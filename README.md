@@ -154,6 +154,7 @@ flowchart TD
 - `--select-node-id N` / `--hide-node-id N` / `--isolate-node-id N` : scene-graph node ops
 - `--scene-graph-test --select-node-test --node-ops-test` : scene-graph gates
 - `--box-select-test x0 y0 x1 y1` : exact pixel box selection gate
+- `--center-priority` / `--no-center-priority` : screen-center secondary key within projected-area buckets (default on)
 - `--cap-rotate-test` : cost-cap rotation probe (manual)
 - `--switch-to <model> --after <s>` : headless HUD-load path for CI
 
@@ -175,4 +176,5 @@ flowchart TD
 S1_Combined **60.1–60.4 fps**（策略 B：帧预算超限时按优先级驱逐屏内低优先级
 tile；整模全览显示约 90–97k/140k 实例、35.5M/59.9M 三角，p95 17.5 ms；
 `--no-cap-evict-visible` 回退旧行为 56.4 fps）。完整数据见
-`docs/BENCHMARK.md §95/§96`。
+`docs/BENCHMARK.md §95–§97`；benchmark 标准与工具见
+`docs/BENCHMARK_STANDARD.md` / `tools/bench_standard.py`。

@@ -4,8 +4,8 @@
 
 最后更新：2026-12-11（§80：转换器 WIC 纹理提取，纹理管线端到端完成）
 
-> **当前快照：§95（模型集/离屏/窗口 60fps 表）与 §96（策略 B：帧预算可见
-> 驱逐 + cap-rotate 门禁）。** §1–§93 是当时的测量记录（MX550、TAA/SSAO
+> **当前快照：§95（模型集/离屏/窗口 60fps 表）、§96（策略 B：帧预算可见
+> 驱逐 + cap-rotate 门禁）与 §97（屏幕中心次键 + benchmark standard）。** §1–§93 是当时的测量记录（MX550、TAA/SSAO
 > 默认关闭时期），其中的 hash/门禁计数只代表当次提交，不要与 §95/§96 直接
 > 对比。
 
@@ -3698,3 +3698,53 @@ Cap-rotate calibration / gate:
 - The probe threshold was tightened from the uncalibrated 120 to 10, and a
   gate `cap-rotate-test stress_tinytiles.fvm` was added to `run_gates.py`
   (SKIP when the generated asset is absent). Gates are now **11/11 PASS**.
+
+## 97. 2026-12-12: screen-center secondary priority + benchmark standard
+
+### Priority change
+`ProgressiveScheduler` now orders tiles by:
+
+1. **quantized projected area** (log2 bucket, 64 buckets/octave ~= 1.1% area
+   resolution);
+2. **screen-center factor** within the same area bucket: the projected tile
+   center's normalized NDC radius, `1 - r` (1 = center, 0 = edge/behind);
+3. exact area, angular size, tile id (deterministic).
+
+This mirrors the foveated priority digit in CesiumJS 3D Tiles
+(`Cesium3DTile::updatePriority`: preferredSorting digits followed by
+foveatedFactor digits) and makes the center key actually fire; a raw float
+tie-break would almost never trigger. `--no-center-priority` restores the pure
+area order.
+
+### A/B (S1_Combined, window, pinned `--hard-max-active --max-active 90000`)
+
+Pinned cap because the strategy-B equilibrium otherwise varies the active set by
+2x between runs (52k-112k), which swamps an ordering change.
+
+| variant | runs | fps | p50/p95 | active | drawn |
+|---|---|---:|---:|---:|---:|
+| no center (`--no-center-priority`) | 3 | 60.2-60.3 | 16.63 / 17.57-17.80 | 89,929 | 37,453,847 |
+| center (default) | 3 | 60.2-60.3 | 16.65 / 17.61-17.98 | 89,929 | 37,553,285 |
+
+Same fps/active; the center order draws +0.27% triangles (different tile
+selection, deterministic across the 3 runs). The benefit is ordering/coverage
+at the screen center rather than raw throughput.
+
+### Benchmark standard
+- `docs/BENCHMARK_STANDARD.md`: two regimes (interactive window vs offscreen
+  throughput), tier A/B/C model sets, scenarios, hard thresholds, SHA/GPU/flags
+  recording, repeat protocol, JSON schema.
+- `tools/bench_standard.py`: runs the matrix, writes `bench/last_run.json`,
+  compares against a baseline (exit 1 on a hard failure), `--quick` loop,
+  `--compare-only` for stored JSONs.
+- Initial baseline `bench/baseline_rtx2060s.json` (3 repeats x 10 s, default
+  build, this machine):
+
+| model | window-static | window-motion |
+|---|---:|---:|
+| stress_310k | 60.1 fps, p95 17.73, 310k active | 60.1 fps, p95 17.66 |
+| pipe_network_1m | 60.1 fps, p95 18.43, 1,077,600 active | 60.1 fps, p95 17.73, 882k active |
+| S1_Combined | 60.1 fps, p95 17.84, 76,617 active / 35.3M drawn | 60.0 fps, p95 18.27 |
+
+Gate: `python tools/bench_standard.py --baseline bench/baseline_rtx2060s.json`
+reports PASS on the current build. `run_gates.py` remains 11/11.

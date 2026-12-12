@@ -699,6 +699,18 @@ use the Visual Studio generator.
   Holter_Tower、Viadotto_Acerno、occlusion_walls_proxy、Dordrecht_Underground、
   City_BGT、DigitalHub_SAN。
 
+- 第 83 轮：屏幕中心次键 + benchmark 标准（2026-12-12，`BENCHMARK §97`）。
+  调度排序改为“投影面积 log2 分桶（64 桶/octave）→ 屏幕中心因子（NDC 半径
+  1-r）→ 精确面积 → 角尺寸 → tile id”，对应 CesiumJS foveated priority
+  digits；`--no-center-priority` 回退。固定 cap A/B（S1，`--hard-max-active
+  --max-active 90000`，3 次）：fps/active 相同（60.2–60.3，89,929），drawn
+  37.45M → 37.55M（+0.27%，逐次确定）。未固定 cap 时策略 B 的均衡在
+  52k–112k active 间抖动，不能用于排序 A/B。
+  新增 `docs/BENCHMARK_STANDARD.md` + `tools/bench_standard.py`
+  （window-static/motion、offscreen-throughput、validate、SHA/GPU/flags 记录、
+  3 次中位数、JSON 基线比较，失败退出码 1）与 `bench/baseline_rtx2060s.json`
+  （3×10s：stress 60.1、pipe_1m 60.1、S1 60.1/60.0）。门禁 11/11。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

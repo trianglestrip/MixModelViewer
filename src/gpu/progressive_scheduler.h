@@ -69,6 +69,15 @@ public:
     size_t evictedTilesLastUpdate() const { return _evictedLastUpdate; }
     size_t evictedTilesTotal() const { return _evictedTotal; }
 
+    // Screen-center secondary key (default on). The primary key is the
+    // projected AABB area, quantized into log-area buckets; within one bucket
+    // the tile whose projected center is closer to the screen center wins.
+    // This mirrors the foveated priority digit in CesiumJS 3D Tiles
+    // (Cesium3DTile::updatePriority / isPriorityDeferred). Off = pure area
+    // order from before this change.
+    void setCenterPriority(bool enabled) { _centerPriority = enabled; }
+    bool centerPriority() const { return _centerPriority; }
+
     // Screen-space priority input. With the exact view-projection matrix and
     // viewport, a tile's priority is the area its AABB covers in pixels, and
     // the frustum derived from the same matrix supplies the V term of
@@ -168,6 +177,12 @@ private:
     // Frames a hard-cap eviction keeps a tile out before it may reactivate.
     uint32_t _evictCooldownFrames = 30;
     bool _capEvictVisible = true;
+    bool _centerPriority = true;
+    // Quantized sort keys (precomputed per re-sort): primary = log2(area)
+    // bucket, secondary = screen-center factor bucket. Comparing integers is
+    // cheap and the center key always gets a chance to break near-equal areas.
+    std::vector<uint32_t> _sortBucketArea;
+    std::vector<uint32_t> _sortBucketCenter;
     std::vector<uint32_t> _evictCooldown;
     bool _costWeightedBudget = false;
     size_t _activeCost = 0;
@@ -202,6 +217,7 @@ private:
     // done once in O(T) instead of inside every comparison.
     std::vector<float> _sortKeyA; // primary: projected area (or 0 without view)
     std::vector<float> _sortKeyB; // secondary: angular size, or -distance^2
+    std::vector<float> _sortKeyC; // foveation: 1 = screen center, 0 = edge/behind
     // Ordering-only occlusion hint (PARITY_ROADMAP 8.2 P0, round 26): one
     // byte per bucket, straight from the Hi-Z tileVisible readback. The
     // budget walk runs two passes - mask!=0 first, mask==0 second - so the
