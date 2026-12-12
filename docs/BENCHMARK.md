@@ -3938,3 +3938,23 @@ Evidence (`gen_textured_fbx.py --alpha 0.5` + `fbx2fvm --instances 5000`):
 | gates | 11/11 |
 
 The shader's shared budget is 4096 keys + 4096 indices + 256 bins ~= 33 KB.
+
+## 103. 2026-12-12: eviction headroom (negative result, reverted)
+
+Hypothesis: under the visible-eviction policy, evicting exactly to the cost cap
+makes the next frame evict again, which could explain the long p99 tail on
+S1_Combined. Tried evicting to `cap * headroom` (0.90 default, 0.80) instead of
+the cap exactly.
+
+S1_Combined, window, 6 s, 3 runs each (medians):
+
+| headroom | fps | p95 | p99 (runs) | active |
+|---:|---:|---:|---|---:|
+| 1.0 (old) | 60.2 | 17.65 | 19.9 (22.6, 19.9, 19.3) | 54,089 |
+| 0.90 | 60.2 | 17.55 | 21.4 (21.4, 25.2, 18.9) | 55,113 |
+| 0.80 | 60.3 | 17.70 | 22.4 (28.2, 22.4, 20.6) | 56,137 |
+
+No p99 improvement (the spread between runs is larger than the difference) while
+more content stays active. The change was reverted (gates 11/11 after the
+revert); the p99 tail is dominated by Present/swap rather than by eviction
+churn.
