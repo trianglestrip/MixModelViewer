@@ -946,6 +946,13 @@ use the Visual Studio generator.
   drawn 源下 validate 双 PASS（proxy 120,000/119,999；S1 140,105/140,104）。
   门禁 15/15。
 
+- 第 111 轮：内容 AABB 优先级评估（2026-12-13，`BENCHMARK §123`）。
+  核查发现 TileRecord 的 AABB 已经是成员几何 AABB 变换后角点的并集
+  （第 28 轮 `expandInstanceAabb`），不存在“半对角扩展”可去除；再存一个
+  “紧”AABB 只会得到相同数值。剩余高估是盒内空区，已由 8 代理盒覆盖
+  （4x4x4 变体实测无收益）。因此不实现，仅修正 `converter_tile.cpp` 中
+  描述旧“半对角扩展”的过时注释。无代码行为变化，门禁保持不变。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

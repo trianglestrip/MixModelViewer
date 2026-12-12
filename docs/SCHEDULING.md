@@ -229,9 +229,9 @@
    （`tileDrawn` 缓冲 + 同一 8 槽回读环），cov **0.75 → 0.90（+20% 相对）**，
    fps 不变。`--coverage-source proxy` 回退旧信号，`--no-coverage-priority`
    关闭权重。
-3. **内容 AABB 代替 tile AABB**：FVM 的 TileRecord 是“实例半对角扩展后”的
-   包围盒，用于剔除是必需的，用于优先级偏大。可另存紧包围盒供优先级使用。
-   预期：同上。风险低-中（格式/转换器改动）。
+3. **内容 AABB 代替 tile AABB**（评估后不做，§123）：TileRecord 的 AABB 已
+   是成员几何 AABB 变换后角点的并集（第 28 轮 `expandInstanceAabb`），没有
+   可去掉的膨胀；剩余高估是盒内空区，已由遮挡代理盒处理（4x4x4 变体实测无收益）。
 4. **移动期请求裁剪**（来源：Cesium `cullRequestsWhileMoving`）：按相机速度/
    tile 尺寸比值跳过“到达时已离屏”的加载。我们已有导航期在离屏 tile 处
    `break`，可再加“预测离屏”跳过。预期收益小；风险低。

@@ -24,10 +24,10 @@ bool buildTiles(fvm::ModelBuild& model, size_t tileSize, bool autoTileSize,
     // Index-order tiles (i / tileSize) are useless for culling: neighbouring
     // instance ids can sit on opposite ends of the scene. Sort the instances
     // by the Morton code of their normalized position, chunk the sorted order
-    // into fixed-size tiles, and record a conservative world AABB per tile.
-    // The AABB is grown by the world-space half-diagonal of every member
-    // (rotation-invariant, so the quaternion does not matter), which makes a
-    // failed frustum plane test a guarantee that the tile is empty.
+    // into fixed-size tiles, and record a world AABB per tile: the union of
+    // each member's transformed geometry-AABB corners (expandInstanceAabb),
+    // i.e. already the tight content bound - a failed frustum plane test
+    // guarantees the tile is empty.
     //
     // --tile-size 0 keeps the pre-tile behaviour (index buckets, no tile
     // table) so the two culling strategies can be A/B benchmarked from the

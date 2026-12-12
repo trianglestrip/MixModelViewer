@@ -4516,3 +4516,20 @@ self-referential):
 Validate with the drawn source: occlusion_walls_proxy double PASS
 (120,000/119,999), S1_Combined double PASS (140,105/140,104). Fps is unchanged
 within noise. Gates 15/15.
+
+## 123. 2026-12-13: content-AABB priority - no headroom (not implemented)
+
+The recommendation was to store a tight content AABB per tile in addition to
+an expanded cull AABB and use the tight one for the projected-area priority.
+Inspecting the current converter (`converter_tile.cpp`) shows the stored
+`TileRecord` AABB is already the union of every member's transformed
+geometry-AABB corners (`expandInstanceAabb` transforms the 8 corners of the
+local geometry box, round 28) - there is no half-diagonal inflation left to
+remove, so a "content AABB" would be the same values.
+
+The remaining over-estimate is empty space *inside* that box (a sparse tile's
+projected rectangle), which the per-tile occlusion proxies already address
+(8 sub-boxes, section 20), and whose finer 4x4x4 variant measured no gain
+(section 63). Implementing a second AABB would add a format section, converter
+work and scheduler state for zero measured difference, so it was not done; the
+stale comment claiming a half-diagonal expansion was corrected instead.
