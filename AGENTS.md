@@ -840,6 +840,13 @@ use the Visual Studio generator.
   开启 40/136；加驱逐保护后两者均 40/136。离屏 fps 在同配置下 80–295 波动，
   不做 fps 结论。门禁 12/12。
 
+- 第 98 轮：实例加载顺序改为 O(T) 走调度顺序；后台排序负结果（2026-12-12，
+  `BENCHMARK §111`）。先实现 Taskflow 后台排序 + 次帧消费，实测运动帧无收益
+  （活跃集每帧变化，结果不匹配、仍走同步回退），已回退。改为直接按
+  `scheduler->tileOrder()` 两趟（Hi-Z 可见优先）构建加载顺序，O(T)、无排序。
+  证据（stress_tinytiles 运动，profile）：同步排序 0.5272 → **0.1451 ms/帧**
+  （−73%）；静态帧保持 0.1331（缓存）。门禁 12/12、哈希不变。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

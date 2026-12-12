@@ -595,6 +595,14 @@ void Pipeline::setTileLoadPriority(const std::vector<float>* priorities)
         _tileLoadPriority.clear();
 }
 
+void Pipeline::setTileLoadOrder(const std::vector<uint32_t>* order)
+{
+    if (order && !order->empty())
+        _tileLoadOrder = *order;
+    else
+        _tileLoadOrder.clear();
+}
+
 bool Pipeline::tileInstanceChunksResident(uint32_t tile) const
 {
     if (_instResidency.chunkCount == 0 || _instResidency.chunkSize == 0 ||
@@ -1139,32 +1147,54 @@ void Pipeline::ensureFrameResidency(osg::GLExtensions* g,
                 }
                 else
                 {
-                    // Precompute the keys once: the comparator then compares
-                    // plain fields instead of recomputing distance/visibility
-                    // on every one of the O(T log T) comparisons.
-                    struct TileKey { float prio; int32_t visible; float d2; uint32_t tile; };
-                    std::vector<TileKey> keys(activeTiles.size());
-                    const bool hasPrio = _tileLoadPriority.size() >= _tileSrcCount;
-                    const bool hasMask = _lastTileVisibleMask.size() == _tileSrcCount;
-                    for (size_t i = 0; i < activeTiles.size(); ++i)
+                    // Walk the scheduler's priority order instead of
+                    // re-sorting: O(T) with no key build and no sort. Hi-Z
+                    // visibility splits it into two passes (visible first),
+                    // the same primary order the sort used.
+                    const bool canWalk = _tileLoadOrder.size() >= _tileSrcCount;
+                    if (canWalk)
                     {
-                        const uint32_t t = activeTiles[i];
-                        const auto& tr = _tileSrc[t];
-                        const float cx=(tr.minAabb[0]+tr.maxAabb[0])*0.5f, cy=(tr.minAabb[1]+tr.maxAabb[1])*0.5f, cz=(tr.minAabb[2]+tr.maxAabb[2])*0.5f;
-                        const float dx=cx-cameraPos[0], dy=cy-cameraPos[1], dz=cz-cameraPos[2];
-                        keys[i] = TileKey{ hasPrio ? _tileLoadPriority[t] : 0.0f,
-                                           hasMask ? (_lastTileVisibleMask[t] ? 0 : 1) : 1,
-                                           dx*dx+dy*dy+dz*dz, t };
+                        const bool hasMask = _lastTileVisibleMask.size() == _tileSrcCount;
+                        activeTiles.clear();
+                        for (int pass = 0; pass < 2; ++pass)
+                        {
+                            for (uint32_t t : _tileLoadOrder)
+                            {
+                                if (t >= _tileSrcCount || !tileActivation[t]) continue;
+                                const bool vis = !hasMask || _lastTileVisibleMask[t] != 0;
+                                if ((pass == 0) != vis) continue;
+                                activeTiles.push_back(t);
+                            }
+                            if (!hasMask) break; // single pass without a mask
+                        }
                     }
-                    parallelSort(keys.begin(), keys.end(), [](const TileKey& a, const TileKey& b){
-                        if (a.prio != b.prio) return a.prio > b.prio;
-                        if (a.visible != b.visible) return a.visible < b.visible;
-                        if (a.d2 != b.d2) return a.d2 < b.d2;
-                        return a.tile < b.tile;
-                    }, 8192);
-                    for (size_t i = 0; i < keys.size(); ++i) activeTiles[i] = keys[i].tile;
+                    else
+                    {
+                        // No scheduler order yet: precompute the keys once and
+                        // sort (the comparator then compares plain fields).
+                        struct TileKey { float prio; int32_t visible; float d2; uint32_t tile; };
+                        std::vector<TileKey> keys(activeTiles.size());
+                        const bool hasPrio = _tileLoadPriority.size() >= _tileSrcCount;
+                        const bool hasMask = _lastTileVisibleMask.size() == _tileSrcCount;
+                        for (size_t i = 0; i < activeTiles.size(); ++i)
+                        {
+                            const uint32_t t = activeTiles[i];
+                            const auto& tr = _tileSrc[t];
+                            const float cx=(tr.minAabb[0]+tr.maxAabb[0])*0.5f, cy=(tr.minAabb[1]+tr.maxAabb[1])*0.5f, cz=(tr.minAabb[2]+tr.maxAabb[2])*0.5f;
+                            const float dx=cx-cameraPos[0], dy=cy-cameraPos[1], dz=cz-cameraPos[2];
+                            keys[i] = TileKey{ hasPrio ? _tileLoadPriority[t] : 0.0f,
+                                               hasMask ? (_lastTileVisibleMask[t] ? 0 : 1) : 1,
+                                               dx*dx+dy*dy+dz*dz, t };
+                        }
+                        parallelSort(keys.begin(), keys.end(), [](const TileKey& a, const TileKey& b){
+                            if (a.prio != b.prio) return a.prio > b.prio;
+                            if (a.visible != b.visible) return a.visible < b.visible;
+                            if (a.d2 != b.d2) return a.d2 < b.d2;
+                            return a.tile < b.tile;
+                        }, 8192);
+                        for (size_t i = 0; i < keys.size(); ++i) activeTiles[i] = keys[i].tile;
+                    }
                 }
-                _instSortOrder = activeTiles;
                 _instSortActivation.assign(tileActivation.begin(),
                                            tileActivation.begin() + cmpTiles);
                 _instSortMask = _lastTileVisibleMask;

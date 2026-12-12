@@ -214,6 +214,9 @@ public:
     // frustum). Shared with the renderer so instance chunk loading can follow
     // the same order the scheduler used to pick tiles.
     const std::vector<float>& tilePriorities() const { return _tilePriority; }
+    // Current priority order (highest first): the residency manager walks it
+    // instead of re-sorting the active set.
+    const std::vector<uint32_t>& tileOrder() const { return _tileOrder; }
 
 private:
     const fvm::Model& _model;

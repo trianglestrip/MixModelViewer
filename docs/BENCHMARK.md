@@ -4148,3 +4148,36 @@ Evidence (S1_Combined, windowed/offscreen, pinned `--hard-max-active
 No fps claim: offscreen fps on this machine swings 80-295 between identical
 runs. The effect is bounded by the cap - at a very tight cap the pre-pass
 decides which tiles fill it, not how many.
+
+## 111. 2026-12-12: instance load order walks the scheduler order (background sort reverted)
+
+The instance-chunk load order re-sorted the active tiles every frame
+(priority, Hi-Z visibility, distance). The scheduler already produces exactly
+that order (`tileOrder`, highest priority first) and the viewer already hands
+it the priorities, so the residency manager now walks the order in O(T) - two
+passes to keep Hi-Z-visible tiles first - instead of building keys and sorting:
+
+```
+for pass in {visible, hidden}:
+    for t in tileOrder:
+        if active[t] and visibility(t) == pass: order.push(t)
+```
+
+A double-buffered background sort (sort on a Taskflow worker, consume next
+frame) was implemented first and measured no gain: under camera motion the
+active set changes every frame, so the finished order almost never matches the
+current set and the synchronous fallback ran anyway. It was reverted; the
+O(T) walk has no staleness, no thread and no fallback.
+
+Evidence (`stress_tinytiles.fvm`, offscreen, `--motion-test`, 3 s,
+`--profile-log`, inst_sort zone per frame):
+
+| variant | inst_sort |
+|---|---:|
+| full sort (before the cache) | 1.2676 ms |
+| cached sort, static camera | 0.1331 ms |
+| synchronous sort under motion | 0.5272 ms |
+| background double-buffer under motion | 0.8699 ms (no gain - reverted) |
+| **O(T) order walk under motion** | **0.1451 ms (-73% vs the sync sort)** |
+
+Gates 12/12, frame hash unchanged.

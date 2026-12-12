@@ -916,6 +916,7 @@ void viewer::ViewerApp::run()
                 // Cross-module residency priority: instance chunk loading
                 // follows the scheduler's tile order (screen priority).
                 pipeline->setTileLoadPriority(&scheduler->tilePriorities());
+                pipeline->setTileLoadOrder(&scheduler->tileOrder());
                 pipeline->render(g, viewProj, frustum, &eyePos.x, activation,
                                  width, height, pbr);
             }

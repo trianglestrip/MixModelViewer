@@ -767,6 +767,9 @@ public:
     // HiZ-visible/eye-distance heuristic. Copied; the caller may reuse its
     // buffer.
     void setTileLoadPriority(const std::vector<float>* priorities);
+    // Scheduler priority order (highest first). When set, the instance-chunk
+    // load order walks it in O(T) instead of sorting the active set.
+    void setTileLoadOrder(const std::vector<uint32_t>* order);
     void setInstancePoolSlots(uint32_t slots); // 0 = all
     void configureInstanceResidency(uint32_t chunkSize, uint32_t maxSlots);
     // Residency fact for the scheduler's IO cost term: true when every
@@ -811,6 +814,7 @@ private:
     void flushDeferredUpload(osg::GLExtensions* g, bool* changed);
     // External tile load priority (see setTileLoadPriority).
     std::vector<float> _tileLoadPriority;
+    std::vector<uint32_t> _tileLoadOrder; // scheduler order, highest priority first
 
 public:
     struct GeometryResidencyManager {
