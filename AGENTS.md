@@ -969,7 +969,6 @@ use the Visual Studio generator.
   fps 34.5→36.8；fit 视角走同一路径，差异在噪声内。门禁 15/15。
 
 ## 7. Git workflow
-## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
 - HTTPS push can fail with `send-pack: unexpected disconnect`; fall back to
