@@ -4603,3 +4603,23 @@ priority order. The velocity ranking was reverted (the hit counter and its
 `prefetchHits=` telemetry stay for future measurements). This matches the
 earlier assessment that predictive prefetch is the lowest-value item on the
 list - mmap page faults are cheap and the touched pages stay resident.
+
+## 127. 2026-12-13: parallel priority pass (no gain, reverted)
+
+The per-tile priority computation is the O(T) heavy part at million-tile
+scale, and every iteration writes disjoint entries, so it was parallelized
+across the shared Taskflow executor (chunk per worker). Measured on
+`stress_10m_t8.fvm` (1.25M tiles, interior view, `--motion-test`, 2 s, `sched`
+zone per frame):
+
+| variant | sched |
+|---|---:|
+| serial (before) | 3.915 ms |
+| parallel | 3.998 / 3.769 ms |
+| serial (after revert) | 4.484 ms |
+
+All within the run-to-run spread of this machine: the pass is memory-bandwidth
+bound (three arrays of 1.25M entries written per re-sort), so more threads do
+not help. The wrapper was reverted. Cutting this cost needs a structural
+change (hierarchical traversal that avoids visiting most tiles), not more
+parallelism.

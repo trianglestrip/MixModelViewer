@@ -974,6 +974,12 @@ use the Visual Studio generator.
   stress_310k 117–120 vs 117–120（噪声内）。排序已回退，命中计数与
   `prefetchHits=` 遥测保留。门禁 15/15。
 
+- 第 115 轮：并行优先级计算（无收益，已回退；2026-12-13，`BENCHMARK §127`）。
+  按 worker 分块并行计算每 tile 优先级，1.25M tiles interior 实测
+  sched 3.915（串行前）/ 3.998、3.769（并行）/ 4.484（回退后），全在噪声内：
+  该 pass 受内存带宽限制（每次重排写三个 1.25M 数组）。已回退。
+  结论：百万 tile 的成本需要结构化方案（层级遍历少访问 tile），而不是并行。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
