@@ -40,11 +40,17 @@ void ViewerApp::updateCullState(const fvm::Model& m) {
     const uint16_t hf = m.header().flags;
     const bool unified = (hf & fvm::kFlagWindingUnified) != 0;
     const bool mirrored = (hf & fvm::kFlagHasMirrored) != 0;
-    const bool noBackface = !features.is(viewer::Feature::BackfaceCulling);
-    backfaceCulling = unified && !mirrored && !noBackface;
-    const char* reason = noBackface ? "cli-disabled"
+    // A model whose every geometry is watertight cannot have single-sided
+    // faces, so culling is safe even though the global default is off. An
+    // explicit --backface/--no-backface wins.
+    const bool allClosed = (hf & fvm::kFlagAllClosed) != 0;
+    const bool autoBackface = allClosed && !features.backfaceExplicit;
+    const bool wantBackface = features.is(viewer::Feature::BackfaceCulling) || autoBackface;
+    backfaceCulling = unified && !mirrored && wantBackface;
+    const char* reason = !wantBackface ? "cli-disabled"
                        : !unified ? "legacy-file"
-                       : mirrored ? "mirrored-instances" : "winding-unified";
+                       : mirrored ? "mirrored-instances"
+                       : autoBackface ? "all-closed" : "winding-unified";
     ::glCullFace(GL_BACK);
     ::glFrontFace(GL_CCW);
     if (backfaceCulling) ::glEnable(GL_CULL_FACE);

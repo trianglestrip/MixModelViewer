@@ -80,6 +80,10 @@ enum HeaderFlags : uint16_t
     kFlagHasMirrored = 0x2,
     // The kSectionInstanceColor section is present.
     kFlagHasColors = 0x4,
+    // Every geometry is watertight (closed manifold). Backface culling is
+    // safe for such a model even when single-sided geometry would otherwise
+    // forbid it.
+    kFlagAllClosed = 0x8,
 };
 
 struct Header
@@ -440,6 +444,7 @@ struct GeometryBuild
     float min[3] = {0, 0, 0};
     float extent[3] = {1, 1, 1};
     int32_t materialIndex = -1; // source material index (converter only, not serialized)
+    bool closed = false;       // watertight mesh (converter only, drives a header flag)
     uint32_t materialId = 0;    // serialized into GeometryEntry.pad0
 };
  

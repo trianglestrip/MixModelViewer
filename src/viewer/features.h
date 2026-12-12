@@ -87,6 +87,9 @@ struct FeatureConfig
     int msaaSamples = 8;
     // SSAO sampling radius in world units (feature Ssao).
     float ssaoRadius = 0.6f;
+    // True when --backface/--no-backface was given: an explicit choice wins
+    // over the automatic all-closed decision.
+    bool backfaceExplicit = false;
 
     FeatureConfig()
     {
@@ -150,6 +153,7 @@ inline bool tryParseFeatureArg(int argc, char** argv, int& i, FeatureConfig& cfg
         if (!info.enableArg.empty() && arg == info.enableArg)
         {
             cfg.set(info.feature, true);
+            if (info.feature == Feature::BackfaceCulling) cfg.backfaceExplicit = true;
             // Re-enabling adaptive must also lift a previously pinned
             // budget, otherwise --fixed-budget --adaptive-budget would
             // silently stay pinned.
@@ -160,6 +164,7 @@ inline bool tryParseFeatureArg(int argc, char** argv, int& i, FeatureConfig& cfg
         if (!info.disableArg.empty() && arg == info.disableArg)
         {
             cfg.set(info.feature, false);
+            if (info.feature == Feature::BackfaceCulling) cfg.backfaceExplicit = true;
             if (info.feature == Feature::WorkingSetEviction)
                 cfg.maxActive = 0;
             if (info.feature == Feature::AdaptiveBudget)

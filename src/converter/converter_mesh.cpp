@@ -542,6 +542,7 @@ void finalizeMesh(RawMesh& dst, bool fixOrientation)
                 break;
             }
         }
+        dst.closed = closed;
         if (closed && fixOrientation)
         {
             double volume = 0.0;
@@ -776,6 +777,7 @@ static void dedupIndices(fvm::GeometryBuild* out)
 void quantizeMesh(const RawMesh& raw, fvm::GeometryBuild* out, bool dedupVerts)
 {
     out->name = raw.name;
+    out->closed = raw.closed;
     const size_t vertexCount = raw.positions.size() / 3;
     for (int c = 0; c < 3; ++c)
     {

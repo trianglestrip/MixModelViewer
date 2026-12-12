@@ -981,6 +981,14 @@ int main(int argc, char** argv)
     // instances flip the screen-space winding of the shared geometry.
     model.header.flags = fvm::kFlagWindingUnified;
     if (mirroredNodes > 0) model.header.flags |= fvm::kFlagHasMirrored;
+    // All-closed is a strong condition: every piece of every mesh is
+    // watertight, so backface culling can never reveal a hole.
+    {
+        bool allClosed = !model.geometries.empty();
+        for (const auto& g : model.geometries)
+            if (g.closed == false) { allClosed = false; break; }
+        if (allClosed) model.header.flags |= fvm::kFlagAllClosed;
+    }
     if (!model.colors.empty()) model.header.flags |= fvm::kFlagHasColors;
 
     if (!buildTiles(model, tileSize, autoTileSize, legacyMorton, executor))

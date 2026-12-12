@@ -33,6 +33,10 @@ struct RawMesh
     // culling based on the aggregated numbers, so they must be reported.
     size_t degenerate = 0;
     size_t flipped = 0;
+    // Watertight (every undirected edge appears exactly twice). Persisted as a
+    // header flag when every geometry of the model is closed, so the viewer
+    // can enable backface culling without guessing.
+    bool closed = false;
 };
 
 

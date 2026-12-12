@@ -260,7 +260,7 @@ def main():
             bc7_color = cm.group(1) if cm else None
             bc7_depth = dm.group(1) if dm else None
             bc7_ok = proc.returncode == 0 and pool is not None and \
-                bc7_depth == depths[0] and bc7_color == "0xd2054f439299b68e"
+                bc7_depth == depths[0] and bc7_color == "0x6cf19c189c37887d"
         report("textured-convert (BC7 mode 6)", bc7_ok,
                f" (depth {bc7_depth} color {bc7_color})")
 

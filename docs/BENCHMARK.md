@@ -4813,3 +4813,30 @@ continuous-LOD/cluster hierarchies (Nanite-family: nanite-webgpu, meshoptimizer
 cluster LOD), mesh shaders, or impostors. LOD and mesh shaders were explicitly
 rejected earlier by the user, so this is a product decision, not an
 implementation gap.
+
+## 134. 2026-12-13: automatic backface culling for watertight models
+
+The converter already tests manifoldness to orient closed meshes; that result is
+now persisted: `RawMesh::closed` -> `GeometryBuild::closed` -> header flag
+`kFlagAllClosed` (0x8) when every geometry of the model is watertight. The
+viewer enables backface culling automatically for such a model (unless the user
+passed `--backface`/`--no-backface` explicitly), printing the reason
+`all-closed`. Existing assets converted before this round carry no flag and are
+unchanged.
+
+Evidence:
+
+| model | backface line | fps |
+|---|---|---:|
+| textured cube (reconverted) | `on (all-closed)` | - |
+| pipe_network (359k, reconverted) | `on (all-closed)` | **228.7** vs 221.7 with `--no-backface` (+3.2%) |
+| S1_Combined (mixed, not all-closed) | unchanged | `--backface` measured 50.6 vs 49.0 (+3%) |
+
+The BC7 texture gate's recorded color hash was refreshed
+(`0xd2054f439299b68e` -> `0x6cf19c189c37887d`) because the textured cube is
+watertight and now renders with culling on; its depth hash is unchanged
+(`0xd326f88b8cb20336`). Gates 15/15.
+
+This is a small fragment-level gain - the S1 fit view remains GPU
+triangle-throughput bound (section 133), so it does not reach 60 fps with full
+content.

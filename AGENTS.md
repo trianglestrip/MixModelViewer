@@ -1050,6 +1050,14 @@ use the Visual Studio generator.
   1M 4→18–19 次，fps/p99 无改善（1M 略差）。PID 保留在环境开关后，阈值律仍是
   默认，文档记录不采用。门禁 15/15。
 
+- 第 125 轮：水密模型自动背面剔除（2026-12-13，`BENCHMARK §134`）。
+  `RawMesh::closed`（finalizeMesh 的流形检查结果）持久化为
+  `kFlagAllClosed`（全几何水密时），viewer 对这类模型自动开启背面剔除
+  （显式 --backface/--no-backface 优先），打印 `all-closed`。证据：
+  立方体与 pipe_network(359k) 均 `on (all-closed)`，后者 228.7 vs 221.7 fps
+  （+3.2%）；S1 混合模型不变（手动 `--backface` +3%）。BC7 门禁颜色常数随之
+  刷新（深度不变）。门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
