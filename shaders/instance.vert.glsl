@@ -53,7 +53,7 @@ struct MaterialRecord {
     uint textureId;
     uint uvSet;
     uint flags;
-    uint reserved;
+    uint normalTextureId;
     vec2 uvOffset;
     vec2 uvScale;
 };
@@ -133,6 +133,7 @@ flat out uint vTriColorCount;
 out vec2 vUv;
 flat out uint vTextureId;   // 0 = no texture (material default)
 flat out uint vTexturePool; // which texture array: 0 = RGBA8, 1 = compressed
+flat out uint vNormalTextureId; // normal map entry (0 = none)
 out vec4 vClip;
 out vec4 vPrevClip;
 flat out float vRoughness;
@@ -275,12 +276,14 @@ void main()
     }
     vTextureId = 0u;
     vTexturePool = 0u;
+    vNormalTextureId = 0u;
     vUv = aUv;
     if (uHasMaterials && geom.materialId > 0u && geom.materialId < materials.length()) {
         MaterialRecord mat = materials[geom.materialId];
         const float materialAlpha = vTriColorCount > 0u ? 1.0 : mat.baseColor.a;
         color = vec4(srgbToLinear(mat.baseColor.rgb), instanceAlpha * materialAlpha);
         vTextureId = mat.textureId;
+        vNormalTextureId = mat.normalTextureId;
         // flags bit 0 selects the texture array (0 = RGBA8, 1 = compressed).
         vTexturePool = mat.flags & 1u;
         // Per-texture UV transform (tiling / atlas sub-rect).

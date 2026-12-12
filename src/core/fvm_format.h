@@ -198,7 +198,9 @@ struct MaterialRecord
     uint32_t textureId = 0; // index into the texture table; 0 = none
     uint32_t uvSet = 0;     // which UV set the sampler uses
     uint32_t flags = 0;
-    uint32_t reserved = 0;
+    // Normal map, an index into the same texture table (0 = none). Sampled
+    // with the material UV transform and used to perturb the shading normal.
+    uint32_t normalTextureId = 0;
     // Per-texture UV transform: uv' = uv * uvScale + uvOffset (tiling /
     // atlas sub-rect). Identity by default.
     float uvOffset[2] = {0.0f, 0.0f};

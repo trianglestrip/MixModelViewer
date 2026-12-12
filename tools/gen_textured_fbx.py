@@ -67,6 +67,8 @@ def main():
     parser.add_argument("--size", type=int, default=8, help="texture size (px)")
     parser.add_argument("--uv-set", type=int, default=0,
                         help="UV set the texture samples (0 or 1)")
+    parser.add_argument("--normal", action="store_true",
+                        help="add a constant-tilt normal map to the material")
     parser.add_argument("--alpha", type=float, default=1.0,
                         help="material alpha (<1 writes a TransparentColor)")
     args = parser.parse_args()
@@ -101,8 +103,9 @@ def main():
     parts.append('\tObjectType: "Geometry" {\n\t\tCount: 1\n\t}\n')
     parts.append('\tObjectType: "Model" {\n\t\tCount: 1\n\t}\n')
     parts.append('\tObjectType: "Material" {\n\t\tCount: 1\n\t}\n')
-    parts.append('\tObjectType: "Texture" {\n\t\tCount: 1\n\t}\n')
-    parts.append('\tObjectType: "Video" {\n\t\tCount: 1\n\t}\n}\n')
+    want_normal = args.normal
+    parts.append('\tObjectType: "Texture" {\n\t\tCount: %d\n\t}\n' % (2 if want_normal else 1))
+    parts.append('\tObjectType: "Video" {\n\t\tCount: %d\n\t}\n}\n' % (2 if want_normal else 1))
     parts.append("Objects:  {\n")
 
     # Ids: Geometry 1, Model 2, Material 3, Texture 4, Video 5.
@@ -181,6 +184,27 @@ def main():
     parts.append('\t\tRelativeFilename: "%s"\n' % png_name)
     parts.append("\t}\n")
 
+    if want_normal:
+        # Constant-tilt tangent-space normal map: a flat surface lit by it is
+        # clearly different from the geometric normal, which makes the A/B
+        # unambiguous.
+        nsz = max(2, args.size)
+        npx = bytearray()
+        for _ in range(nsz * nsz):
+            npx.extend((196, 128, 255, 255))  # normalized (0.54, 0, 0.84)
+        write_png(output.with_name("normal.png"), nsz, nsz, bytes(npx))
+        parts.append('\tTexture: 6, "Texture::Normal", "" {\n')
+        parts.append("\t\tType: \"TextureVideoClip\"\n\t\tVersion: 202\n")
+        parts.append('\t\tTextureName: "Texture::Normal"\n')
+        parts.append('\t\tMedia: "Video::Normal"\n')
+        parts.append('\t\tFileName: "normal.png"\n')
+        parts.append('\t\tRelativeFilename: "normal.png"\n')
+        parts.append("\t}\n")
+        parts.append('\tVideo: 7, "Video::Normal", "Clip" {\n')
+        parts.append("\t\tType: \"Clip\"\n")
+        parts.append('\t\tRelativeFilename: "normal.png"\n')
+        parts.append("\t}\n")
+
     parts.append('\tVideo: 5, "Video::Checker", "Clip" {\n')
     parts.append("\t\tType: \"Clip\"\n")
     parts.append('\t\tRelativeFilename: "%s"\n' % png_name)
@@ -198,6 +222,9 @@ def main():
     parts.append('\tC: "OO",3,2\n')            # Material -> Model
     parts.append('\tC: "OO",5,4\n')            # Video -> Texture
     parts.append('\tC: "OP",4,3, "DiffuseColor"\n')  # Texture -> Material map
+    if want_normal:
+        parts.append('\tC: "OO",7,6\n')                 # Video -> Texture
+        parts.append('\tC: "OP",6,3, "NormalMap"\n')    # Texture -> Material normal
     parts.append("}\n")
 
     output.write_text("".join(parts), encoding="ascii")

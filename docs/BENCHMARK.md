@@ -4196,3 +4196,27 @@ overlap cannot pay off for a set that changes every frame. The walk stays the
 default; the flag exists so the experiment is reproducible.
 
 Gates 12/12, frame hash unchanged.
+
+## 112. 2026-12-12: normal-map textures (material normalTextureId)
+
+The texture pipeline previously read only the base-color/diffuse map.
+`MaterialRecord.reserved` is now `normalTextureId` (same texture table and
+pools), the converter resolves `ufbx_material.pbr.normal_map.texture`, and the
+fragment stage samples it with the material's UV transform, decoding the
+tangent-space normal and rotating it into world space with a derivative-based
+cotangent frame (the FVM carries no tangents). Evicted entries fall back to
+the geometric normal exactly like the base color falls back to the flat color.
+The texture LRU touch also follows normal maps so they are not evicted while
+their base color stays resident.
+
+Evidence (`tools/gen_textured_fbx.py --size 16 [--normal]`, 64x64 cube):
+
+| build | texture entries | depth-hash | color-hash |
+|---|---:|---|---|
+| base color only | 2 | `0xd326f88b8cb20336` | `0x4d1917bc15c5c0a8` (16px) / `0xf739266a87724b7b` (64px) |
+| + normal map | 3 | `0xd326f88b8cb20336` | **`0xce9b727b6d09f37a`** |
+
+Depth is unchanged (normals do not move geometry); the color changes because
+the perturbed normal changes the lighting. New gate `textured-normal-map`
+requires the different color, the equal depth and 3 texture entries; gates are
+now **13/13**.

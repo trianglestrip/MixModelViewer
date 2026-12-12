@@ -853,6 +853,14 @@ use the Visual Studio generator.
   默认 0.1453 / 0.1478 ms，`--async-inst-sort` **1.2181 ms**（活跃集每帧变化，
   后台结果不匹配、同步回退照常执行）。开关保留以便复现实验，文档记录负结果。
 
+- 第 100 轮：法线贴图（2026-12-12，`BENCHMARK §112`）。`MaterialRecord.reserved`
+  → `normalTextureId`（同一纹理表/池）；转换器解析
+  `ufbx_material.pbr.normal_map.texture`；片元着色器用材质 UV 变换采样，
+  以导数余切基（FVM 无切线）把切线空间法线转到世界空间；纹理 LRU touch 同时
+  跟踪法线贴图。证据：64x64 立方体，带法线贴图 textureEntries=2→3、深度哈希
+  不变、颜色哈希 `0xf739266a87724b7b` → `0xce9b727b6d09f37a`。新增门禁
+  `textured-normal-map`；门禁 **13/13**。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

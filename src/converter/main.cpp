@@ -42,6 +42,7 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <tuple>
 #include <numeric>
 #include <string>
 #include <unordered_map>
@@ -609,6 +610,7 @@ int main(int argc, char** argv)
     // external files; identical pixel content is deduplicated so a texture
     // referenced by several materials is uploaded once.
     std::vector<uint32_t> materialTexture(scene->materials.count, 0);
+    std::vector<uint32_t> materialNormalTexture(scene->materials.count, 0);
     {
         FVM_SCOPED_TIMER("textures");
         // Entry 0 is the reserved "no texture" record; it is only materialized
@@ -793,8 +795,11 @@ int main(int argc, char** argv)
             if (!mat) continue;
             const ufbx_texture* tex = mat->pbr.base_color.texture;
             if (!tex) tex = mat->fbx.diffuse_color.texture;
-            if (!tex) continue;
-            materialTexture[mi] = resolveTexture(tex);
+            if (tex) materialTexture[mi] = resolveTexture(tex);
+            // Normal map (same texture table/pool): perturbed shading in the
+            // fragment stage. Base color is optional; either map can exist.
+            if (const ufbx_texture* ntex = mat->pbr.normal_map.texture)
+                materialNormalTexture[mi] = resolveTexture(ntex);
         }
         size_t bc1Entries = 0, bc7Entries = 0;
         for (const auto& rec : model.textures)
@@ -814,17 +819,21 @@ int main(int argc, char** argv)
     // material. The source ufbx material index on each geometry selects the
     // texture; the face color remains the base tint.
     {
-        std::map<std::pair<uint32_t, uint32_t>, uint32_t> keyToMaterial;
-        keyToMaterial[{0xffffffffu, 0u}] = 0; // default (white, untextured)
+        std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t> keyToMaterial;
+        keyToMaterial[{0xffffffffu, 0u, 0u}] = 0; // default (white, untextured)
         model.materials.push_back(fvm::MaterialRecord{});
         for (auto& g : model.geometries)
         {
             const uint32_t c = g.triColors.empty() ? 0xffffffffu : g.triColors[0];
             uint32_t textureId = 0;
+            uint32_t normalTextureId = 0;
             if (g.materialIndex >= 0 &&
                 static_cast<size_t>(g.materialIndex) < materialTexture.size())
+            {
                 textureId = materialTexture[g.materialIndex];
-            const auto key = std::make_pair(c, textureId);
+                normalTextureId = materialNormalTexture[g.materialIndex];
+            }
+            const auto key = std::make_tuple(c, textureId, normalTextureId);
             auto it = keyToMaterial.find(key);
             if (it == keyToMaterial.end())
             {
@@ -834,6 +843,7 @@ int main(int argc, char** argv)
                 m.baseColor[2] = static_cast<float>((c >> 16) & 0xffu) / 255.0f;
                 m.baseColor[3] = static_cast<float>((c >> 24) & 0xffu) / 255.0f;
                 m.textureId = textureId;
+                m.normalTextureId = normalTextureId;
                 it = keyToMaterial.emplace(
                     key, static_cast<uint32_t>(model.materials.size())).first;
                 model.materials.push_back(m);

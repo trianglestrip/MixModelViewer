@@ -264,6 +264,32 @@ def main():
         report("textured-convert (BC7 mode 6)", bc7_ok,
                f" (depth {bc7_depth} color {bc7_color})")
 
+        # 2e-1c) Normal map: the same cube with a normal map must shade
+        #        differently (material.normalTextureId is sampled and perturbs
+        #        the shading normal) while the depth image stays equal.
+        nrm_fbx = tmp / "textured_nrm.fbx"
+        nrm_fvm = tmp / "textured_nrm.fvm"
+        subprocess.run([sys.executable, str(gen), str(nrm_fbx),
+                        "--size", "64", "--normal"],
+                       capture_output=True, text=True, timeout=120)
+        conv = subprocess.run([str(conv_exe), str(nrm_fbx), str(nrm_fvm)],
+                              capture_output=True, text=True, timeout=120)
+        nrm_ok = False
+        nrm_color = nrm_depth = None
+        if conv.returncode == 0 and nrm_fvm.exists():
+            proc = run([str(nrm_fvm), "--benchmark", "1", "--no-hud", "--frame-hash"])
+            cm = re.search(r"color-hash=(0x[0-9a-f]+)", proc.stdout)
+            dm = re.search(r"depth-hash=(0x[0-9a-f]+)", proc.stdout)
+            tex = re.search(r"\[tex\].*textureEntries=(\d+)", proc.stdout)
+            nrm_color = cm.group(1) if cm else None
+            nrm_depth = dm.group(1) if dm else None
+            base = hashes[0] if hashes else None
+            nrm_ok = proc.returncode == 0 and nrm_color is not None and \
+                nrm_color != base and nrm_depth == depths[0] and \
+                tex is not None and tex.group(1) == "3"
+        report("textured-normal-map", nrm_ok,
+               f" (color {nrm_color} vs base {hashes[0] if hashes else None}, depth {nrm_depth})")
+
         # 2e-2) Exact box selection: the rectangle pick must agree with the
         #       point pick on a single pixel. Uses the textured cube (convex,
         #       no shared edges) generated above.

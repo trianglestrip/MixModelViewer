@@ -9,6 +9,7 @@ flat in uint vTriColorCount;
 in vec2 vUv;
 flat in uint vTextureId;   // 0 = no texture
 flat in uint vTexturePool; // 0 = RGBA8 array, 1 = compressed array
+flat in uint vNormalTextureId; // normal map entry (0 = none)
 in vec4 vClip;
 in vec4 vPrevClip;
 flat in float vRoughness;
@@ -219,6 +220,39 @@ void main()
                 baseColor = tex.rgb;
                 alpha *= tex.a;
             }
+        }
+    }
+    // Normal mapping: sample the material's normal map (same pools/page
+    // tables as base color), decode [0,1] -> [-1,1] and rotate it into world
+    // space with a derivative-based cotangent frame (the FVM carries no
+    // tangents). Skipped for evicted entries, matching the base-color
+    // fallback.
+    if (uHasTextures && vNormalTextureId != 0u)
+    {
+        uint layer = 0xFFFFFFFFu;
+        const bool pool0 = vTexturePool == 0u;
+        if (pool0 && vNormalTextureId < texturePage0.length())
+            layer = texturePage0[vNormalTextureId];
+        else if (!pool0 && vNormalTextureId < texturePage1.length())
+            layer = texturePage1[vNormalTextureId];
+        if (layer != 0xFFFFFFFFu)
+        {
+            const vec4 texN = pool0
+                ? texture(uTextures0, vec3(vUv, float(layer)))
+                : texture(uTextures1, vec3(vUv, float(layer)));
+            vec3 nTex = texN.xyz * 2.0 - 1.0;
+            // Cotangent frame (Christian Schueler): solve for T, B in the
+            // plane using the world-position and UV derivatives.
+            const vec3 dp1 = dFdx(vWorldPos);
+            const vec3 dp2 = dFdy(vWorldPos);
+            const vec2 duv1 = dFdx(vUv);
+            const vec2 duv2 = dFdy(vUv);
+            const vec3 dp2perp = cross(dp2, N);
+            const vec3 dp1perp = cross(N, dp1);
+            vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+            vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+            const float invmax = inversesqrt(max(dot(T, T), dot(B, B)));
+            N = normalize(mat3(T * invmax, B * invmax, N) * nTex);
         }
     }
     vec3 albedo = max(baseColor, vec3(0.02));

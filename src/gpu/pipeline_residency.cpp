@@ -1289,9 +1289,15 @@ void Pipeline::ensureFrameResidency(osg::GLExtensions* g,
                             if (gid >= _buffers.geometryCount) continue;
                             const uint32_t mid = _model.geometry(gid).materialId;
                             if (mid == 0 || mid >= _model.materialCount()) continue;
-                            const uint32_t tid = _model.materialData()[mid].textureId;
-                            if (tid == 0 || tid >= _buffers.textureCount) continue;
-                            list.push_back(tid);
+                            const auto& mrec = _model.materialData()[mid];
+                            const uint32_t tid = mrec.textureId;
+                            if (tid != 0 && tid < _buffers.textureCount)
+                                list.push_back(tid);
+                            // Normal maps share the pool: touch them too or
+                            // they get evicted while the base color stays.
+                            const uint32_t nid = mrec.normalTextureId;
+                            if (nid != 0 && nid < _buffers.textureCount)
+                                list.push_back(nid);
                         }
                         std::sort(list.begin(), list.end());
                         list.erase(std::unique(list.begin(), list.end()), list.end());
