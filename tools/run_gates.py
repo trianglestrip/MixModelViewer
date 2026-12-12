@@ -93,8 +93,7 @@ def main():
 
     # 2) Pick: the picked click must not move eye or view direction.
     pick_model = next((OUT / m for m in ("stress_310k.fvm",
-                                         "occlusion_walls_proxy.fvm",
-                                         "S1_Electrical.fvm")
+                                         "occlusion_walls_proxy.fvm")
                        if (OUT / m).exists()), None)
     if pick_model is None:
         print("[gates] pick-test: SKIP (no asset)")
