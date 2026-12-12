@@ -843,6 +843,16 @@ public:
     };
     struct GeomChunkInfo { uint32_t firstGeom=0; uint32_t geomCount=0; uint32_t vertexStart=0; uint32_t vertexCount=0; uint32_t indexStart=0; uint32_t indexCount=0; uint32_t edgeStart=0; uint32_t edgeCount=0; };
     std::vector<GeomChunkInfo> _geomChunks;
+    // Instance-load order cache: the priority sort of the active tiles costs
+    // ~1.3 ms at 77.5k tiles and its inputs (activation set, Hi-Z mask,
+    // scheduler priority, eye) are static while the camera rests. Reused
+    // only when all four inputs are byte-identical to the last sort.
+    std::vector<uint32_t> _instSortOrder;
+    std::vector<uint8_t> _instSortActivation;
+    std::vector<uint8_t> _instSortMask;
+    std::vector<float> _instSortPriority;
+    float _instSortEye[3] = {1e30f, 1e30f, 1e30f};
+    bool _instSortValid = false;
     std::vector<GeometryRecord> _geomRecordsOrig;
     // Per-tile unique geometry chunk ids, precomputed once by
     // configureGeometrySlab. ensureGeometryForActive then costs

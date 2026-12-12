@@ -1082,6 +1082,32 @@ void Pipeline::ensureFrameResidency(osg::GLExtensions* g,
             activeTiles.reserve(tileActivation.size());
             for (size_t t = 0; t < tileActivation.size() && t < _tileSrcCount; ++t)
                 if (tileActivation[t]) activeTiles.push_back((uint32_t)t);
+            // Reuse the last order when every sort input is unchanged: the
+            // camera rests, the activation set is stable and neither the Hi-Z
+            // mask nor the scheduler priority moved. Byte compares are O(T)
+            // and far cheaper than the O(T log T) sort.
+            const size_t cmpTiles = std::min<size_t>(tileActivation.size(), _tileSrcCount);
+            const bool sameEye =
+                std::fabs(cameraPos[0] - _instSortEye[0]) +
+                std::fabs(cameraPos[1] - _instSortEye[1]) +
+                std::fabs(cameraPos[2] - _instSortEye[2]) < 1e-3f;
+            const bool sameInputs = _instSortValid && sameEye &&
+                _instSortActivation.size() == cmpTiles &&
+                std::memcmp(_instSortActivation.data(), tileActivation.data(), cmpTiles) == 0 &&
+                _instSortMask.size() == _lastTileVisibleMask.size() &&
+                (_instSortMask.empty() ||
+                 std::memcmp(_instSortMask.data(), _lastTileVisibleMask.data(),
+                             _instSortMask.size() * sizeof(uint8_t)) == 0) &&
+                _instSortPriority.size() == _tileLoadPriority.size() &&
+                (_instSortPriority.empty() ||
+                 std::memcmp(_instSortPriority.data(), _tileLoadPriority.data(),
+                             _instSortPriority.size() * sizeof(float)) == 0) &&
+                _instSortOrder.size() == activeTiles.size();
+            if (sameInputs)
+            {
+                activeTiles = _instSortOrder;
+            }
+            else
             // Priority: the scheduler's screen priority when provided (it
             // already encodes frustum visibility and projected area), then
             // visible(active+HiZ visible), then nearer distance.
@@ -1138,6 +1164,15 @@ void Pipeline::ensureFrameResidency(osg::GLExtensions* g,
                     }, 8192);
                     for (size_t i = 0; i < keys.size(); ++i) activeTiles[i] = keys[i].tile;
                 }
+                _instSortOrder = activeTiles;
+                _instSortActivation.assign(tileActivation.begin(),
+                                           tileActivation.begin() + cmpTiles);
+                _instSortMask = _lastTileVisibleMask;
+                _instSortPriority = _tileLoadPriority;
+                _instSortEye[0] = cameraPos[0];
+                _instSortEye[1] = cameraPos[1];
+                _instSortEye[2] = cameraPos[2];
+                _instSortValid = true;
             }
             // Texture LRU follows tile priority: touch the texture entries of
             // active tiles from the LEAST to the MOST important, so the view's

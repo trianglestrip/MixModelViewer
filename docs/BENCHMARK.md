@@ -4097,3 +4097,24 @@ geometries, each independently chunkable. Measured above: the same terrain is
 1 chunk (115 MB, cannot be partially resident) whole, and 45 chunks under a
 2-slot cap after `--split-tris 200000`. No code change is planned for
 intra-geometry slab residency.
+
+## 108. 2026-12-12: instance-load order cache
+
+`ensureFrameResidency` re-sorted the active tiles every frame (priority, Hi-Z
+visibility, distance) even when nothing changed: 1.27 ms/frame at 77,500 tiles,
+about 17% of the CPU frame. The order is now reused when all four inputs are
+byte-identical to the last sort (activation set, Hi-Z mask, scheduler priority,
+eye position); byte compares are O(T), the sort is O(T log T).
+
+Evidence (`stress_tinytiles.fvm`, offscreen, 3 s, `--profile-log`):
+
+| zone | before | after |
+|---|---:|---:|
+| inst_sort | 1.2676 ms/frame | **0.1331 ms/frame** (-89%) |
+| sched | 0.1001 | 0.1053 |
+| render | 6.1276 | 6.0421 |
+| fps (offscreen) | 111.6 | 118.4 |
+
+The mask poll and the scheduler re-sort still invalidate the cache a few times
+per second, which is the remaining 0.13 ms. Rendering is unchanged: gates
+12/12, frame-hash `0x38b05ac9dc80f813`.

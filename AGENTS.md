@@ -823,6 +823,15 @@ use the Visual Studio generator.
   `BENCHMARK §95.1`。`TODO_REMAINING` 把 ASTC（硬件不暴露）、Present 尾部
   （平台同步）、单几何 submesh（按设计）标为 closed by constraint。
 
+- 第 95 轮：调度策略调研 + 实例加载排序缓存（2026-12-12，`BENCHMARK §108`，
+  `SCHEDULING §11`）。调研整理了 CesiumJS 3D Tiles（基础/skip/most-detailed
+  遍历、foveated SSE、移动期请求裁剪、loadSiblings、祖先回退、progressive
+  resolution）、SVT feedback、Hoppe 渐进网格等策略，并逐条映射到本仓库、
+  标注证据与风险（SCHEDULING §11）。首个落地项：`inst_sort` 在四个输入
+  （激活集/Hi-Z mask/调度优先级/眼位）逐字节不变时复用上次顺序。
+  实测（stress_tinytiles，离屏 3 s，profile）：`inst_sort` 1.2676 → **0.1331
+  ms/帧**（−89%），fps 111.6 → 118.4。其余为渲染噪声。门禁 12/12、哈希不变。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

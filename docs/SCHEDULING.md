@@ -199,6 +199,82 @@
 
 **已完成（2026-12-08）**：命令/计数布局扩展。`commandSsbo` 每槽从 `2G+1` 扩到 `3G+1`（`[2G+1..3G+1)` 为救援三角形），`countSsbo` 从 G 扩到 2G；`reset.comp.glsl` 按数组长度自动清零新段，`patchCmdBuf` 同步几何 slab 重映射。gates 6/6、frame-hash 不变。剩余：`uCommandBase/uCountBase` 着色器写入、救援列表 dispatch（pass 1 后、HZB 重建后）、第二次 MDI 与 gather 重跑。
 
+## 11. 调度策略调研（2026-12-12）
+
+来源分三类：成熟工业实现（CesiumJS 3D Tiles、Sparse Virtual Textures）、
+经典论文（Hoppe 的 view-dependent PM）、以及本仓库自己的测量与负结果。
+每行给出“我们对应什么 / 预期收益 / 风险 / 证据”。
+
+### 11.1 已有且已验证
+| 策略 | 对应实现 |
+|---|---|
+| 屏幕空间误差/面积优先 | P=f(V,A,D)，面积主键 + 中心次键 |
+| 遮挡引导排序（不丢弃） | Hi-Z mask 两趟 + rescue |
+| 帧预算反馈（AIMD） | BudgetController → 每帧预算 + sustained cost cap |
+| 成本加权预算 | 三角形成��� + 材质权重 |
+| 可见集驱逐 | 策略 B（屏内低优先级按尾部驱逐 + 30 帧冷却） |
+| 驻留/分页 | 实例 chunk 池 + 页表 LRU、几何 slab、纹理层 LRU |
+| 预测性预取 | `PrefetchVirtualMemory`（最多 8 个 tile 范围） |
+| 跳变检测 | JumpBurst |
+
+### 11.2 候选策略（按“证据强度 × 预期收益 / 风险”排序）
+
+1. **实例加载排序缓存（已实现）**：`inst_sort` 在 77.5k tiles 静态场景占
+   1.27 ms/帧（约 17% CPU）。四个输入（激活集、Hi-Z mask、调度优先级、眼位）
+   逐字节比较不变时复用上次顺序 → 实测 **1.27 → 0.13 ms**。
+   证据：`--profile-log`（stress_tinytiles）。风险低。
+2. **GPU 反馈的像素覆盖度**（来源：SVT feedback buffer / Cesium SSE）：
+   当前 A 用 tile AABB 的包围矩形，稀疏或斜视 tile 会被高估。让 GPU 把每 tile
+   实际可见像素数写回，下一帧作为优先级的面积项。
+   预期：排序更准（大空盒不再抢占）。风险中（回读/延迟一帧）。
+   证据：§58 4x4x4 代理盒实验无收益，说明 AABB 问题真实但不一定靠细分解决。
+3. **内容 AABB 代替 tile AABB**：FVM 的 TileRecord 是“实例半对角扩展后”的
+   包围盒，用于剔除是必需的，用于优先级偏大。可另存紧包围盒供优先级使用。
+   预期：同上。风险低-中（格式/转换器改动）。
+4. **移动期请求裁剪**（来源：Cesium `cullRequestsWhileMoving`）：按相机速度/
+   tile 尺寸比值跳过“到达时已离屏”的加载。我们已有导航期在离屏 tile 处
+   `break`，可再加“预测离屏”跳过。预期收益小；风险低。
+5. **兄弟 tile 预取**（来源：Cesium `loadSiblings`）：激活某 tile 时顺带加载
+   同行低优先级邻居，减少边缘缺块。代价是 IO 占用。风险低。
+6. **后台并行排序/双缓冲**：把 `inst_sort` 与命令行重映射移到 Taskflow，
+   与 GPU 绘制重叠。预期 ~1 ms；风险中（数据竞争、帧延迟）。
+   缓存（第 1 项）已拿走静态帧的大部分收益，此项只对运动帧有效。
+7. **层级 tile 树**（来源：3D Tiles 的树遍历）：当前是扁平 Morton 网格 +
+   全量排序；树结构可做增量激活与父优先流式。sched 在 77.5k tiles 仅
+   0.105 ms，收益要到百万级 tile 才明显。风险中-高。
+8. **选择/隔离感知调度**：选中的子树在激活顺序中加权，不只是过滤。
+   预期 UX 收益；风险低。
+9. **渐进分辨率**（来源：Cesium progressiveResolution）：交互期半分辨率。
+   已被证据否决：S1 是顶点受限（§44 分辨率扫描 fps 不变）。风险低但无收益。
+10. **SSE 松弛（foveated）**：无 LOD，等价于中心次键/延迟；已实现且无���益。
+11. **Ancestor fallback**（Cesium 在子 tile 未加载时选择已加载祖先）：
+    需要 LOD 或多级内容，当前每个几何只有一份内容，不可用。
+12. **Skip LOD / 父子同时绘制**：需要 LOD，已明确不采用。
+13. **持久线程组 / GPU 端调度**：cull GPU 仅 0.1–0.7 ms，不是瓶颈。
+14. **速度预测预取**：`prefetchedTiles` 长期 0–8，且 mmap 缺页便宜，
+    预期收益低。风险低。
+
+### 11.3 已否决（有证据）
+- LOD / mesh shader / 渐进分辨率 / foveated SSE 松弛（无 LOD 语义）。
+- 子 tile 激活（§72 尝试回退：收益被 cull 派发开销抵消）。
+- 驱逐 headroom（§103：p99 无改善）。
+- 后台 DMA worker（实测无重叠窗口）。
+- 每实例 Hi-Z（细管几乎不剔）。
+- 64 代理盒（drawn/fps 不变）。
+
+### 11.4 参考
+- CesiumJS 3D Tiles 遍历：`Cesium3DTilesetTraversal.js`、`Cesium3DTilesetBaseTraversal.js`、
+  `Cesium3DTilesetSkipTraversal.js`、`Cesium3DTile.js`（`updatePriority`/`isPriorityDeferred`/`getScreenSpaceError`）
+  <https://github.com/CesiumGS/cesium/tree/main/packages/engine/Source/Scene>
+- Cesium 3D Tiles 规范 <https://github.com/CesiumGS/3d-tiles/tree/main/specification>
+- Sean Barrett, Sparse Virtual Textures <https://silverspaceship.com/src/svt/>
+- Hoppe, Progressive Meshes (SIGGRAPH 1996) <https://doi.org/10.1145/237170.237216>
+- Hoppe, View-Dependent Refinement of Progressive Meshes (SIGGRAPH 1997)
+  <https://doi.org/10.1145/258734.258843>
+- Karis et al., Nanite (SIGGRAPH 2021)
+  <https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf>
+- 本仓库证据：`BENCHMARK.md` §44/§58/§72/§96/§103/§107。
+
 ## 10. 变更记录（简）
 
 - 2026-12-08：从代码与既有文档整合为本文；待办改为在 `TODO_REMAINING.md` 单点维护；新增 §8 上层能力跟踪表；§9 记录最小 GPU 两阶段救援设计草案。
