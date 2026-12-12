@@ -460,6 +460,32 @@ void ViewerApp::connectSlots()
             pipeline->uploadSelection(g, selectionMask.data(), selectionMask.size());
             pipeline->setIsolate(isolateMode);
         }
+        // Selection-aware scheduling: hand the scheduler the (deduplicated)
+        // tiles that hold selected instances. Rebuilt only on selection
+        // changes, so the per-frame cost stays zero.
+        if (scheduler)
+        {
+            std::vector<uint32_t> tiles;
+            const fvm::Instance* insts = model.instanceData();
+            if (selectionCount > 0 && insts &&
+                selectionMask.size() == model.instanceCount())
+            {
+                uint32_t maxTile = 0;
+                for (size_t i = 0; i < model.instanceCount(); ++i)
+                    if (selectionMask[i]) maxTile = std::max(maxTile, insts[i].tileId);
+                std::vector<uint8_t> seen(maxTile + 1, 0);
+                for (size_t i = 0; i < model.instanceCount(); ++i)
+                {
+                    if (!selectionMask[i]) continue;
+                    const uint32_t tile = insts[i].tileId;
+                    if (tile > maxTile || seen[tile]) continue;
+                    seen[tile] = 1;
+                    tiles.push_back(tile);
+                }
+            }
+            scheduler->setSelectedTiles(std::move(tiles));
+            scheduler->setSelectPriority(selectPriority);
+        }
     }));
     _slotConnections.push_back(instanceVisibilityChanged.connect(
         [this](uint32_t id, bool visible) {

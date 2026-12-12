@@ -832,6 +832,14 @@ use the Visual Studio generator.
   实测（stress_tinytiles，离屏 3 s，profile）：`inst_sort` 1.2676 → **0.1331
   ms/帧**（−89%），fps 111.6 → 118.4。其余为渲染噪声。门禁 12/12、哈希不变。
 
+- 第 96 轮：选择感知调度（2026-12-12，`BENCHMARK §109`）。选中 tile 在优先级
+  遍历前先激活（共享 `tryActivate`，不重复 cap 逻辑），并在两处驱逐循环中被
+  保护；`--select-priority/--no-select-priority`，遥测 `sel=active/total`。
+  `--select-node-id`/`--select-name` 现在在循环前生效（`applyPendingSelection`）。
+  证据（S1，固定 cap 40000，IfcWall=8,836 实例/136 tiles）：预通道关闭 39/136，
+  开启 40/136；加驱逐保护后两者均 40/136。离屏 fps 在同配置下 80–295 波动，
+  不做 fps 结论。门禁 12/12。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

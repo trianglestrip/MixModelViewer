@@ -30,8 +30,9 @@ void ScheduleTelemetry::log(const FrameEvent& frame,
                 controller.ioLoadBudgetFor(frame.interacting),
                 snapshot.resortMinFrames,
                 snapshot.costCap, snapshot.activeCost);
-    std::fprintf(stderr, " center=%.3f foveated=%zu", snapshot.centerCoverage,
-                 snapshot.foveatedDeferred);
+    std::fprintf(stderr, " center=%.3f foveated=%zu sel=%zu/%zu", snapshot.centerCoverage,
+                 snapshot.foveatedDeferred, snapshot.selectedActive,
+                 snapshot.selectedTotal);
 }
 
 void reportHiz(std::uint32_t usedFrames, std::uint32_t skippedFrames,

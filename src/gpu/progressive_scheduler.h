@@ -77,6 +77,26 @@ public:
     // order from before this change.
     void setCenterPriority(bool enabled) { _centerPriority = enabled; }
     bool centerPriority() const { return _centerPriority; }
+    // Selection-aware scheduling: tiles that contain selected instances are
+    // activated before the priority walk (same budget and cap rules), so a
+    // selected subtree stays visible under a tight working-set cap instead of
+    // waiting behind higher-priority geometry. Empty list = off.
+    void setSelectedTiles(std::vector<uint32_t> tiles)
+    {
+        _selectedTiles = std::move(tiles);
+        // Membership flag for the reclaim pass: selected tiles are protected
+        // from eviction (same idea as the Cesium selection priority digit).
+        uint32_t maxTile = 0;
+        for (uint32_t t : _selectedTiles) maxTile = std::max(maxTile, t);
+        _tileSelected.assign(_selectedTiles.empty() ? 0 : maxTile + 1, 0);
+        for (uint32_t t : _selectedTiles) _tileSelected[t] = 1;
+    }
+    // Enable the selected-first pre-pass (the list can still be set while this
+    // is off - the active counter is then the plain-walk reference value).
+    void setSelectPriority(bool enabled) { _selectPriority = enabled; }
+    bool selectPriority() const { return _selectPriority; }
+    size_t selectedTilesActive() const { return _selectedActive; }
+    size_t selectedTilesCount() const { return _selectedTiles.size(); }
 
     // Center coverage: share of the projected on-screen area that is active,
     // restricted to tiles whose projected center lies inside the central
@@ -207,6 +227,10 @@ private:
     // matches the foveated ordering semantics of CesiumJS 3D Tiles.
     std::vector<uint32_t> _sortBucketArea;
     std::vector<uint32_t> _sortBucketCenter;
+    std::vector<uint32_t> _selectedTiles;
+    bool _selectPriority = true;
+    std::vector<uint8_t> _tileSelected;
+    size_t _selectedActive = 0;
     float _centerCoverageFrac = 0.5f;
     bool _foveatedDefer = false;
     float _foveatedCone = 0.35f;

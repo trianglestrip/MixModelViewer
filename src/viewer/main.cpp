@@ -566,6 +566,8 @@ void viewer::ViewerApp::run()
     // Frame time of the previous iteration, used by the WASD free-fly step.
     float moveDt = 1.0f / 60.0f;
     if (capRotateTest) features.set(viewer::Feature::Telemetry, true);
+    // CLI node selection must exist before the loop for scheduling A/B.
+    applyPendingSelection();
     const auto loopStart = std::chrono::high_resolution_clock::now();
 
     while (!done)
@@ -892,6 +894,8 @@ void viewer::ViewerApp::run()
                 snapshot.resortMinFrames = scheduler->resortMinFrames();
                 snapshot.costCap = scheduler->activeCostCap();
                 snapshot.centerCoverage = scheduler->centerCoverage();
+                snapshot.selectedActive = scheduler->selectedTilesActive();
+                snapshot.selectedTotal = scheduler->selectedTilesCount();
                 snapshot.foveatedDeferred = scheduler->foveatedDeferredTiles();
                 snapshot.activeCost = scheduler->activeCost();
                 schedTelemetry.log(frame, budgetController, snapshot);

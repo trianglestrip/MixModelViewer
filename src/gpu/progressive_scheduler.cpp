@@ -571,6 +571,64 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
     const bool foveatedActive = _foveatedDefer && !_backfill && _hasViewProj &&
                                 _sortKeyC.size() >= _tileActivation.size();
     const int passes = (_hasOcclusionMask || foveatedActive) ? 2 : 1;
+    // Attempts one activation with the shared budget/cap rules. Returns true
+    // when the tile was activated.
+    auto tryActivate = [&](uint32_t tile, bool countCapBlock) -> bool {
+        if (_tileActivation[tile]) return false;
+        if (tile < _evictCooldown.size() && _evictCooldown[tile] > 0) return false;
+        if (_hardMaxActive && _maxActive > 0 && _activeInstances >= _maxActive)
+            return false;
+        if (_maxActive > 0 && _activeInstances >= _maxActive &&
+            (!_hasViewProj || _tilePriority[tile] <= 0.0f))
+            return false;
+        const uint32_t inst = _tileInstanceCount[tile];
+        uint32_t cost = (_costWeightedBudget && tile < _tileCost.size() && _tileCost[tile] > 0)
+            ? _tileCost[tile] : inst;
+        // IO term: the tile's instance chunks are not resident, so this
+        // activation will compete for the shared upload budget. Charge a 50%
+        // penalty so resident tiles win ties under a capped pool.
+        if (_hasTileIoPending && tile < _tileIoPending.size() && _tileIoPending[tile])
+            cost += std::max(cost / 2u, 1u);
+        // Sustained active-set cap: a tile that does not fit is skipped (not a
+        // hard stop) - later tiles in priority order may be cheaper and fit.
+        if (_activeCostCap > 0 && _activeCost + cost > _activeCostCap)
+        {
+            if (countCapBlock && _hasViewProj && tile < _tilePriority.size() &&
+                _tilePriority[tile] > 0.0f)
+                _capBlockedOnScreen = true;
+            return false;
+        }
+        _tileActivation[tile] = 1;
+        if (tile < _tileActivatedCost.size()) _tileActivatedCost[tile] = cost;
+        activated += inst;
+        activatedCost += cost;
+        _activeCost += cost;
+        _activeInstances += inst;
+        ++_activeTiles;
+        if (tile < _tileResidency.size())
+        {
+            if (_tileResidency[tile] == 1 && _prefetchedTiles > 0) --_prefetchedTiles;
+            _tileResidency[tile] = 2;
+            ++_residentTiles;
+        }
+        return true;
+    };
+
+    // Selected tiles first: the user explicitly picked them, so they should not
+    // wait behind higher-priority geometry under a tight cap. Same budget and
+    // cap rules as the priority walk (an oversized or off-screen tile can
+    // still be rejected). The viewer supplies the tile list from the
+    // selection mask; empty = off.
+    if (_selectPriority)
+    {
+        for (uint32_t tile : _selectedTiles)
+        {
+            if (tile >= _tileActivation.size()) continue;
+            if (_tileActivation[tile]) continue;
+            tryActivate(tile, /*countCapBlock=*/false);
+        }
+    }
+
     // Once every instance is active there is nothing to activate: skip the
     // O(T) walk entirely (the steady state of a fully streamed model).
     for (int pass = 0; pass < passes && _activeInstances < _model.instanceCount(); ++pass)
@@ -602,44 +660,18 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                                      _sortKeyC[tile] < _foveatedCone;
             const bool deferred = maskedOut || foveatedOut;
             if (pass == 0 ? deferred : !deferred) continue;
-            // Working-set cap: once the cap is reached, only on-screen tiles may
-            // still consume budget. Off-screen tiles would be evicted again in
-            // the same update, so loading them would be pure churn.
-            if (_maxActive > 0 && _activeInstances >= _maxActive &&
-                (!_hasViewProj || _tilePriority[tile] <= 0.0f))
-                continue;
-            const uint32_t inst = _tileInstanceCount[tile];
-            uint32_t cost = (_costWeightedBudget && tile < _tileCost.size() && _tileCost[tile] > 0)
-                ? _tileCost[tile] : inst;
-            // IO term: the tile's instance chunks are not resident, so this
-            // activation will compete for the shared upload budget. Charge a
-            // 50% penalty so resident tiles win ties under a capped pool.
-            if (_hasTileIoPending && tile < _tileIoPending.size() && _tileIoPending[tile])
-                cost += std::max(cost / 2u, 1u);
-            // Sustained active-set cap: never let the working set exceed the
-            // GPU budget that keeps the target frame rate. A tile that does
-            // not fit is skipped (not a hard stop): later tiles in priority
-            // order may be cheaper and still fit, so the cap fills the
-            // remaining budget instead of wasting it at the first oversized
-            // tile. The scene stays progressive either way.
-            if (_activeCostCap > 0 && _activeCost + cost > _activeCostCap)
-            {
+            // Sustained active-set cap: a tile that does not fit is skipped
+            // (not a hard stop) - later tiles in priority order may be cheaper
+            // and still fit.
+            if (!tryActivate(tile, /*countCapBlock=*/true) &&
+                _activeCostCap > 0 && _activeCost + _tileInstanceCount[tile] > _activeCostCap)
                 capReached = true;
-                if (_hasViewProj && tile < _tilePriority.size() && _tilePriority[tile] > 0.0f)
-                    _capBlockedOnScreen = true;
-                continue;
-            }
-            _tileActivation[tile] = 1;
-            if (tile < _tileActivatedCost.size()) _tileActivatedCost[tile] = cost;
-            activated += inst;
-            activatedCost += cost;
-            _activeCost += cost;
-            _activeInstances += inst;
-            ++_activeTiles;
-            if (tile < _tileResidency.size()) { if (_tileResidency[tile] == 1 && _prefetchedTiles > 0) --_prefetchedTiles; _tileResidency[tile] = 2; ++_residentTiles; }
         }
         if (capReached || activatedCost >= _budget) break;
     }
+    _selectedActive = 0;
+    for (uint32_t tile : _selectedTiles)
+        if (tile < _tileActivation.size() && _tileActivation[tile]) ++_selectedActive;
 
     // Defer-age bookkeeping for occlusion rescue: inactive tiles the mask
     // still reports occluded age by one update; anything activated or
@@ -776,6 +808,7 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
              ++t)
         {
             if (!_tileActivation[t]) continue;
+            if (t < _tileSelected.size() && _tileSelected[t]) continue; // user selection
             if (_tilePriority[t] > 0.0f) continue;                // on screen
             if (_nowSeconds - _lastVisibleTime[t] <= graceSeconds) continue;
             _tileActivation[t] = 0;
@@ -814,6 +847,7 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                     break;
                 const uint32_t t = _tileOrder[k];
                 if (!_tileActivation[t]) continue;
+                if (t < _tileSelected.size() && _tileSelected[t]) continue; // user selection
                 if (_evictCooldown[t] > 0) continue;
                 _tileActivation[t] = 0;
                 _activeInstances -= _tileInstanceCount[t];

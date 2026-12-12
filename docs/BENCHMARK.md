@@ -4118,3 +4118,33 @@ Evidence (`stress_tinytiles.fvm`, offscreen, 3 s, `--profile-log`):
 The mask poll and the scheduler re-sort still invalidate the cache a few times
 per second, which is the remaining 0.13 ms. Rendering is unchanged: gates
 12/12, frame-hash `0x38b05ac9dc80f813`.
+
+## 109. 2026-12-12: selection-aware scheduling
+
+Selected tiles are now activated before the priority walk and are protected
+from the reclaim pass:
+
+- `ProgressiveScheduler::setSelectedTiles()` (rebuilt only when the selection
+  changes) turns the selection mask into a deduplicated tile list and a
+  membership flag.
+- The activation loop runs a selected-first pre-pass with the same budget/cap
+  rules (shared `tryActivate` lambda, no duplicated cap logic).
+- Both eviction loops skip selected tiles, so a selected subtree cannot be
+  evicted while the user keeps it selected.
+- `--select-priority` / `--no-select-priority` (default on); telemetry
+  `sel=<active>/<selected tiles>`.
+- `--select-node-id` / `--select-name` are applied before the run loop
+  (`applyPendingSelection`) so a benchmark can exercise a selection.
+
+Evidence (S1_Combined, windowed/offscreen, pinned `--hard-max-active
+--max-active 40000`, `--select-name IfcWall` = 8,836 instances on 136 tiles):
+
+| mode | selected tiles active | note |
+|---|---:|---|
+| pre-pass off (before eviction protection) | 39 / 136 | cap filled by the priority walk |
+| pre-pass on (before eviction protection) | **40 / 136** | +1 tile at the same cap |
+| with eviction protection (both modes) | 40 / 136 | selected tiles are kept once loaded |
+
+No fps claim: offscreen fps on this machine swings 80-295 between identical
+runs. The effect is bounded by the cap - at a very tight cap the pre-pass
+decides which tiles fill it, not how many.

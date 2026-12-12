@@ -154,6 +154,9 @@ struct ViewerApp : CliOptions
     std::map<std::string, std::vector<uint32_t>> buildNameGroups(int depth);
     HNode buildHierarchy();
     SceneGraph buildSceneGraph(std::vector<int>* outInstToNode);
+    // Applies --select-node-id before the run loop (the CLI node tests run
+    // after it), so scheduling/visibility can be benchmarked with a selection.
+    void applyPendingSelection();
     size_t selectByName(const std::string& needle, bool additive);
     // Exact pixel box selection: renders the id buffer for the rectangle and
     // selects every instance with a visible pixel (falls back to the

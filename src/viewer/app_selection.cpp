@@ -183,6 +183,31 @@ SceneGraph ViewerApp::buildSceneGraph(std::vector<int>* outInstToNode) {
     return g;
 }
 
+void ViewerApp::applyPendingSelection()
+{
+    if (!pipeline) return;
+    // --select-name before the loop (the CLI name test runs after it): lets a
+    // benchmark exercise scheduling with a large selection.
+    if (!selectName.empty()) { selectByName(selectName, false); return; }
+    if (selectNodeId < 0) return;
+    std::vector<int> instToNode;
+    SceneGraph sg = buildSceneGraph(&instToNode);
+    if (static_cast<size_t>(selectNodeId) >= sg.nodes.size()) return;
+    const SceneNode& n = sg.nodes[selectNodeId];
+    if (selectionMask.size() != model.instanceCount())
+        selectionMask.assign(model.instanceCount(), 0);
+    std::fill(selectionMask.begin(), selectionMask.end(), 0u);
+    selectionCount = 0;
+    for (uint32_t id : n.instanceIds)
+        if (id < selectionMask.size() && selectionMask[id] == 0)
+        {
+            selectionMask[id] = 1;
+            ++selectionCount;
+            selectedId = id;
+        }
+    selectionChanged.emit();
+}
+
 bool ViewerApp::pickRegion(int x0, int y0, int x1, int y1, std::vector<uint32_t>* outIds)
 {
     if (!pipeline || !scheduler || !outIds || !g) return false;

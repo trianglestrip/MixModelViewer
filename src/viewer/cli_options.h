@@ -89,6 +89,9 @@ struct CliOptions
     // whose projected center is closer to the screen center (default on).
     // --no-center-priority restores the pure area order.
     bool centerPriority = true;
+    // Selected tiles are activated first (default on; --no-select-priority
+    // restores the plain priority walk).
+    bool selectPriority = true;
     // Central fraction used by the center-coverage statistic (0.5 = the
     // middle half of the screen).
     float centerCoverage = 0.5f;
