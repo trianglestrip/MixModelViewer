@@ -920,6 +920,13 @@ use the Visual Studio generator.
   （9,080,980/9,080,979）；251 fps。S1/1M/310k 均小于 cap，不受影响。
   门禁 15/15。
 
+- 第 108 轮：精简无收益的调度开关（2026-12-12，`BENCHMARK §120`）。
+  删除 foveated deferral（`--foveated-defer/--foveated-cone`，实测中心覆盖率
+  0.2126 vs 0.2128）与后台实例排序（`--async-inst-sort`，实测 1.2181 vs
+  0.1453 ms），连同其成员、CLI、遥测字段（`foveated=`）与用法文本。
+  `center=/cov=/sel=` 遥测保留。默认路径不变：门禁 15/15、frame-hash
+  `0x38b05ac9dc80f813`。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
