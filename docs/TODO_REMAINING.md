@@ -9,7 +9,8 @@ Baseline (2026-12-12): `python tools/run_gates.py` = **11/11 PASS** (fixture gat
 1. **纹理**：仅 base-color/diffuse；UV set 由纹理的 `uv_set` 选定（§100，不再固定 0）；
    转换侧已有 BC1（`--texture-bc1`，§99），BC7 编码未做；无 ASTC（NVIDIA 桌面不暴露）。
 2. **几何驻留**：chunk 粒度；单几何内部 submesh/index-range 分片未做。
-3. **场景图**：`node_chain` 之外的更丰富层级元数据未存。
+3. **场景图**：已存 parent/name/实例映射与源端 `sourceId`（ufbx element id，§101）；
+   更丰富的层级元数据（节点变换、原生类型等）未存。
 4. **预测性 IO / out-of-core**：整文件 mmap + Win32 预取，无按需分页/轨道预测。
 5. **透明**：单几何排序上限已由 512 提到 4096（>4096 退化 compact 顺序）；救援段不排序。
 6. **Present 尾部**：10M/1M 的 p95 由 pbuffer/窗口 present 主导（调度压不掉）。

@@ -544,6 +544,9 @@ void ViewerApp::testSceneGraph()
     std::vector<int> instToNode;
     SceneGraph sg = buildSceneGraph(&instToNode);
     std::printf("[scene-graph] nodes=%zu root=%d instances=%zu\n", sg.nodes.size(), sg.root, model.instanceCount());
+    if (model.hasSceneNodes() && sg.root >= 0 && static_cast<size_t>(sg.root) < model.sceneNodeCount())
+        std::printf("[scene-graph] root sourceId=%llu\n",
+                    static_cast<unsigned long long>(model.sceneNodes()[sg.root].sourceId));
     int target = selectNodeId;
     if (target < 0) {
         // pick first non-root node with instances
@@ -556,8 +559,10 @@ void ViewerApp::testSceneGraph()
         std::fill(selectionMask.begin(), selectionMask.end(), 0u); selectionCount = 0;
         for (uint32_t id : n.instanceIds) if (id < selectionMask.size()) { if (!selectionMask[id]) { selectionMask[id]=1; ++selectionCount; } }
         if (pipeline) { pipeline->uploadSelection(g, selectionMask.data(), selectionMask.size()); }
-        std::printf("[scene-graph] selected-node=%d name='%s' path='%s' subtree-instances=%zu selected=%u\n",
-                    target, n.name.c_str(), n.path.c_str(), n.instanceIds.size(), (unsigned)selectionCount);
+        std::printf("[scene-graph] selected-node=%d name='%s' path='%s' subtree-instances=%zu selected=%u sourceId=%llu\n",
+                    target, n.name.c_str(), n.path.c_str(), n.instanceIds.size(), (unsigned)selectionCount,
+                    (model.hasSceneNodes() && static_cast<size_t>(target) < model.sceneNodeCount())
+                        ? static_cast<unsigned long long>(model.sceneNodes()[target].sourceId) : 0ull);
         // verify mapping consistency
         size_t mapOk = 0;
         for (size_t i = 0; i < instToNode.size() && i < 2000; ++i) if (instToNode[i] >= 0) ++mapOk;

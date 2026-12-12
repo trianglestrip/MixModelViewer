@@ -137,8 +137,12 @@ struct SceneNodeRecord
     uint32_t nameOffset = 0;
     uint32_t nameLen = 0;
     uint32_t reserved = 0;
+    // Unique id of the source element this node came from (ufbx element id for
+    // FBX sources; 0 when the source has no id). Persisted so a viewer can map
+    // a node back to the authoring file instead of re-deriving it from paths.
+    uint64_t sourceId = 0;
 };
-static_assert(sizeof(SceneNodeRecord) == 16, "scene node record must stay 16 bytes");
+static_assert(sizeof(SceneNodeRecord) == 24, "scene node record must stay 24 bytes");
 
 struct SceneNodeSectionHeader
 {

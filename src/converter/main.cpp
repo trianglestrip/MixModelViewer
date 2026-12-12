@@ -892,6 +892,33 @@ int main(int argc, char** argv)
         model.header.max[2] = std::max(model.header.max[2], chunk.max[2]);
     }
 
+    // Source-native ids: ufbx gives every node a unique element id. Index by
+    // the same chain the instances carry (segments joined with the unit
+    // separator) so the scene-node table can attach the id. Must run before
+    // the scene is freed - the node block below only has path strings.
+    std::map<std::string, uint64_t> chainSourceId;
+    if (scene)
+    {
+        for (size_t ni = 0; ni < scene->nodes.count; ++ni)
+        {
+            const ufbx_node* n = scene->nodes.data[ni];
+            if (!n) continue;
+            std::vector<std::string> segs;
+            for (const ufbx_node* k = n; k; k = k->parent)
+                segs.push_back(k->name.length
+                    ? std::string(k->name.data, k->name.length)
+                    : std::string());
+            if (segs.empty()) continue;
+            std::string key;
+            for (auto it = segs.rbegin(); it != segs.rend(); ++it)
+            {
+                if (!key.empty()) key.push_back('\x1f');
+                key += *it;
+            }
+            chainSourceId.emplace(key, static_cast<uint64_t>(n->element_id));
+        }
+    }
+
     ufbx_free_scene(scene);
 
     model.header.geometryCount = static_cast<uint32_t>(model.geometries.size());
@@ -921,16 +948,20 @@ int main(int argc, char** argv)
             model.sceneNodes.clear();
             model.sceneNodeNames.clear();
             model.instanceNodeIds.assign(model.instances.size(), -1);
-            auto addNode = [&](const std::string& name, int32_t parent) -> int32_t {
+            size_t nodesWithSourceId = 0;
+            auto addNode = [&](const std::string& name, int32_t parent,
+                               const std::string& chainKey) -> int32_t {
                 fvm::SceneNodeRecord r{};
                 r.parent = parent;
                 r.nameOffset = static_cast<uint32_t>(model.sceneNodeNames.size());
                 r.nameLen = static_cast<uint32_t>(name.size());
+                const auto srcIt = chainSourceId.find(chainKey);
+                if (srcIt != chainSourceId.end()) { r.sourceId = srcIt->second; ++nodesWithSourceId; }
                 model.sceneNodeNames.append(name);
                 model.sceneNodes.push_back(r);
                 return static_cast<int32_t>(model.sceneNodes.size() - 1);
             };
-            addNode("(root)", -1);
+            addNode("(root)", -1, std::string());
             for (size_t i = 0; i < model.properties.size(); ++i) {
                 // Prefer the explicit source chain (unit-separator joined):
                 // it cannot be confused by '/' inside node names. Fall back
@@ -960,14 +991,19 @@ int main(int argc, char** argv)
                     }
                 }
                 int32_t parent = 0;
+                std::string chainKey;
                 for (const std::string& seg : chain) {
+                    if (!chainKey.empty()) chainKey.push_back('\x1f');
+                    chainKey += seg;
                     const auto key = std::make_pair(parent, seg);
                     auto it = childToId.find(key);
-                    if (it == childToId.end()) { int32_t id = addNode(seg, parent); childToId[key] = id; parent = id; }
+                    if (it == childToId.end()) { int32_t id = addNode(seg, parent, chainKey); childToId[key] = id; parent = id; }
                     else parent = it->second;
                 }
                 model.instanceNodeIds[i] = parent;
             }
+            std::fprintf(stderr, "[fbx2fvm] scene nodes: %zu (source ids %zu)\n",
+                         model.sceneNodes.size(), nodesWithSourceId);
         }
         written = fvm::writeModel(output, model, &errorText);
     }

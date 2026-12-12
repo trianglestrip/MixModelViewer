@@ -746,6 +746,15 @@ use the Visual Studio generator.
   `--uv-set 1` => `uv set: mesh 'TexturedCube' uses UV set 1`、颜色哈希
   `0x71552b7fb301aee7`（确实换了采样坐标）。默认路径不变，门禁 11/11。
 
+- 第 87 轮：场景图节点携带源端原生 id（2026-12-12，`BENCHMARK §101`）。
+  `SceneNodeRecord` 增 `uint64 sourceId`（16→24B），值为该节点对应的
+  ufbx element id；转换器在 `ufbx_free_scene` **之前**按实例的
+  unit-separator 链建立索引（首版在 free 之后访问已释放 scene，直接崩溃，
+  已修），并打印 `[fbx2fvm] scene nodes: N (source ids M)`。
+  证据：立方体 `nodes: 2 (source ids 2)`，viewer
+  `selected-node=1 name='TexturedCube' ... sourceId=2`（对应 FBX `Model: 2`），
+  `[select-node-test] PASS`；pipe_network 358,801 节点全部带 id。门禁 11/11。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

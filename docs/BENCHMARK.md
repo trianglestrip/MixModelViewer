@@ -3889,3 +3889,22 @@ Evidence (64x64 checker cube):
 
 The different color hash proves the texture now samples UV set 1. The default
 path is unchanged (set 0), so `run_gates.py` stays 11/11.
+
+## 101. 2026-12-12: source-native node ids in the scene-graph section
+
+`SceneNodeRecord` gains a 64-bit `sourceId` (16 -> 24 bytes): the ufbx element
+id of the node the entry was derived from. `fbx2fvm` indexes the source node
+tree by the same unit-separator chain the instances carry **before**
+`ufbx_free_scene` (the first attempt read the freed scene and crashed), and
+prints `[fbx2fvm] scene nodes: N (source ids M)`.
+
+Evidence:
+
+| model | converter | viewer |
+|---|---|---|
+| textured cube | `scene nodes: 2 (source ids 2)` | `--scene-graph-test --select-node-test`: `selected-node=1 name='TexturedCube' ... sourceId=2`, `[select-node-test] PASS` |
+| pipe_network | `scene nodes: 358801 (source ids 358801)` | - |
+
+`sourceId=2` matches the FBX `Model: 2` object id, so a HUD/CLI consumer can
+map a node back to the authoring file instead of re-deriving identity from
+paths. `run_gates.py` stays 11/11 (the default path does not read the field).
