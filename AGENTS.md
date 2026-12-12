@@ -755,6 +755,14 @@ use the Visual Studio generator.
   `selected-node=1 name='TexturedCube' ... sourceId=2`（对应 FBX `Model: 2`），
   `[select-node-test] PASS`；pipe_network 358,801 节点全部带 id。门禁 11/11。
 
+- 第 88 轮：透明排序超过 4096 条时的近似有序回退（2026-12-12，`BENCHMARK §102`）。
+  256 桶距离直方图选阈值 → 最近 4096 条进共享内存精确 bitonic 排序，
+  其余按 compact 顺序写在前部：块布局 `[远端未排序][最近 4096 已排序]`。
+  `validateVisibleCounts` 校验该布局（尾部非增 + 远端不近于近端）。
+  证据：5,000 实例夹具 `maxCount=5000`，validate 双 PASS；故意反转比较时在
+  instance 904 报错（证明检查真实执行且近端从 count-4096 开始）；600 实例
+  夹具与 S1_Combined 仍 PASS；门禁 11/11。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

@@ -12,7 +12,8 @@ Baseline (2026-12-12): `python tools/run_gates.py` = **11/11 PASS** (fixture gat
 3. **场景图**：已存 parent/name/实例映射与源端 `sourceId`（ufbx element id，§101）；
    更丰富的层级元数据（节点变换、原生类型等）未存。
 4. **预测性 IO / out-of-core**：整文件 mmap + Win32 预取，无按需分页/轨道预测。
-5. **透明**：单几何排序上限已由 512 提到 4096（>4096 退化 compact 顺序）；救援段不排序。
+5. **透明**：单几何排序上限 4096；超过时最近的 4096 条精确排序、其余按 compact 顺序置于其前
+   （§102）；救援段仍不排序。
 6. **Present 尾部**：10M/1M 的 p95 由 pbuffer/窗口 present 主导（调度压不掉）。
 
 已关闭（本轮）：S1_Combined 整模全览 60fps（§96 策略 B）；`--cap-rotate-test`

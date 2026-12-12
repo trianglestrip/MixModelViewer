@@ -466,7 +466,7 @@ bool Pipeline::validateVisibleCounts(osg::GLExtensions* g, std::string* error,
         for (uint32_t g : _buffers.transparentGeometries)
         {
             const uint32_t count = (g < counts.size()) ? counts[g] : 0;
-            if (count == 0 || count > 4096) continue; // kMaxSort
+            if (count == 0) continue;
             const size_t base = transOffsets[g];
             if (base + count > records.size())
             {
@@ -475,7 +475,19 @@ bool Pipeline::validateVisibleCounts(osg::GLExtensions* g, std::string* error,
                              " exceeds the sort buffer";
                 return false;
             }
-            float prev = 1e30f;
+            auto dist = [&](uint32_t i) {
+                const GatherRec& r = records[base + i];
+                const float dx = r.t[0] - _lastCameraPos[0];
+                const float dy = r.t[1] - _lastCameraPos[1];
+                const float dz = r.t[2] - _lastCameraPos[2];
+                return dx * dx + dy * dy + dz * dz;
+            };
+            // Above the shader's kMaxSort only the NEAREST kMaxSort records
+            // are guaranteed sorted: the block is [unsorted far part][sorted
+            // near part]. Verify both the exact far-to-near order at the tail
+            // and that the far part is at least as distant as the near part.
+            const uint32_t kMaxSort = 4096;
+            const uint32_t sortedBegin = (count > kMaxSort) ? (count - kMaxSort) : 0;
             for (uint32_t i = 0; i < count; ++i)
             {
                 const GatherRec& r = records[base + i];
@@ -486,10 +498,11 @@ bool Pipeline::validateVisibleCounts(osg::GLExtensions* g, std::string* error,
                                  " contains geometry " + std::to_string(r.geometryId);
                     return false;
                 }
-                const float dx = r.t[0] - _lastCameraPos[0];
-                const float dy = r.t[1] - _lastCameraPos[1];
-                const float dz = r.t[2] - _lastCameraPos[2];
-                const float d = dx * dx + dy * dy + dz * dz;
+            }
+            float prev = 1e30f;
+            for (uint32_t i = sortedBegin; i < count; ++i)
+            {
+                const float d = dist(i);
                 if (d > prev + 1e-3f * std::max(1.0f, prev))
                 {
                     if (error)
@@ -498,6 +511,21 @@ bool Pipeline::validateVisibleCounts(osg::GLExtensions* g, std::string* error,
                     return false;
                 }
                 prev = d;
+            }
+            if (sortedBegin > 0)
+            {
+                const float nearestSorted = dist(sortedBegin);
+                for (uint32_t i = 0; i < sortedBegin; ++i)
+                {
+                    if (dist(i) < nearestSorted * (1.0f - 1e-3f))
+                    {
+                        if (error)
+                            *error = "transparent sort for geometry " + std::to_string(g) +
+                                     " has a far record inside the near part at " +
+                                     std::to_string(i);
+                        return false;
+                    }
+                }
             }
         }
     }
