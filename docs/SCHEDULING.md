@@ -284,6 +284,54 @@
   <https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf>
 - 本仓库证据：`BENCHMARK.md` §44/§58/§72/§96/§103/§107。
 
+## 12. C++ 桌面端大场景调度调研（2026-12-13）
+
+目标：只看 **C++ 桌面** 的高星方案，判断哪些调度策略值得吸收。
+（Web 端来源 Cesium / nanite-webgpu / Potree / deck.gl 的结论见 §11。）
+
+### 12.1 OpenSceneGraph - `osgDB::DatabasePager`（我们的依赖，C++ 桌面）
+
+来源：<https://github.com/openscenegraph/OpenSceneGraph/blob/master/include/osgDB/DatabasePager>
+
+源码里可确认的机制：
+- **分线程读队列**：文件与 HTTP 两条 `ReadQueue`，请求按优先级排序。
+- **请求合并与过期**：`DatabaseRequest` 记录首次/最近一次请求的帧号、时间戳、
+  优先级、请求次数；`isRequestCurrent(frame)` 只保留最近一帧仍被请求的项，
+  `pruneOldRequestsAndCheckIfEmpty()` 定期清理。
+- **两段式流水线**：`_dataToCompileList` → `_dataToMergeList`，配合
+  `IncrementalCompileOperation` 把 GL 对象编译与合入分摊到多帧。
+- **常驻上限与过期**：`setTargetMaximumNumberOfPageLOD()`，按“最后可见时间”
+  驱逐不再活跃的 PagedLOD。
+- **延迟统计**：`getMinimumTimeToMergeTile / Maximum / Average`。
+
+对我们的映射：实例 chunk 上传队列 ≈ ReadQueue，PBO→SSBO ≈ 合入，
+`--chunk-load-budget` ≈ 合并预算，实例池 LRU ≈ PagedLOD 过期。
+**可吸收**：①“上传→可见”延迟统计（我们现在只有 uploads/fenceDone）；
+②请求按最近帧号过期（我们每帧重建，天然合并）。
+**不适用**：IncrementalCompileOperation 的 GL 编译分摊（我们一次性建缓冲）。
+
+### 12.2 其他 C++ 桌面方案
+
+| 项目 | 规模 | 与调度相关的点 | 是否值得吸收 |
+|---|---|---|---|
+| **OpenSceneGraph** | ~1.5k★ | DatabasePager（上） | 部分（延迟统计） |
+| **Godot** | ~90k★ | 遮挡光栅化（occluder instance）+ 可见性范围 + 实例化剔除；CPU 侧场景树更新 | 遮挡思路不同（光栅化遮挡物），我们的 Hi-Z 已在 GPU 上；可参考其“可见性范围” |
+| **Filament** | ~18k★ | Culler：视锥 + 球形剔除、可见性位掩码、渲染队列分层；无流式 | 分层队列我们已有（opaque/edge/transparent/rescue 段） |
+| **VTK** | ~13k★ | LOD Actor、视锥剔除、prop 组装 | LOD 不采用；剔除已有 |
+| **OpenUSD / Hydra** | ~5k★ | delegate 拉取式渲染，按需展开 prim | 概念上等价于我们的 tile 激活 |
+
+### 12.3 结论：可吸收的清单
+
+1. **上传延迟统计**（OSG 风格）：记录 chunk 从入队到驻留的时长，输出 min/avg/max。
+   低成本、可验证，能暴露 IO 抖动。
+2. **请求按帧号过期**：我们每帧从活跃集重建队列，已等价。
+3. deck.gl 的 `debounceTime`（相机稳定后再发请求）与我们测过的移动期裁剪同类，
+   已实测无收益（§121）。
+4. 其余（LOD / 渐进细化 / 遮挡光栅化）要么已被你否决，要么我们的 GPU Hi-Z
+   已覆盖。
+
+并行方式：本轮是纯调研，无代码分支，因此未开 worktree；若同时实现上述两项，
+可用 worktree 并行（每项独立验证后再合并）。
 ## 10. 变更记录（简）
 
 - 2026-12-08：从代码与既有文档整合为本文；待办改为在 `TODO_REMAINING.md` 单点维护；新增 §8 上层能力跟踪表；§9 记录最小 GPU 两阶段救援设计草案。
