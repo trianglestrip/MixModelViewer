@@ -961,6 +961,14 @@ use the Visual Studio generator.
   从“猜测”变为“有测量依据”；下一步低风险版是只对视锥内 tile 重排。
   无代码行为变化。
 
+- 第 113 轮：视锥内 tile 重排（2026-12-13，`BENCHMARK §125`）。重排只排序
+  可见 tile（priority>0），离屏部分按 id 序追加（导航期遍历本就在首个离屏
+  tile 停止，空闲回填不依赖顺序）；全部可见（fit 视角）时原地排序即旧路径。
+  `FVM_FULL_TILE_SORT=1` 可强制旧全量排序做 A/B。实测（1.25M tiles 离屏运动）：
+  interior（`--orbit-distance-scale 0.2`）`sched` 5.859 → **3.915 ms（−33%）**，
+  fps 34.5→36.8；fit 视角走同一路径，差异在噪声内。门禁 15/15。
+
+## 7. Git workflow
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

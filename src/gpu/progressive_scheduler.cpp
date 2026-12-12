@@ -571,8 +571,41 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             if (sa != sb) return sa > sb;
             return a < b;
         };
-        parallelSort(_tileOrder.begin(), _tileOrder.end(), tileCmp,
-                     kParallelSortMinTiles);
+        // Frustum-restricted order: only on-screen tiles need a real sort.
+        // Off-screen tiles have priority 0, are never activated while
+        // navigating (the walk stops at the first one) and only matter to the
+        // idle backfill, which is happy with id order. At a fit view every
+        // tile is visible, so this costs nothing there; interior views sort a
+        // small fraction of the tiles. FVM_FULL_TILE_SORT=1 forces the old
+        // full sort for A/B.
+        static const bool fullTileSort = std::getenv("FVM_FULL_TILE_SORT") != nullptr;
+        if (_hasViewProj && !fullTileSort)
+        {
+            _visibleTileScratch.clear();
+            _visibleTileScratch.reserve(keyTiles);
+            for (size_t t = 0; t < keyTiles; ++t)
+                if (_sortKeyA[t] > 0.0f) _visibleTileScratch.push_back(static_cast<uint32_t>(t));
+            // Everything visible (the fit view): sort in place, no extra pass.
+            if (_visibleTileScratch.size() == keyTiles)
+            {
+                parallelSort(_tileOrder.begin(), _tileOrder.end(), tileCmp,
+                             kParallelSortMinTiles);
+            }
+            else
+            {
+                parallelSort(_visibleTileScratch.begin(), _visibleTileScratch.end(), tileCmp,
+                             kParallelSortMinTiles);
+                size_t w = 0;
+                for (uint32_t v : _visibleTileScratch) _tileOrder[w++] = v;
+                for (size_t t = 0; t < keyTiles; ++t)
+                    if (_sortKeyA[t] <= 0.0f) _tileOrder[w++] = static_cast<uint32_t>(t);
+            }
+        }
+        else
+        {
+            parallelSort(_tileOrder.begin(), _tileOrder.end(), tileCmp,
+                         kParallelSortMinTiles);
+        }
         _orderValid = true;
         _lastResortFrame = _frameIndex;
 

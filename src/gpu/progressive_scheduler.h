@@ -252,6 +252,7 @@ private:
     // matches the foveated ordering semantics of CesiumJS 3D Tiles.
     std::vector<uint32_t> _sortBucketArea;
     std::vector<uint32_t> _sortBucketCenter;
+    std::vector<uint32_t> _visibleTileScratch; // frustum-restricted re-sort
     std::vector<float> _tileRawArea; // projected AABB area before the coverage weight
     std::vector<uint8_t> _tileCoverage;
     bool _hasTileCoverage = false;

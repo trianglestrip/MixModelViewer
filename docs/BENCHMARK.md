@@ -4559,3 +4559,25 @@ measurement rather than speculation. A first cheap improvement to evaluate
 next: restrict the re-sort to frustum-visible tiles (priority > 0) and append
 the off-screen remainder lazily, which leaves the fit-view case unchanged but
 helps interior views.
+
+## 125. 2026-12-13: frustum-restricted tile re-sort
+
+The scheduler re-sorted every tile on each re-sort. Off-screen tiles have
+priority 0, are never activated while navigating (the walk stops at the first
+one) and only feed the idle backfill, which does not care about order - so the
+re-sort now sorts only the visible tiles and appends the off-screen remainder
+in id order. When everything is visible (the fit view) it sorts in place, i.e.
+the old code path. `FVM_FULL_TILE_SORT=1` forces the old full sort for A/B.
+
+Evidence (`stress_10m_t8.fvm`, 1.25M tiles, offscreen, `--motion-test`, 2 s,
+`sched` zone per frame):
+
+| view | full sort | restricted | change |
+|---|---:|---:|---:|
+| fit (all visible) | 5.716 ms | 5.898 ms | noise (same code path) |
+| interior (`--orbit-distance-scale 0.2`) | 5.859 ms | **3.915 ms** | **-33%** |
+
+Interior fps 34.5 -> 36.8. The remaining sched cost at this scale is the O(T)
+priority computation plus the sort of the visible set, so a hierarchical
+structure is still the long-term answer (section 124), but the cheap step pays
+off where most tiles are off-screen. Gates 15/15.
