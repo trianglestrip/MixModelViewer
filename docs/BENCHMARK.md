@@ -3656,6 +3656,25 @@ TAA/SSAO 默认开启的代价（同机离屏 A/B，`--no-taa --no-ssao`）：
   pipe_network_359k 保留。保留集见 README。`build/verify/stress_tinytiles.fvm`
   仍作为 77.5k-tile 压力资产。
 
+### 95.1 Re-verified after the slab vertex-span fix (02e4e19, 2026-12-12)
+
+`python tools/bench_standard.py --baseline bench/baseline_rtx2060s.json`
+(3 models x window-static/window-motion x 3 repeats x 10 s) => **PASS**:
+
+| model | scenario | fps | dFps | p95 | active | drawn |
+|---|---|---:|---:|---:|---:|---:|
+| stress_310k | window-static | 60.1 | +0.0 | 17.24 | 310,000 | 3,609,024 |
+| stress_310k | window-motion | 60.1 | +0.0 | 17.26 | 308,976 | 3,603,408 |
+| pipe_network_1m | window-static | 60.2 | +0.1 | 18.41 | 1,077,600 | 32,536,764 |
+| pipe_network_1m | window-motion | 60.2 | +0.1 | 17.42 | 873,824 | 21,154,932 |
+| S1_Combined | window-static | 60.2 | +0.1 | 17.35 | 56,137 | 23,588,251 |
+| S1_Combined | window-motion | 59.9 | -0.1 | 18.29 | 139,081 | 16,568,910 |
+
+Raw record: `bench/post_fix.json`. The S1 drawn-triangle count swings with the
+strategy-B equilibrium (33% between runs here, all at 60 fps) - that is why the
+coverage check only applies with `--pinned-active`. No regression from the
+slab fix, which only touches the geometry-slab path.
+
 ## 96. 2026-12-12: frame-budget visible eviction (strategy B) + cap-rotate gate
 
 Problem (from §95): `S1_Combined` at the full-model view draws all 137 tiles

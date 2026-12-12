@@ -815,6 +815,14 @@ use the Visual Studio generator.
   一条间接命令，分片只能部分绘制；转换期 `--split-tris`/`--manifold-split`
   才是支持路径（同一 terrain 全量 1 chunk vs 拆分后 45 chunks）。门禁 12/12。
 
+- 第 94 轮：slab 修复后的基准复核 + 约束项关闭（2026-12-12）。
+  `bench_standard.py --baseline bench/baseline_rtx2060s.json`（3 模型 ×
+  static/motion × 3 次 × 10 s）=> **PASS**：全部 59.9–60.2 fps，p95 ≤18.41；
+  S1 的 drawn 因策略 B 均衡在运行间摆动（本次 −33%，均 60fps），故覆盖率检查
+  只在 `--pinned-active` 下启用。记录写入 `bench/post_fix.json` 和
+  `BENCHMARK §95.1`。`TODO_REMAINING` 把 ASTC（硬件不暴露）、Present 尾部
+  （平台同步）、单几何 submesh（按设计）标为 closed by constraint。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

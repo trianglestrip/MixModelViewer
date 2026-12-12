@@ -21,6 +21,13 @@ Baseline (2026-12-12): `python tools/run_gates.py` = **11/11 PASS** (fixture gat
 已关闭（本轮）：S1_Combined 整模全览 60fps（§96 策略 B）；`--cap-rotate-test`
 阈值标定并入门禁（阈值 10，门禁 11/11）。
 
+Closed by constraint (2026-12-12, no code path available):
+
+- **ASTC**：NVIDIA 桌面驱动不暴露 ASTC；BC1/BC7/zlib 已覆盖可用压缩路径。
+- **Present tail**：窗口/`pbuffer` 的 swap 由平台同步，应用侧无法移除；
+  调度已把可压缩部分压掉，剩余 p95/p99 记为环境上限。
+- **单几何内部 submesh 驻留**：按设计不做（§107），转换期拆分是支持路径。
+
 ### Out-of-core assessment (2026-12-12)
 
 What is already out-of-core: the whole FVM is mmap'd (OS paging); the instance
