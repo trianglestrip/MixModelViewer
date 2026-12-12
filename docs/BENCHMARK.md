@@ -4840,3 +4840,22 @@ watertight and now renders with culling on; its depth hash is unchanged
 This is a small fragment-level gain - the S1 fit view remains GPU
 triangle-throughput bound (section 133), so it does not reach 60 fps with full
 content.
+
+## 135. 2026-12-13: front-to-back opaque ordering (implemented, measured, reverted)
+
+Early-Z should reject fragments hidden behind nearer opaque surfaces, so the
+opaque commands were reordered nearest-first (geometry-center distance,
+rebuilt when the eye moves 5% of the set's spread, copied into a scratch
+command buffer by the existing copy shader, drawn as one MDI;
+`FVM_NO_OPAQUE_ORDER=1` for the A/B).
+
+| case | ordered | not ordered |
+|---|---:|---:|
+| S1 fit view, `--all-tiles` (2 runs) | 50.2 / 50.1 fps | 50.3 / 50.1 fps |
+| S1 interior, `--all-tiles` | 76.9 fps | 78.4 fps |
+
+No gain - expected: early-Z removes fragment work, and S1 is vertex/triangle
+throughput bound (section 133: resolution scaling does not move it and a depth
+prepass halves it). The reorder also costs a copy pass per rebuilt order, which
+is the small loss seen in the interior view. Reverted; `--validate --all-tiles`
+was double PASS while it existed (140,105 / 140,104).

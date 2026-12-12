@@ -1058,6 +1058,13 @@ use the Visual Studio generator.
   （+3.2%）；S1 混合模型不变（手动 `--backface` +3%）。BC7 门禁颜色常数随之
   刷新（深度不变）。门禁 15/15。
 
+- 第 126 轮：不透明绘制顺序（前到后）实验（2026-12-13，`BENCHMARK §135`）。
+  按几何中心距离近到远重排不透明命令（复用拷贝着色器写 scratch 命令缓冲，
+  单次 MDI；`FVM_NO_OPAQUE_ORDER` 可关）。实测 S1 整体视角 50.2/50.1 vs
+  50.3/50.1 fps、室内 76.9 vs 78.4 fps，无收益且略亏（每次重排一次拷贝）。
+  与 §133 一致：early-Z 只能省片元，S1 是顶点/三角形受限。已回退；当时代码
+  `--validate --all-tiles` 双 PASS（140,105/140,104）。门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
