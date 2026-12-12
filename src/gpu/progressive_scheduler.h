@@ -161,13 +161,6 @@ public:
     // Active share of the coverage-weighted projected area over all visible
     // tiles (0..1): the A/B metric for the coverage hint.
     float coverageActive() const { return _coverageActive; }
-    // Hierarchical activation (opt-in): tiles are grouped into cells of 64
-    // consecutive (spatially coherent) ids; cell boxes are projected first and
-    // only the tiles of visited cells get their priority computed. Tiles past
-    // the budget keep their previous priority.
-    void setHierarchicalActivation(bool enabled) { _hierActivation = enabled; }
-    bool hierarchicalActivation() const { return _hierActivation; }
-    size_t cellsVisited() const { return _cellsVisited; }
     // IO-pending hint from the renderer: a non-zero entry means the tile's
     // instance chunks are not resident, so activating it costs an upload.
     // The cost model adds a penalty for those tiles (cost-weighted mode).
@@ -264,32 +257,6 @@ private:
     std::vector<uint32_t> _sortBucketArea;
     std::vector<uint32_t> _sortBucketCenter;
     std::vector<uint32_t> _visibleTileScratch; // frustum-restricted re-sort
-    bool _hierActivation = false;
-    size_t _cellsVisited = 0;
-    // Cell grouping (64 consecutive tiles): union AABB + instance sum.
-    size_t _cellCount = 0;
-    std::vector<float> _cellCenter;   // 3 per cell
-    std::vector<float> _cellHalf;     // 3 per cell
-    std::vector<float> _cellPriority;
-    std::vector<uint32_t> _cellOrder;
-    std::vector<uint32_t> _cellInstances;
-    // Highest member-tile priority measured the last time the cell was
-    // visited, and whether it was ever visited. Cells are ordered by this
-    // (observed content) instead of the cell-box area once known, which keeps
-    // the walk's order close to the true tile order.
-    std::vector<float> _cellMemberMax;
-    std::vector<uint8_t> _cellSeen;
-    // Best-first merge across cells: every cell's members sorted descending,
-    // a cursor per cell and a max-heap keyed by the best pending entry (the
-    // box-area bound until the cell is refined, then the true member priority).
-    std::vector<uint32_t> _cellMembers;
-    std::vector<uint32_t> _cellCursor;
-    std::vector<uint8_t> _cellRefined;
-    std::vector<std::pair<float, uint32_t>> _cellHeap;
-    std::vector<uint8_t> _visitedScratch; // hierarchical walk bookkeeping
-    // 1 = the tile's priority was recomputed in the current re-sort. Stale
-    // tiles (hierarchical tail) must not stop the activation walk.
-    std::vector<uint8_t> _tileFresh;
     std::vector<float> _tileRawArea; // projected AABB area before the coverage weight
     std::vector<uint8_t> _tileCoverage;
     bool _hasTileCoverage = false;

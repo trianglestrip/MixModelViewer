@@ -1020,6 +1020,12 @@ use the Visual Studio generator.
   cell 比全量排序更贵。结论：该设计不划算，`--hier-activation` 保持默认关，
   属可删除候选而非继续调优。
 
+- 第 121 轮：删除层级激活路径（2026-12-13，`BENCHMARK §131`）。§128–§130 测了
+  三版：快但质量差（center 0.65–0.84 vs 0.998）；heap 归并版质量恢复
+  （0.998）但 1.25M tiles 时更慢（sched 4.65/5.30 vs 4.10/4.68 ms）。均非可用
+  改进，故整体删除（约 200 行：调度器成员、CLI、用法文本）。门禁 15/15、
+  frame-hash 不变。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

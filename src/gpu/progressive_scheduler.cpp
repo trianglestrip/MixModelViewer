@@ -116,42 +116,6 @@ ProgressiveScheduler::ProgressiveScheduler(const fvm::Model& model, size_t budge
         _tileHalfDiag[t] = std::sqrt(hx * hx + hy * hy + hz * hz);
     }
 
-    // Cell grouping for hierarchical activation: 64 consecutive tile ids.
-    // Tiles are Morton-ordered by the converter, so consecutive ids are
-    // spatially coherent and a cell box is a tight parent bound.
-    {
-        constexpr size_t kCellTiles = 64;
-        _cellCount = (bucketCount + kCellTiles - 1) / kCellTiles;
-        _cellCenter.assign(_cellCount * 3, 0.0f);
-        _cellHalf.assign(_cellCount * 3, 0.0f);
-        _cellPriority.assign(_cellCount, 0.0f);
-        _cellOrder.resize(_cellCount);
-        _cellInstances.assign(_cellCount, 0u);
-        _cellMemberMax.assign(_cellCount, 0.0f);
-        _cellSeen.assign(_cellCount, 0u);
-        for (size_t c = 0; c < _cellCount; ++c)
-        {
-            const size_t begin = c * kCellTiles;
-            const size_t end = std::min(begin + kCellTiles, bucketCount);
-            float lo[3] = {1e30f, 1e30f, 1e30f};
-            float hi[3] = {-1e30f, -1e30f, -1e30f};
-            for (size_t k = begin; k < end; ++k)
-            {
-                _cellInstances[c] += _tileInstanceCount[k];
-                for (int a = 0; a < 3; ++a)
-                {
-                    lo[a] = std::min(lo[a], _tileCenter[k * 3 + a] - _tileHalf[k * 3 + a]);
-                    hi[a] = std::max(hi[a], _tileCenter[k * 3 + a] + _tileHalf[k * 3 + a]);
-                }
-            }
-            for (int a = 0; a < 3; ++a)
-            {
-                _cellCenter[c * 3 + a] = 0.5f * (lo[a] + hi[a]);
-                _cellHalf[c * 3 + a] = 0.5f * (hi[a] - lo[a]);
-            }
-            _cellOrder[c] = static_cast<uint32_t>(c);
-        }
-    }
     _tilePriority.assign(bucketCount, 0.0f);
     _sortKeyA.assign(bucketCount, 0.0f);
     _sortKeyB.assign(bucketCount, 0.0f);
@@ -507,122 +471,7 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                 _sortKeyC[t] = centerKey;
             };
 
-            if (_hierActivation)
-            {
-                // Hierarchical activation: project the cell boxes once, walk
-                // the cells by priority and only compute the member tiles of
-                // visited cells. The unvisited remainder keeps the previous
-                // order (and its one-frame-old priorities), which is correct:
-                // the activation walk simply continues there if the budget is
-                // not exhausted.
-                for (size_t c = 0; c < _cellCount; ++c)
-                {
-                    float area = 0.0f, centerKey = 0.0f;
-                    const bool visible = projectBox(&_cellCenter[c * 3], &_cellHalf[c * 3],
-                                                    &area, &centerKey);
-                    // Observed member priority once the cell has been visited;
-                    // the box area only seeds the first order.
-                    _cellPriority[c] = !visible ? 0.0f
-                        : (_cellSeen[c] ? _cellMemberMax[c] : area);
-                }
-                std::sort(_cellOrder.begin(), _cellOrder.end(),
-                          [&](uint32_t a, uint32_t b) {
-                    if (_cellPriority[a] != _cellPriority[b])
-                        return _cellPriority[a] > _cellPriority[b];
-                    return a < b;
-                });
-                constexpr size_t kCellTiles = 64;
-                const size_t limitCost = std::max<size_t>(_budget, _activeCostCap);
-                std::vector<uint32_t> oldOrder = _tileOrder;
-                std::vector<uint8_t>& visited = _visitedScratch;
-                visited.assign(tiles, 0);
-                _tileFresh.assign(tiles, 0);
-                _cellMembers.assign(tiles, 0);
-                _cellCursor.assign(_cellCount, 0);
-                _cellRefined.assign(_cellCount, 0);
-                _cellHeap.clear();
-                _cellHeap.reserve(_cellCount);
-                const auto heapCmp = [](const std::pair<float, uint32_t>& a,
-                                        const std::pair<float, uint32_t>& b) {
-                    if (a.first != b.first) return a.first < b.first;
-                    return a.second > b.second;
-                };
-                // Upper bound for every visible cell: its box area.
-                for (uint32_t c = 0; c < _cellCount; ++c)
-                    if (_cellPriority[c] > 0.0f)
-                        _cellHeap.emplace_back(_cellPriority[c], c);
-                std::make_heap(_cellHeap.begin(), _cellHeap.end(), heapCmp);
-                _tileOrder.clear();
-                _tileOrder.reserve(tiles);
-                _cellsVisited = 0;
-                size_t potential = 0;
-                while (!_cellHeap.empty())
-                {
-                    std::pop_heap(_cellHeap.begin(), _cellHeap.end(), heapCmp);
-                    const std::pair<float, uint32_t> top = _cellHeap.back();
-                    _cellHeap.pop_back();
-                    const uint32_t c = top.second;
-                    const size_t begin = static_cast<size_t>(c) * kCellTiles;
-                    const size_t finish = std::min(begin + kCellTiles, tiles);
-                    if (!_cellRefined[c])
-                    {
-                        // First touch: compute this cell's member priorities
-                        // and sort them. Cells the merge never reaches are
-                        // never computed - that is the saving.
-                        _cellRefined[c] = 1;
-                        ++_cellsVisited;
-                        for (size_t k = begin; k < finish; ++k)
-                        {
-                            computeTilePriority(k);
-                            visited[k] = 1;
-                            if (k < _tileFresh.size()) _tileFresh[k] = 1;
-                            _cellMembers[k] = static_cast<uint32_t>(k);
-                        }
-                        std::sort(_cellMembers.begin() + begin, _cellMembers.begin() + finish,
-                                  [&](uint32_t a, uint32_t b) {
-                            if (_tilePriority[a] != _tilePriority[b])
-                                return _tilePriority[a] > _tilePriority[b];
-                            if (_sortKeyC[a] != _sortKeyC[b]) return _sortKeyC[a] > _sortKeyC[b];
-                            return a < b;
-                        });
-                        potential += _cellInstances[c];
-                        _cellCursor[c] = 0;
-                    }
-                    // Emit the cell's best pending tile, then re-queue the cell
-                    // with its next one. This is a k-way merge: the emitted
-                    // order is the true priority order over refined cells.
-                    const uint32_t memBegin = static_cast<uint32_t>(begin);
-                    const uint32_t memEnd = static_cast<uint32_t>(finish);
-                    const uint32_t idx = memBegin + _cellCursor[c];
-                    if (idx < memEnd)
-                    {
-                        const uint32_t v = _cellMembers[idx];
-                        _tileOrder.push_back(v);
-                        ++_cellCursor[c];
-                        if (memBegin + _cellCursor[c] < memEnd)
-                        {
-                            const uint32_t next = _cellMembers[memBegin + _cellCursor[c]];
-                            _cellHeap.emplace_back(_tilePriority[next], c);
-                            std::push_heap(_cellHeap.begin(), _cellHeap.end(), heapCmp);
-                        }
-                    }
-                    if (potential >= limitCost && _tileOrder.size() > 0)
-                    {
-                        // The refined cells already cover the working set;
-                        // stop refining further cells.
-                        if (!_cellHeap.empty() && _cellHeap.front().first <= 0.0f) break;
-                    }
-                }
-                for (uint32_t v : oldOrder)
-                    if (v < visited.size() && !visited[v]) _tileOrder.push_back(v);
-                _orderValid = true;
-                _lastResortFrame = _frameIndex;
-            }
-            else
-            {
-                for (size_t t = 0; t < tiles; ++t) computeTilePriority(t);
-                _tileFresh.assign(tiles, 1);
-            }
+            for (size_t t = 0; t < tiles; ++t) computeTilePriority(t);
         }
 
         // Center coverage telemetry: area inside the central fraction of the
@@ -651,8 +500,6 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                 ? _centerActiveArea / _centerVisibleArea : 0.0f;
             _coverageActive = visAll > 0.0f ? actAll / visAll : 0.0f;
         }
-        if (!_hierActivation)
-        {
         // Precompute the sort keys once: O(T) heavy math, then every one of
         // the O(T log T) comparisons is two array reads. Order: projected
         // area bucket (8 per octave, ~12%), then screen-center factor,
@@ -743,7 +590,6 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         }
         _orderValid = true;
         _lastResortFrame = _frameIndex;
-        }
 
         // Cost re-weighting (cost-weighted mode only): GPU cost of a tile is
         // vertex work (the view-independent base) plus fragment work roughly
@@ -892,17 +738,7 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                                  _tileDeferAge[tile] >= _occlusionRescueFrames;
             const bool maskedOut = _hasOcclusionMask && _tileOcclusionMask[tile] == 0 && !rescued;
             if (_hasViewProj && !_backfill && _tilePriority[tile] <= 0.0f)
-            {
-                // A stale tail entry may just not have been re-evaluated this
-                // re-sort (hierarchical activation): skip it instead of
-                // stopping, otherwise the working set under-fills.
-                if (tile < _tileFresh.size() && _tileFresh[tile] == 0) continue;
                 break;
-            }
-            // Hierarchical mode never activates a tile whose priority was not
-            // recomputed this re-sort: it may be anything from many frames ago.
-            if (_hierActivation && tile < _tileFresh.size() && _tileFresh[tile] == 0)
-                continue;
             const bool deferred = maskedOut;
             if (pass == 0 ? deferred : !deferred) continue;
             // Moving-cull: the camera travelled further this update than the

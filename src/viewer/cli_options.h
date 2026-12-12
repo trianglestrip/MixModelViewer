@@ -94,8 +94,6 @@ struct CliOptions
     // Coverage signal for the priority weight: post-cull drawn counts
     // (default) or the proxy-box approximation (--coverage-source proxy).
     bool coverageFromDrawn = true;
-    // Hierarchical activation (opt-in): cell-first walk of the tile order.
-    bool hierActivation = false;
     // Selected tiles are activated first (default on; --no-select-priority
     // restores the plain priority walk).
     bool selectPriority = true;

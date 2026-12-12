@@ -4756,3 +4756,13 @@ refining most cells). Earlier variants were fast-but-worse-quality; this one is
 quality-preserving but slower. Conclusion: `--hier-activation` does not pay
 off with this design, stays opt-in and off, and is a candidate for removal
 rather than further tuning.
+
+## 131. 2026-12-13: hierarchical activation removed
+
+Sections 128-130 measured three designs of `--hier-activation`: fast but
+lower quality (center coverage 0.65-0.84 vs 0.998), and finally a heap k-way
+merge that preserved quality (0.998) but was slower than the baseline at 1.25M
+tiles (sched 4.65/5.30 vs 4.10/4.68 ms). None was a usable improvement, so the
+whole path was removed (~200 lines: scheduler members, CLI flags, usage text).
+The O(T) cell-projection idea stays recorded here in case a future design wants
+to revisit it. Gates 15/15, frame hash unchanged.
