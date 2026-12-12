@@ -936,6 +936,16 @@ use the Visual Studio generator.
   停止，快转只触及少量 tile；高倍数只跳过可见 tile。保留为默认关的可选路径。
   门禁 15/15。
 
+- 第 110 轮：剔除后绘制实例数作为覆盖度反馈（2026-12-13，`BENCHMARK §122`）。
+  cull 在槽位钳制之后 `atomicAdd(tileDrawn[tileId], 1)`，reset 清零，回读环的
+  staging 槽同时存放可见字与绘制数（2×T×4 B）。调度器在
+  `--coverage-source drawn`（默认）下按 `0.25+0.75*min(drawn/tileInstances,1)`
+  加权；未激活 tile 无数据、统一取下限，激活候选间的相对顺序不变。
+  实测（occlusion_walls_proxy 离屏运动 6s，cov 指标仍用原始面积×代理覆盖度，
+  非自指）：proxy 0.7500 → **drawn 0.9000（+20% 相对）**，fps 323/325（噪声）。
+  drawn 源下 validate 双 PASS（proxy 120,000/119,999；S1 140,105/140,104）。
+  门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

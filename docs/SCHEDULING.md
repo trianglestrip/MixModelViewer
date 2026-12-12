@@ -223,11 +223,12 @@
    1.27 ms/帧（约 17% CPU）。四个输入（激活集、Hi-Z mask、调度优先级、眼位）
    逐字节比较不变时复用上次顺序 → 实测 **1.27 → 0.13 ms**。
    证据：`--profile-log`（stress_tinytiles）。风险低。
-2. **GPU 反馈的像素覆盖度**（来源：SVT feedback buffer / Cesium SSE）：
-   当前 A 用 tile AABB 的包围矩形，稀疏或斜视 tile 会被高估。让 GPU 把每 tile
-   实际可见像素数写回，下一帧作为优先级的面积项。
-   预期：排序更准（大空盒不再抢占）。风险中（回读/延迟一帧）。
-   证据：§58 4x4x4 代理盒实验无收益，说明 AABB 问题真实但不一定靠细分解决。
+2. **GPU 反馈的像素覆盖度**（已实现两版，§110/§122）：第一版用 Hi-Z 可见
+   代理盒数（0–8，打包进 tileVisible 的 bit 8–15），occlusion_walls_proxy
+   cov 0.1526 → 0.1741。第二版（当前默认）改用剔除后实际绘制实例数
+   （`tileDrawn` 缓冲 + 同一 8 槽回读环），cov **0.75 → 0.90（+20% 相对）**，
+   fps 不变。`--coverage-source proxy` 回退旧信号，`--no-coverage-priority`
+   关闭权重。
 3. **内容 AABB 代替 tile AABB**：FVM 的 TileRecord 是“实例半对角扩展后”的
    包围盒，用于剔除是必需的，用于优先级偏大。可另存紧包围盒供优先级使用。
    预期：同上。风险低-中（格式/转换器改动）。
