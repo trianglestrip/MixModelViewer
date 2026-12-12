@@ -737,6 +737,15 @@ use the Visual Studio generator.
   固定码率（1/8），对照片类纹理才是收益点。`textured-convert` 门禁加入 bc1
   构建并要求同哈希；门禁 11/11。
 
+- 第 86 轮：转换器支持纹理 UV set（2026-12-12，`BENCHMARK §100`）。
+  `extractMesh` 原固定读 UV0；现在按首个带纹理材质的 `ufbx_texture.uv_set`
+  在 `mesh.uv_sets` 中匹配，非 0 时打印 `[fbx2fvm] uv set: ...`。
+  `gen_textured_fbx.py --uv-set <n>` 把 `UVSet` 写进 Texture 的
+  `Properties70`（直接 `UVSet:` 键 ufbx 不读），UV1=UV0 的镜像坐标。
+  证据：64x64 checker `--uv-set 0` 颜色哈希 `0xf739266a87724b7b`，
+  `--uv-set 1` => `uv set: mesh 'TexturedCube' uses UV set 1`、颜色哈希
+  `0x71552b7fb301aee7`（确实换了采样坐标）。默认路径不变，门禁 11/11。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

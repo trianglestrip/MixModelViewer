@@ -6,8 +6,8 @@ Baseline (2026-12-12): `python tools/run_gates.py` = **11/11 PASS** (fixture gat
 
 ## Open items (authoritative, 2026-12-12)
 
-1. **纹理**：仅 base-color/diffuse、UV set 0；转换侧已有 BC1（`--texture-bc1`，§99），
-   BC7 编码未做；无 ASTC（NVIDIA 桌面不暴露）。
+1. **纹理**：仅 base-color/diffuse；UV set 由纹理的 `uv_set` 选定（§100，不再固定 0）；
+   转换侧已有 BC1（`--texture-bc1`，§99），BC7 编码未做；无 ASTC（NVIDIA 桌面不暴露）。
 2. **几何驻留**：chunk 粒度；单几何内部 submesh/index-range 分片未做。
 3. **场景图**：`node_chain` 之外的更丰富层级元数据未存。
 4. **预测性 IO / out-of-core**：整文件 mmap + Win32 预取，无按需分页/轨道预测。

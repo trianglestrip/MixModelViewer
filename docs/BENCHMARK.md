@@ -3867,3 +3867,25 @@ BC1 is fixed-rate (1/8 of RGBA8) where zlib's ratio varies with content, which
 is the point of the option. `run_gates.py`'s textured-convert gate now also
 converts the cube with `--texture-bc1` and requires the same color hash
 (gates 11/11).
+
+## 100. 2026-12-12: converter honours the texture's UV set
+
+`extractMesh` always read `mesh.vertex_uv` (UV set 0). ufbx exposes every
+`LayerElementUV` as `mesh.uv_sets` and the texture names the one it samples
+(`ufbx_texture.uv_set`), so the converter now selects the set of the first
+textured material, falling back to set 0. `fbx2fvm` prints
+`[fbx2fvm] uv set: mesh '<name>' uses UV set <n>` when it is not set 0.
+
+`tools/gen_textured_fbx.py --uv-set <n>` writes the `UVSet` property into the
+texture's `Properties70` block (a direct `UVSet:` key is ignored by ufbx) and
+UV set 1 is the mirrored coordinates of set 0.
+
+Evidence (64x64 checker cube):
+
+| build | converter | color-hash |
+|---|---|---|
+| `--uv-set 0` | set 0 (default) | `0xf739266a87724b7b` |
+| `--uv-set 1` | `[fbx2fvm] uv set: mesh 'TexturedCube' uses UV set 1` | **`0x71552b7fb301aee7`** |
+
+The different color hash proves the texture now samples UV set 1. The default
+path is unchanged (set 0), so `run_gates.py` stays 11/11.

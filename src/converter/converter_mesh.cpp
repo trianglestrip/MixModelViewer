@@ -324,8 +324,36 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
 {
     if (!src || src->num_indices == 0 || src->num_vertices == 0) return;
 
+    // UV set selection: ufbx exposes every LayerElementUV as mesh.uv_sets and
+    // the texture names the one it samples (ufbx_texture.uv_set). Use the set
+    // of the first textured material; set 0 when nothing names one. Before
+    // this the converter always read set 0, so a model whose base-color map
+    // lives on UV1 rendered with the wrong coordinates.
+    size_t uvSetIndex = 0;
+    for (size_t mi = 0; mi < src->materials.count; ++mi)
+    {
+        const ufbx_material* mat = src->materials.data[mi];
+        if (!mat) continue;
+        const ufbx_texture* tex = mat->pbr.base_color.texture;
+        if (!tex) tex = mat->fbx.diffuse_color.texture;
+        if (!tex || tex->uv_set.length == 0) continue;
+        for (size_t s = 0; s < src->uv_sets.count; ++s)
+        {
+            const ufbx_string& name = src->uv_sets.data[s].name;
+            if (name.length == tex->uv_set.length &&
+                std::memcmp(name.data, tex->uv_set.data, name.length) == 0)
+            {
+                uvSetIndex = s;
+                break;
+            }
+        }
+        break;
+    }
     dst->name = std::string(src->name.data, src->name.length);
     if (dst->name.empty()) dst->name = "geometry_" + std::to_string(meshIndex);
+    if (uvSetIndex != 0)
+        std::printf("[fbx2fvm] uv set: mesh '%s' uses UV set %zu\n",
+                    dst->name.c_str(), uvSetIndex);
     dst->min[0] = dst->min[1] = dst->min[2] = 1e30f;
     dst->max[0] = dst->max[1] = dst->max[2] = -1e30f;
 
@@ -365,7 +393,11 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
             float p[3][3];
             float n[3][3];
             float uv[3][2];
-            const bool hasUv = src->vertex_uv.exists;
+            const ufbx_vertex_vec2& uvAttr =
+                (uvSetIndex < src->uv_sets.count)
+                    ? src->uv_sets.data[uvSetIndex].vertex_uv
+                    : src->vertex_uv;
+            const bool hasUv = uvAttr.exists;
             for (int k = 0; k < 3; ++k)
             {
                 const uint32_t corner = triangles[t + k];
@@ -379,8 +411,8 @@ void extractMesh(size_t meshIndex, const ufbx_mesh* src, RawMesh* dst)
                 n[k][2] = static_cast<float>(nor.z);
                 // UVs are per corner (same index space as positions).
                 const ufbx_vec2 tuv =
-                    (hasUv && src->vertex_uv.indices.count > corner)
-                        ? src->vertex_uv.values[src->vertex_uv.indices[corner]]
+                    (hasUv && uvAttr.indices.count > corner)
+                        ? uvAttr.values[uvAttr.indices[corner]]
                         : ufbx_vec2{0.0f, 0.0f};
                 uv[k][0] = static_cast<float>(tuv.x);
                 uv[k][1] = static_cast<float>(tuv.y);

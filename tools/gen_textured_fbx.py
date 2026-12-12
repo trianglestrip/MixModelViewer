@@ -65,6 +65,8 @@ def main():
                         help="embed the PNG in the FBX (base64 Content) "
                              "instead of referencing an external file")
     parser.add_argument("--size", type=int, default=8, help="texture size (px)")
+    parser.add_argument("--uv-set", type=int, default=0,
+                        help="UV set the texture samples (0 or 1)")
     parser.add_argument("--alpha", type=float, default=1.0,
                         help="material alpha (<1 writes a TransparentColor)")
     args = parser.parse_args()
@@ -118,11 +120,17 @@ def main():
     parts.append("\t\t\tUV: *%d {\n\t\t\t\ta: %s\n\t\t\t}\n" % (len(uvs), fmt_array(uvs)))
     parts.append("\t\t\tUVIndex: *%d {\n\t\t\t\ta: %s\n\t\t\t}\n" % (len(uv_index), fmt_array(uv_index)))
     parts.append("\t\t}\n")
+    # UV set 1 mirrors the coordinates so a texture that samples UV1 is
+    # visibly different from one sampling UV0 (the converter must honour
+    # ufbx_texture.uv_set).
+    uvs2 = []
+    for i in range(0, len(uvs), 2):
+        uvs2.extend([1.0 - uvs[i], 1.0 - uvs[i + 1]])
     parts.append("\t\tLayerElementUV: 1 {\n")
     parts.append("\t\t\tVersion: 101\n\t\t\tName: \"UVChannel_2\"\n")
     parts.append("\t\t\tMappingInformationType: \"ByPolygonVertex\"\n")
     parts.append("\t\t\tReferenceInformationType: \"IndexToDirect\"\n")
-    parts.append("\t\t\tUV: *%d {\n\t\t\t\ta: %s\n\t\t\t}\n" % (len(uvs), fmt_array(uvs)))
+    parts.append("\t\t\tUV: *%d {\n\t\t\t\ta: %s\n\t\t\t}\n" % (len(uvs2), fmt_array(uvs2)))
     parts.append("\t\t\tUVIndex: *%d {\n\t\t\t\ta: %s\n\t\t\t}\n" % (len(uv_index), fmt_array(uv_index)))
     parts.append("\t\t}\n")
     parts.append("\t\tLayerElementMaterial: 0 {\n")
@@ -162,6 +170,10 @@ def main():
     parts.append("\t\t}\n\t}\n")
 
     parts.append('\tTexture: 4, "Texture::Checker", "" {\n')
+    if args.uv_set > 0:
+        parts.append("\t\tProperties70:  {\n")
+        parts.append(f'\t\t\tP: "UVSet", "KString", "", "", "UVChannel_{args.uv_set + 1}"\n')
+        parts.append("\t\t}\n")
     parts.append("\t\tType: \"TextureVideoClip\"\n\t\tVersion: 202\n")
     parts.append('\t\tTextureName: "Texture::Checker"\n')
     parts.append('\t\tMedia: "Video::Checker"\n')
