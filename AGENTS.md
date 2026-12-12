@@ -877,6 +877,16 @@ use the Visual Studio generator.
   叠加，透明绘制受 overdraw 主导（20k 运动 1.5 fps，开/关排序 668 vs 669 ms），
   排序自身成本无法端到端分离；算法收益以复杂度论证，不宣称帧时。门禁 13/13。
 
+- 第 103 轮：最小 weighted blended OIT（2026-12-12，`BENCHMARK §114`）。
+  新增 `--oit`（默认关）：RGBA16F 累积 + R16F revealage 目标（仅在开启时创建，
+  共享场景深度），逐附件混合（ONE/ONE；ZERO/ONE_MINUS_SRC_COLOR），
+  `uOit` uniform 复用同一着色器（附件 1 写 reveal），合成 pass 做
+  `accum/max(a,eps)` 并乘以 `1-reveal`。实测：transp600 颜色哈希由
+  `0x1a0f5b41b3f4c3b0` 变为 `0xe67b81c5dcbd4dc4`（近似，顺序无关）；
+  transp20000 运动帧时 671 → 806 ms，**更慢**（overdraw 才是成本）。
+  因此仅作为可选正确性路径保留，不作为优化；真正的 overdraw 降低需要
+  分辨率缩放/剔除/alpha-to-coverage，未做。门禁 13/13。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
