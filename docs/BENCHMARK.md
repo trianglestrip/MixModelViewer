@@ -4388,3 +4388,27 @@ unchanged (0 changes at 333 fps).
 
 Default behaviour is untouched (`--render-scale 1.0`), frame hash
 `0x38b05ac9dc80f813`.
+
+## 118. 2026-12-12: benchmark standard re-verified on the current tree
+
+The baseline run was last recorded before OIT, `--render-scale` and the
+adaptive scale landed. Re-ran the standard on the current build:
+
+`python tools/bench_standard.py --models stress_310k.fvm pipe_network_1m.fvm
+S1_Combined.fvm --scenarios window-static window-motion --repeats 3
+--baseline bench/baseline_rtx2060s.json` => **PASS** (record
+`bench/run_445ed9f.json`).
+
+| model | scenario | fps | p95 | active | drawn |
+|---|---|---:|---:|---:|---:|
+| stress_310k | static | 60.2 | 17.25 | 310,000 | 3,609,024 |
+| stress_310k | motion | 60.2 | 17.31 | 308,976 | 3,603,408 |
+| pipe_network_1m | static | 60.1 | 17.43 | 1,077,600 | 32,536,764 |
+| pipe_network_1m | motion | 60.1 | 17.34 | 882,016 | 21,347,028 |
+| S1_Combined | static | 60.1 | 17.34 | 68,425 | 27,250,788 |
+| S1_Combined | motion | 60.1 | 18.10 | 139,081 | 16,614,862 |
+
+Every scenario is 59.9-60.2 fps with p95 <= 18.1 ms; S1's drawn-triangle count
+again moves with the strategy-B equilibrium (the coverage check only applies
+with `--pinned-active`). The new opt-in features (OIT, render scale) are off in
+the baseline, so this confirms the defaults are unchanged.
