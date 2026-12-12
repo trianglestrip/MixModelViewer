@@ -774,6 +774,18 @@ use the Visual Studio generator.
   独立 5/6/5 端点）。新增门禁 `textured-convert (BC7 mode 6)`（要求压缩池、
   深度哈希一致、颜色哈希等于记录值）；门禁 12/12。
 
+- 第 90 轮：out-of-core 评估 + HUD 源端 id（2026-12-12）。评估结论：
+  已落地 mmap、实例 chunk 池 + 页表 LRU、几何 slab（含 UV）LRU、纹理逐层 LRU；
+  仍全量常驻的是 gather（40B/实例）、slot 映射（4B）、选择掩码（4B）与命令环
+  （stress_10m：gl-buffer 1030.8 MB，固定部分 585.5 MB，其中 gather 家族约
+  440 MB）。**未按 active-set 上限裁剪 gather**：compact slot 空间是静态
+  per-geometry 前缀和布局，裁剪需在 cull/gather/透明排序/validate 全部加钳制，
+  且软 `maxActive` 不是硬上界（屏内 tile 受保护可超限），错误的界会静默破坏
+  相邻几何；唯一可证明安全的 `min(n_g, maxActive)` 只对单几何超限的合成模型
+  有效。决定保持全量，记录在 `TODO_REMAINING` 的 Out-of-core assessment。
+  另：HUD SceneGraph 节点显示 `src=<sourceId>`；修正调度器排序注释与实际
+  比较器不一致（去掉未实现的 nearest 项）。门禁 12/12。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

@@ -470,8 +470,11 @@ void ViewerApp::drawSceneGraphPanel()
                 selectionChanged.emit();
             }
             ImGui::SameLine();
+            const unsigned long long srcId =
+                (model.hasSceneNodes() && static_cast<size_t>(ni) < model.sceneNodeCount())
+                    ? static_cast<unsigned long long>(model.sceneNodes()[ni].sourceId) : 0ull;
             const bool open = ImGui::TreeNodeEx("##sgn", ImGuiTreeNodeFlags_SpanAvailWidth,
-                "[%d] inst=%zu %s", ni, n.instanceIds.size(),
+                "[%d] src=%llu inst=%zu %s", ni, srcId, n.instanceIds.size(),
                 n.path.empty() ? "(root)" : n.path.c_str());
             ++shownN;
             if (open) {

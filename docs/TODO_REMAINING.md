@@ -20,6 +20,35 @@ Baseline (2026-12-12): `python tools/run_gates.py` = **11/11 PASS** (fixture gat
 已关闭（本轮）：S1_Combined 整模全览 60fps（§96 策略 B）；`--cap-rotate-test`
 阈值标定并入门禁（阈值 10，门禁 11/11）。
 
+### Out-of-core assessment (2026-12-12)
+
+What is already out-of-core: the whole FVM is mmap'd (OS paging); the instance
+SSBO is a chunked pool with a page table and LRU (VRAM-budget capped); the
+geometry VBO/EBO/UV is a chunked slab with LRU; texture layers have a per-layer
+LRU; uploads are PBO/fenced.
+
+What stays fully resident, measured on `stress_10m.fvm` (gl-buffer 1030.8 MB,
+instance pool 459 MB, fixed 585.5 MB): the gather buffer (40 B/instance =
+400 MB), the slot->geometry map (4 B = 40 MB), the selection mask (4 B = 40 MB)
+and the command ring. Real BIM models are small in instance count
+(S1_Combined: 140k instances -> ~6 MB of gather), so this only matters for
+multi-million-instance stress models.
+
+Sizing gather/slotToGeom to `maxActive` was assessed and NOT done: the compact
+slot space is a static per-geometry layout (`geomOffset[g]` = prefix sum of each
+geometry's capacity), so shrinking it requires a bounded allocation plus
+clamping in cull, gather, the transparent sort and validate - and the soft
+`maxActive` cap is not a hard bound (on-screen tiles are protected, so the
+active set can exceed it). A wrong bound corrupts neighbouring geometries
+silently. The only provably safe cap is `min(n_g, maxActive)` per geometry,
+which helps only when one geometry holds more instances than the cap
+(stress_10m), and needs the same clamping work. Decision: keep full capacity;
+revisit only if multi-million-instance models become the target.
+
+Predictive IO is mmap prefetch (`PrefetchVirtualMemory`) of the next tiles; a
+velocity-based predictor was considered in earlier rounds and has no measured
+headroom to recover (page faults on mapped data are cheap).
+
 
 ## Done (verified slices)
 - Converter texture extraction 2026-12-11: `converter_texture.{h,cpp}` decodes

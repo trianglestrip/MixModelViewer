@@ -452,11 +452,9 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         }
         // Precompute the sort keys once: O(T) heavy math, then every one of
         // the O(T log T) comparisons is two array reads. Order: projected
-        // area desc, then screen-center distance (secondary, quantized),
-        // then angular size (halfDiag^2 / distance^2) desc, then tile id.
-        // The area bucket is log2-spaced (64 buckets per octave, ~1% area
-        // resolution) so the center key actually breaks near-equal areas; a
-        // raw float tie-break would almost never fire.
+        // area bucket (8 per octave, ~12%), then screen-center factor,
+        // then exact area, then angular size (halfDiag^2 / distance^2),
+        // then tile id.
         const size_t keyTiles = _tileCenter.size() / 3;
         for (size_t t = 0; t < keyTiles; ++t)
         {
