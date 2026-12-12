@@ -4237,3 +4237,43 @@ generator (or our FBX assets) uses is Phong - connecting a texture to
 textures (`decoded=1`). The tree is back to the verified normal-map state
 (gates 13/13). Roughness/metalness maps stay unsupported until a source with a
 PBR material model is available.
+
+## 113. 2026-12-12: isolating the transparent sort cost; multi-geometry >4096
+
+### Sort cost (isolated)
+The transparent sort re-runs only when the eye moved more than 5% of the
+transparent set's spread, so the 20k fixture was overdraw-bound and hid it.
+`--orbit-distance-scale 20` shrinks the cube's screen footprint (overdraw
+negligible) while the transparent block stays the same size; comparing
+`FVM_NO_TRANSPARENT_SORT=1` against the default then isolates the sort.
+Average frame time, windowed offscreen, `--motion-test`, 2 s:
+
+| fixture | records | sort off | sort on | sort cost |
+|---|---:|---:|---:|---:|
+| transp5000 | 5,000 | 2.807 ms | 3.347 ms | **0.54 ms** |
+| transp20000 | 20,000 | 8.828 ms | 12.442 ms | **3.61 ms** |
+
+At `--orbit-distance-scale 50` both variants measured 0.354 ms - the sort
+threshold is not crossed there, which confirms the 20x numbers are the sort.
+The chunk+merge sort is O(n log n), but its merge probes read 40-byte records;
+packing keys into a parallel buffer is the obvious next optimization if large
+transparent blocks become common.
+
+### Overdraw (identified, not fixed)
+At normal viewing distance the same fixtures are dominated by
+transparent-over-transparent overdraw (20k stacked cubes: 1.5 fps under
+motion with or without the sort). The correct fix is order-independent
+transparency (weighted blended OIT) - a large feature, recorded as the next
+candidate rather than attempted here.
+
+### Multi-geometry >4096
+`transp5000.fbx --instances 30000 --split-tris 1` => 6 transparent geometries
+with 5,000 visible records each:
+
+| check | result |
+|---|---|
+| viewer | `[transparent-sort] geometries=6 multi=6 maxCount=5000` |
+| validate | cull-outputs PASS 30000/30000, hide-instance PASS 29999/29999 |
+
+Every geometry's block is sorted through its own scratch offset and the whole
+block is validated, so the >4096 path is not single-geometry-only.
