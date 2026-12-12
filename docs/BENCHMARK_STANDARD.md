@@ -34,6 +34,7 @@ numbers are not comparable.
 | `window-static` | window, fit view, default features | 2 s warm-up + 10 s measure | 3 |
 | `window-motion` | window, `--motion-test` (orbit/pitch/zoom script) | 10 s | 3 |
 | `offscreen-throughput` | `--offscreen --all-tiles` | 3 s | 3 |
+| `window-static-pinned` | `--hard-max-active --max-active N` (tool: `--pinned-active N`) | 10 s | 3 |
 | `budget` | `--vram-budget-mb 512/1024/2048`, 128 MB pressure + `--geom-residency-test` | 3 s | 2 |
 | `correctness` | `--validate --all-tiles`, `--frame-hash`, `tools/fvm_bounds_test.py`, `tools/run_gates.py` | every change | 1 |
 
@@ -131,4 +132,13 @@ python tools/bench_standard.py --baseline bench/baseline_rtx2060s.json
 
 # refresh the baseline for this GPU
 python tools/bench_standard.py --update-baseline bench/baseline_rtx2060s.json
+
+# scheduling-order A/B: pin the active set so strategy-B equilibrium noise
+# cannot swamp the ordering change
+python tools/bench_standard.py --quick --models S1_Combined.fvm \
+  --scenarios window-static --pinned-active 90000 \
+  --extra-flags=--no-center-priority --json bench/ab_nocenter.json
+python tools/bench_standard.py --quick --models S1_Combined.fvm \
+  --scenarios window-static --pinned-active 90000 --json bench/ab_center.json
+python tools/bench_standard.py --compare-only bench/ab_nocenter.json bench/ab_center.json
 ```

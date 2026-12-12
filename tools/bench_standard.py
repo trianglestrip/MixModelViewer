@@ -96,12 +96,14 @@ def parse_run(out):
     return rec
 
 
-def scenario_args(name, quick):
+def scenario_args(name, quick, pinned_active=0):
+    pin = (["--hard-max-active", "--max-active", str(pinned_active)]
+           if pinned_active > 0 else [])
     if name == "window-static":
-        return ["--benchmark", "5" if quick else "10", "--no-hud"]
+        return ["--benchmark", "5" if quick else "10", "--no-hud", *pin]
     if name == "window-motion":
         return ["--benchmark", "5" if quick else "10", "--no-hud",
-                "--motion-test"]
+                "--motion-test", *pin]
     if name == "offscreen-throughput":
         return ["--benchmark", "3", "--no-hud", "--offscreen", "--all-tiles"]
     raise ValueError(name)
@@ -123,13 +125,13 @@ def summarize(repeats):
     return out
 
 
-def run_model(model, scenarios, repeats, extra, quick):
+def run_model(model, scenarios, repeats, extra, quick, pinned_active=0):
     entry = {"path": str(model), "bytes": model.stat().st_size,
              "sha256": sha256(model), "scenarios": {}}
     for name in scenarios:
         recs = []
         for i in range(repeats):
-            code, out = run_viewer(model, [*scenario_args(name, quick), *extra])
+            code, out = run_viewer(model, [*scenario_args(name, quick, pinned_active), *extra])
             if code != 0:
                 print(f"[bench] {model.name} {name}: rc={code}")
             rec = parse_run(out)
@@ -199,6 +201,8 @@ def main():
     ap.add_argument("--json", default="bench/last_run.json")
     ap.add_argument("--baseline", default=None)
     ap.add_argument("--update-baseline", default=None)
+    ap.add_argument("--pinned-active", type=int, default=0,
+                    help="pin --hard-max-active --max-active N (scheduling-order A/B)")
     ap.add_argument("--compare-only", nargs=2, metavar=("BASELINE", "CURRENT"),
                     default=None, help="compare two JSON files, do not run")
     args = ap.parse_args()
@@ -237,7 +241,8 @@ def main():
     for model in models:
         print(f"[bench] model {model.name}")
         result["models"][model.name] = run_model(
-            model, scenarios, repeats, args.extra_flags, args.quick)
+            model, scenarios, repeats, args.extra_flags, args.quick,
+            args.pinned_active)
 
     out_path = REPO / args.json
     out_path.parent.mkdir(parents=True, exist_ok=True)
