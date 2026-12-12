@@ -228,7 +228,8 @@ void Pipeline::configureGeometrySlab(uint32_t chunkGeomCount, uint32_t maxSlots)
         const auto g1=_model.geometry(ci.firstGeom+ci.geomCount-1);
         ci.vertexStart = static_cast<uint32_t>((g0.positions - _model.positionsBase()) / 3);
         const uint32_t v1 = static_cast<uint32_t>((g1.positions - _model.positionsBase()) / 3);
-        ci.vertexCount = (v1 + (uint32_t)g1.positionCount) - ci.vertexStart;
+        // positionCount is components (vertexCount * 3): convert to vertices.
+        ci.vertexCount = (v1 + (uint32_t)(g1.positionCount / 3u)) - ci.vertexStart;
         ci.indexStart = static_cast<uint32_t>(g0.indices - _model.indicesBase());
         const uint32_t i1 = static_cast<uint32_t>(g1.indices - _model.indicesBase());
         ci.indexCount = (i1 + (uint32_t)g1.indexCount) - ci.indexStart;

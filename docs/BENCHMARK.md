@@ -4042,3 +4042,39 @@ Evidence (reconverted models):
 Files converted before this round keep zeros/identity (the section is optional
 and self-describing through the record size in the section header). Gates
 12/12.
+
+## 107. 2026-12-12: slab chunk vertex span fix; intra-geometry residency verdict
+
+### Bug found while assessing intra-geometry residency
+`configureGeometrySlab` computed a chunk's vertex span from
+`GeometryView::positionCount`, which is **components** (vertexCount * 3), so every
+slab chunk was 3x too large: the slab allocated 3x the needed vertex/UV memory
+and a single huge geometry crashed the viewer when the slab was enabled
+(measured: `terrain_whole.fvm`, 5,992,100 vertices - access violation during the
+chunk upload). Fixed by dividing by 3.
+
+Evidence (`build/verify/terrain.fbx`, 2.09M tris, 1024x1024 grid):
+
+| case | output |
+|---|---|
+| terrain_whole + slab, before | crash (access violation) |
+| terrain_whole + slab, after | `[geom-slab] chunks=1 slots=1 maxV=5992100 slabMB=115.42`, 558.5 fps, `[geom-residency-test] PASS` |
+| terrain_whole `--validate --all-tiles` | cull-outputs PASS 1, hide-instance PASS 0 |
+| terrain_split (45 geoms) + `--geom-slab-slots 2` | `chunks=45 slots=2 maxV=514805 slabMB=19.89`, residentChunks=2/45, `[geom-residency-test] PASS`, 2086.9 fps |
+| terrain_split `--validate --all-tiles` | cull-outputs PASS 44, hide-instance PASS 43 |
+| S1_Combined @128 MB auto-slab | slot count 18 -> **42** (slot size is now correct); still skipped (per-tile chunks 644) |
+
+### Intra-geometry submesh residency (verdict: conversion-side splitting is the path)
+A geometry is drawn by exactly one indirect command whose index range is the
+whole geometry, so within the slab a geometry is one chunk: it is either fully
+resident or not drawn. Splitting its index range across slab slots would need
+one command per sub-range (the cull pass writes `commands[g]` once, and the
+instance set is shared by every sub-range), plus reset/draw/validate changes -
+and a partially resident geometry would still draw only the resident ranges.
+
+The supported path is conversion-side splitting: `--split-tris` (spatial) and
+`--manifold-split` (connected components) turn one huge mesh into many
+geometries, each independently chunkable. Measured above: the same terrain is
+1 chunk (115 MB, cannot be partially resident) whole, and 45 chunks under a
+2-slot cap after `--split-tris 200000`. No code change is planned for
+intra-geometry slab residency.

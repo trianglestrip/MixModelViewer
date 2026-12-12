@@ -804,6 +804,17 @@ use the Visual Studio generator.
   translation=(84.000 24.000 -8.000)`。旧文件字段为零/单位值（可选段）。
   门禁 12/12。
 
+- 第 93 轮：几何 slab chunk 顶点跨度修复 + 单几何驻留结论（2026-12-12，
+  `BENCHMARK §107`）。`configureGeometrySlab` 用 `positionCount`（分量数，
+  vertexCount*3）当作顶点数，导致每个 chunk 大 3 倍：slab 多占 3 倍显存，
+  且单几何大模型（terrain 2.09M 三角、5.99M 顶点）开 slab 直接崩溃。已除 3。
+  证据：terrain_whole + slab 由崩溃 → 558.5 fps、`slabMB=115.42`、residency
+  PASS；`--validate --all-tiles` 双 PASS；terrain_split（45 几何）2 slots 下
+  residentChunks=2/45、PASS、2086.9 fps；S1@128MB 的 slot 数 18→42（仍因
+  per-tile 644 跳过）。单几何内部 submesh 驻留**按设计不做**：一个几何只有
+  一条间接命令，分片只能部分绘制；转换期 `--split-tris`/`--manifold-split`
+  才是支持路径（同一 terrain 全量 1 chunk vs 拆分后 45 chunks）。门禁 12/12。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

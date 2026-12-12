@@ -9,7 +9,8 @@ Baseline (2026-12-12): `python tools/run_gates.py` = **11/11 PASS** (fixture gat
 1. **纹理**：仅 base-color/diffuse；UV set 由纹理的 `uv_set` 选定（§100，不再固定 0）；
    转换侧已有 BC1（`--texture-bc1`，§99）与 BC7 mode 6（`--texture-bc7`，§104）；
    无 ASTC（NVIDIA 桌面不暴露）。
-2. **几何驻留**：chunk 粒度；单几何内部 submesh/index-range 分片未做。
+2. **几何驻留**：chunk 粒度；单几何内部 submesh 分片**按设计不做**（§107：一个几何一条命令，
+   分片只能部分绘制；用转换期 `--split-tris`/`--manifold-split` 拆分）。chunk 顶点跨度 3x 计费 bug 已修。
 3. **场景图**：已存 parent/name/实例映射、源端 `sourceId`/类型/局部变换（§101/§106），
    HUD/CLI 直接消费持久化层级（§105）。
 4. **预测性 IO / out-of-core**：整文件 mmap + Win32 预取，无按需分页/轨道预测。
