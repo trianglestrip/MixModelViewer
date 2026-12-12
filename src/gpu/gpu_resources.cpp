@@ -352,11 +352,14 @@ void destroyGeometryBuffers(osg::GLExtensions* g, UploadedBuffers* out)
     if (out->transparentGatherVao) { g->glDeleteVertexArrays(1, &out->transparentGatherVao); out->transparentGatherVao = 0; }
     const unsigned int bufs[] = {out->positionVbo, out->normalVbo, out->ebo, out->edgeEbo,
                                  out->gatherSsbo, out->slotToGeomSsbo,
-                                 out->transparentGatherSsbo, out->transparentOffsetSsbo};
+                                 out->transparentGatherSsbo, out->transparentOffsetSsbo,
+                                 out->transparentScratchSsbo, out->transparentScratchOffsetSsbo};
     for (unsigned int b : bufs) { if (b) g->glDeleteBuffers(1, &b); }
     out->positionVbo = out->normalVbo = out->ebo = out->edgeEbo = 0;
     out->gatherSsbo = out->slotToGeomSsbo = 0;
     out->transparentGatherSsbo = out->transparentOffsetSsbo = 0;
+    out->transparentScratchSsbo = out->transparentScratchOffsetSsbo = 0;
+    out->transparentScratchCapacity = 0;
 }
 
 bool rebuildGatherBuffers(osg::GLExtensions* g, UploadedBuffers* out)
@@ -428,6 +431,30 @@ bool buildTransparentGatherBuffers(osg::GLExtensions* g, UploadedBuffers* out)
                                             offsets.data(), GL_STATIC_DRAW);
     out->transparentGatherSsbo = makeBuffer(g, GL_SHADER_STORAGE_BUFFER,
                                             total * kGatherStride, nullptr, GL_DYNAMIC_DRAW);
+    // Scratch for the full sort above kMaxSort: one pow2-sized block per
+    // transparent geometry, so the global bitonic network never crosses
+    // another geometry's data.
+    {
+        std::vector<uint32_t> scratchOffsets(out->geometryCount, 0);
+        size_t scratchTotal = 0;
+        for (uint32_t geom : out->transparentGeometries)
+        {
+            if (geom >= out->geometryCapacity.size()) continue;
+            scratchOffsets[geom] = static_cast<uint32_t>(scratchTotal);
+            uint32_t pow2 = 1;
+            while (pow2 < out->geometryCapacity[geom]) pow2 <<= 1;
+            scratchTotal += 2u * pow2; // ping-pong merge buffers
+        }
+        out->transparentScratchCapacity = scratchTotal;
+        out->transparentScratchOffsetSsbo = makeBuffer(
+            g, GL_SHADER_STORAGE_BUFFER,
+            std::max<size_t>(1, out->geometryCount) * sizeof(uint32_t),
+            scratchOffsets.data(), GL_STATIC_DRAW);
+        out->transparentScratchSsbo = makeBuffer(
+            g, GL_SHADER_STORAGE_BUFFER,
+            std::max<size_t>(1, scratchTotal) * kGatherStride, nullptr,
+            GL_DYNAMIC_DRAW);
+    }
     if (out->transparentGatherVao)
     {
         g->glDeleteVertexArrays(1, &out->transparentGatherVao);

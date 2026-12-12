@@ -489,25 +489,10 @@ bool Pipeline::validateVisibleCounts(osg::GLExtensions* g, std::string* error,
                 const float dz = r.t[2] - _lastCameraPos[2];
                 return dx * dx + dy * dy + dz * dz;
             };
-            // Above the shader's kMaxSort only the NEAREST kMaxSort records
-            // are guaranteed sorted: the block is [unsorted far part][sorted
-            // near part]. Verify both the exact far-to-near order at the tail
-            // and that the far part is at least as distant as the near part.
-            const uint32_t kMaxSort = 4096;
-            const uint32_t sortedBegin = (count > kMaxSort) ? (count - kMaxSort) : 0;
-            for (uint32_t i = 0; i < count; ++i)
-            {
-                const GatherRec& r = records[base + i];
-                if (r.geometryId != g)
-                {
-                    if (error)
-                        *error = "transparent sort block for geometry " + std::to_string(g) +
-                                 " contains geometry " + std::to_string(r.geometryId);
-                    return false;
-                }
-            }
+            // The shader now orders the whole block: exact far-to-near for
+            // every count (shared memory up to kMaxSort, global memory above).
             float prev = 1e30f;
-            for (uint32_t i = sortedBegin; i < count; ++i)
+            for (uint32_t i = 0; i < count; ++i)
             {
                 const float d = dist(i);
                 if (d > prev + 1e-3f * std::max(1.0f, prev))
@@ -518,21 +503,6 @@ bool Pipeline::validateVisibleCounts(osg::GLExtensions* g, std::string* error,
                     return false;
                 }
                 prev = d;
-            }
-            if (sortedBegin > 0)
-            {
-                const float nearestSorted = dist(sortedBegin);
-                for (uint32_t i = 0; i < sortedBegin; ++i)
-                {
-                    if (dist(i) < nearestSorted * (1.0f - 1e-3f))
-                    {
-                        if (error)
-                            *error = "transparent sort for geometry " + std::to_string(g) +
-                                     " has a far record inside the near part at " +
-                                     std::to_string(i);
-                        return false;
-                    }
-                }
             }
         }
     }

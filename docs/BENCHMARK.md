@@ -3930,33 +3930,37 @@ paths. `run_gates.py` stays 11/11 (the default path does not read the field).
 
 ## 102. 2026-12-12: transparent ordering above 4096 records
 
-`transparent_sort.comp.glsl` used to copy a >4096 block in compact order.
-Now, for `count > kMaxSort`:
+`transparent_sort.comp.glsl` used to copy a >4096 block in compact order. It
+now orders the whole block, and `validateVisibleCounts` checks the whole block
+(exact far-to-near, no cap) for every transparent geometry.
 
-1. a 256-bin distance histogram (shared atomics) finds a threshold bin such
-   that at least kMaxSort records are nearer than it;
-2. records in nearer bins are reserved into the shared bitonic sort (capped at
-   4096; tie overflow goes to the far part), the rest are written to the front
-   of the block in compact order;
-3. the near part is sorted far-to-near and written after the far part.
+Evolution, each step measured:
+1. Partial: 256-bin histogram selected the nearest 4096, sorted them, and put
+   them after the unsorted far part.
+2. Full, global bitonic network (net = pow2(count)) in a per-geometry scratch
+   block with workgroup barriers. Correct, but the network needs
+   O(log^2 n) barrier stages - far too slow at large counts.
+3. **Current: chunk sort + Merge Path.** Each 4096 chunk is bitonic-sorted
+   ascending in shared memory (written to the second ping-pong buffer to avoid
+   in-place permutation hazards), then pairwise merged with binary-search ranks
+   until one ascending run remains; the block is written back in reverse
+   (far-to-near). O(n log n) compares, one barrier per merge pass, 2 * pow2
+   scratch records per geometry.
 
-So the block is `[unsorted far part][exactly sorted nearest 4096]` - the near
-part, where blending artifacts are visible, is ordered; only the far part is
-approximate. `validateVisibleCounts` verifies exactly that layout (tail
-non-increasing, and no far-part record nearer than the near part).
+Evidence (`gen_textured_fbx.py --alpha 0.5` + `fbx2fvm --instances N`):
 
-Evidence (`gen_textured_fbx.py --alpha 0.5` + `fbx2fvm --instances 5000`):
+| N | validate |
+|---:|---|
+| 600 | cull-outputs PASS 600/600, hide-instance PASS 599/599 (shared path) |
+| 5,000 | cull-outputs PASS 5000/5000, hide-instance PASS 4999/4999 |
+| 20,000 | cull-outputs PASS 20000/20000, hide-instance PASS 19999/19999 |
 
-| check | result |
-|---|---|
-| viewer | `[transparent-sort] geometries=1 multi=1 maxCount=5000` |
-| validate | cull-outputs PASS 5000/5000, hide-instance PASS 4999/4999 |
-| fault injection (inverted order compare) | `transparent sort for geometry 0 is not far-to-near at instance 904` - proves the check runs and the near part starts at count-4096 |
-| 600-instance fixture | still PASS (exact path) |
-| S1_Combined | validate double PASS |
-| gates | 11/11 |
-
-The shader's shared budget is 4096 keys + 4096 indices + 256 bins ~= 33 KB.
+Cost caveat: these fixtures stack N copies of one cube, so the transparent draw
+is overdraw-bound (`--motion-test` 20k: ~1.5 fps with or without the sort -
+`FVM_NO_TRANSPARENT_SORT=1` is 669 vs 668 ms). The sort's own cost is not
+separable end-to-end in this fixture; the algorithm change is justified by
+complexity (O(n log n) vs O(n log^2 n) barrier stages), not by a frame-time
+claim. Gates 13/13.
 
 ## 103. 2026-12-12: eviction headroom (negative result, reverted)
 

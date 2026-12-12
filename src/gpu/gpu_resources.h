@@ -175,6 +175,11 @@ struct UploadedBuffers
     // the transparent geometries' instance capacities (usually tiny), not the
     // whole scene.
     unsigned int transparentGatherSsbo = 0;
+    // Scratch for the > kMaxSort transparent sort (one pow2 block per
+    // transparent geometry) and the per-geometry offset table it indexes.
+    unsigned int transparentScratchSsbo = 0;
+    unsigned int transparentScratchOffsetSsbo = 0;
+    size_t transparentScratchCapacity = 0;
     unsigned int transparentGatherVao = 0;
     unsigned int transparentOffsetSsbo = 0;
     size_t transparentInstanceCapacity = 0;

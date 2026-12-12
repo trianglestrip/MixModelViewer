@@ -296,6 +296,8 @@ void Pipeline::drawTransparentPass(osg::GLExtensions* g, int slot, const float c
             g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, _buffers.geomOffsetSsbo);
             g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, _buffers.transparentOffsetSsbo);
             g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, _buffers.transparentOrderSsbo);
+            g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, _buffers.transparentScratchSsbo);
+            g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, _buffers.transparentScratchOffsetSsbo);
             if (_uTransparentSortCamera >= 0)
                 g->glUniform3fv(_uTransparentSortCamera, 1, cameraPos);
             g->glDispatchCompute(static_cast<GLuint>(transparentCount), 1, 1);

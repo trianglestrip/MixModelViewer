@@ -10,13 +10,15 @@
 // geometry's block (transparentOffset[g]).
 //
 // One workgroup per transparent geometry.
-//  - count <= kMaxSort: exact bitonic sort in shared memory.
-//  - count >  kMaxSort: the nearest kMaxSort records are selected (256-bin
-//    distance histogram + threshold), sorted exactly, and written AFTER the
-//    remaining records, which keep compact order. The far part is drawn first
-//    and the near part - where blending artifacts are visible - is ordered.
-// The sort network works on (key, source index) pairs, 8 bytes per entry, so
-// kMaxSort = 4096 fits in 32 KB of shared memory.
+//  - count <= kMaxSort: exact bitonic sort in shared memory over
+//    (key, source index) pairs, 8 bytes per entry (kMaxSort = 4096, 32 KB).
+//  - count >  kMaxSort: chunked merge sort in a per-geometry scratch block.
+//    Each 4096-record chunk is bitonic-sorted in shared memory (ascending),
+//    then pairwise merged with the Merge Path technique until one run
+//    remains; the result is written back in reverse (far-to-near). Work is
+//    O(n log n) compares with one barrier per merge pass instead of the
+//    O(n log^2 n) barriers an in-global bitonic network needs (measured
+//    1.5 fps at 20k records before this rewrite).
 
 struct GatherRecord {
     float q[4];
@@ -32,26 +34,53 @@ layout(std430, binding = 2) readonly buffer Counts { uint counts[]; };
 layout(std430, binding = 3) readonly buffer GeomOffsets { uint geomOffset[]; };
 layout(std430, binding = 4) readonly buffer TransOffsets { uint transOffset[]; };
 layout(std430, binding = 5) readonly buffer Order { uint order[]; };
+// Per-geometry scratch for counts above kMaxSort: 2 * pow2(count) records
+// (ping-pong merge buffers), indexed through scratchOffset[g].
+layout(std430, binding = 6) buffer Scratch { GatherRecord scratch[]; };
+layout(std430, binding = 7) readonly buffer ScratchOffsets { uint scratchOffset[]; };
 
 uniform vec3 uCameraPos;
 
 const uint kMaxSort = 4096u;
-const uint kBins = 256u;
+const float kPadKey = 3.0e38; // padding sorts after every real instance
 
 shared float sKey[kMaxSort];
 shared uint sIdx[kMaxSort];
-shared uint sBins[kBins];
-shared uint sMinBits;
-shared uint sMaxBits;
-shared uint sThreshold;
-shared uint sNearCount;
-shared uint sFrontCount;
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 float distSq(uint i) {
     const vec3 d = vec3(gather[i].t[0], gather[i].t[1], gather[i].t[2]) - uCameraPos;
     return dot(d, d);
+}
+
+// Ascending key of a scratch record. Padding (marked in geometryId) is +inf.
+float keyOf(GatherRecord r) {
+    if (r.geometryId == 0xFFFFFFFFu) return kPadKey;
+    const vec3 d = vec3(r.t[0], r.t[1], r.t[2]) - uCameraPos;
+    return dot(d, d);
+}
+
+// Bitonic sort of the shared arrays into ASCENDING order (net = pow2).
+void bitonicSharedAscending(uint net) {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint stride = gl_WorkGroupSize.x;
+    for (uint k = 2u; k <= net; k <<= 1u) {
+        for (uint j = k >> 1u; j > 0u; j >>= 1u) {
+            for (uint i = tid; i < net; i += stride) {
+                const uint ixj = i ^ j;
+                if (ixj <= i) continue;
+                const bool ascending = ((i & k) == 0u);
+                const bool swap = ascending ? (sKey[i] > sKey[ixj])
+                                            : (sKey[i] < sKey[ixj]);
+                if (swap) {
+                    const float tk = sKey[i]; sKey[i] = sKey[ixj]; sKey[ixj] = tk;
+                    const uint ti = sIdx[i]; sIdx[i] = sIdx[ixj]; sIdx[ixj] = ti;
+                }
+            }
+            barrier();
+        }
+    }
 }
 
 void main() {
@@ -63,7 +92,7 @@ void main() {
     const uint stride = gl_WorkGroupSize.x;
 
     if (count <= kMaxSort) {
-        // Network size: smallest power of two >= count.
+        // Exact far-to-near sort in shared memory (descending keys).
         uint net = 1u;
         while (net < count) net <<= 1u;
         for (uint i = tid; i < net; i += stride) {
@@ -97,90 +126,86 @@ void main() {
         return;
     }
 
-    // ---- count > kMaxSort ----------------------------------------------
-    if (tid == 0u) {
-        sMinBits = 0xffffffffu;
-        sMaxBits = 0u;
-        sNearCount = 0u;
-        sFrontCount = 0u;
-        sThreshold = 0u;
-    }
-    for (uint b = tid; b < kBins; b += stride) sBins[b] = 0u;
-    barrier();
-
-    // Non-negative float bits compare like the floats, so atomicMin/Max on
-    // the bit patterns gives the distance range without float atomics.
-    for (uint i = tid; i < count; i += stride) {
-        const uint bits = floatBitsToUint(distSq(src + i));
-        atomicMin(sMinBits, bits);
-        atomicMax(sMaxBits, bits);
-    }
-    barrier();
-    const float minD = uintBitsToFloat(sMinBits);
-    const float maxD = uintBitsToFloat(sMaxBits);
-    const float range = maxD - minD;
-
-    for (uint i = tid; i < count; i += stride) {
-        const float d = distSq(src + i);
-        uint bin = 0u;
-        if (range > 0.0) bin = uint((d - minD) / range * float(kBins - 1u));
-        atomicAdd(sBins[min(bin, kBins - 1u)], 1u);
-    }
-    barrier();
-
-    // Threshold: the nearest bin where the cumulative count reaches
-    // kMaxSort. Everything in bins <= threshold is a near candidate.
-    if (tid == 0u) {
-        uint cumulative = 0u;
-        uint b = 0u;
-        for (; b < kBins; ++b) {
-            cumulative += sBins[b];
-            if (cumulative >= kMaxSort) break;
-        }
-        sThreshold = min(b, kBins - 1u);
-    }
-    barrier();
-
-    for (uint i = tid; i < count; i += stride) {
-        const float d = distSq(src + i);
-        uint bin = 0u;
-        if (range > 0.0) bin = uint((d - minD) / range * float(kBins - 1u));
-        bool near = (min(bin, kBins - 1u) <= sThreshold);
-        if (near) {
-            const uint slot = atomicAdd(sNearCount, 1u);
-            if (slot < kMaxSort) { sKey[slot] = d; sIdx[slot] = i; near = true; }
-            else near = false; // tie overflow: treated as far
-        }
-        if (!near) {
-            const uint f = atomicAdd(sFrontCount, 1u);
-            sorted[dst + f] = gather[src + i];
-        }
-    }
-    barrier();
-
-    const uint nearCount = min(sNearCount, kMaxSort);
+    // ---- count > kMaxSort: chunk sort + merge passes ----------------------
+    const uint base = scratchOffset[g];
     uint net = 1u;
-    while (net < nearCount) net <<= 1u;
-    for (uint i = tid; i < net; i += stride)
-        if (i >= nearCount) sKey[i] = -1.0;
-    barrier();
+    while (net < count) net <<= 1u;
 
-    for (uint k = 2u; k <= net; k <<= 1u) {
-        for (uint j = k >> 1u; j > 0u; j >>= 1u) {
-            for (uint i = tid; i < net; i += stride) {
-                const uint ixj = i ^ j;
-                if (ixj <= i) continue;
-                const bool ascending = ((i & k) == 0u);
-                const bool swap = ascending ? (sKey[i] < sKey[ixj])
-                                            : (sKey[i] > sKey[ixj]);
-                if (swap) {
-                    const float tk = sKey[i]; sKey[i] = sKey[ixj]; sKey[ixj] = tk;
-                    const uint ti = sIdx[i]; sIdx[i] = sIdx[ixj]; sIdx[ixj] = ti;
-                }
-            }
-            barrier();
+    // Load the block into buffer A (scratch[base]) with +inf padding.
+    for (uint i = tid; i < net; i += stride) {
+        if (i < count) {
+            scratch[base + i] = gather[src + i];
+        } else {
+            GatherRecord pad;
+            pad.q[0] = 0.0; pad.q[1] = 0.0; pad.q[2] = 0.0; pad.q[3] = 1.0;
+            pad.t[0] = 0.0; pad.t[1] = 0.0; pad.t[2] = 0.0;
+            pad.scale = 1.0;
+            pad.geometryId = 0xFFFFFFFFu;
+            pad.instanceIndex = 0u;
+            scratch[base + i] = pad;
         }
     }
-    for (uint i = tid; i < nearCount; i += stride)
-        sorted[dst + sFrontCount + i] = gather[src + sIdx[i]];
+    barrier();
+
+    // Sort each kMaxSort chunk ascending in shared memory. The write-back
+    // goes to the OTHER buffer: an in-place permutation would let one thread
+    // overwrite a record another thread has not read yet.
+    for (uint chunk = 0; chunk < net; chunk += kMaxSort) {
+        for (uint i = tid; i < kMaxSort; i += stride) {
+            const GatherRecord r = scratch[base + chunk + i];
+            sKey[i] = keyOf(r);
+            sIdx[i] = chunk + i;
+        }
+        barrier();
+        bitonicSharedAscending(kMaxSort);
+        for (uint i = tid; i < kMaxSort; i += stride) {
+            scratch[base + net + chunk + i] = scratch[base + sIdx[i]];
+        }
+        barrier();
+    }
+
+    // Merge pairs of ascending runs: Merge Path (binary search per element).
+    bool srcIsA = false; // the chunk sort left the data in buffer B
+    for (uint run = kMaxSort; run < net; run <<= 1u) {
+        const uint srcBase = base + (srcIsA ? 0u : net);
+        const uint dstBase = base + (srcIsA ? net : 0u);
+        const uint pairLen = run << 1u;
+        for (uint o = tid; o < net; o += stride) {
+            const uint pairBase = (o / pairLen) * pairLen;
+            const uint local = o - pairBase;
+            const uint aBase = pairBase;
+            const uint bBase = pairBase + run;
+            if (local < run) {
+                // Element from run A: place after A[0..a) and B elements < it.
+                const GatherRecord ea = scratch[srcBase + aBase + local];
+                const float ka = keyOf(ea);
+                uint lo = 0u, hi = run;
+                while (lo < hi) {
+                    const uint mid = (lo + hi) >> 1u;
+                    if (keyOf(scratch[srcBase + bBase + mid]) < ka) lo = mid + 1u;
+                    else hi = mid;
+                }
+                scratch[dstBase + pairBase + local + lo] = ea;
+            } else {
+                // Element from run B: place after B[0..b) and A elements <= it.
+                const uint b = local - run;
+                const GatherRecord eb = scratch[srcBase + bBase + b];
+                const float kb = keyOf(eb);
+                uint lo = 0u, hi = run;
+                while (lo < hi) {
+                    const uint mid = (lo + hi) >> 1u;
+                    if (keyOf(scratch[srcBase + aBase + mid]) <= kb) lo = mid + 1u;
+                    else hi = mid;
+                }
+                scratch[dstBase + pairBase + b + lo] = eb;
+            }
+        }
+        barrier();
+        srcIsA = !srcIsA;
+    }
+
+    // Ascending result -> descending output (far first).
+    const uint resBase = base + (srcIsA ? 0u : net);
+    for (uint i = tid; i < count; i += stride)
+        sorted[dst + (count - 1u - i)] = scratch[resBase + i];
 }
