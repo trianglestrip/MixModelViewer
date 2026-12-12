@@ -892,6 +892,7 @@ void viewer::ViewerApp::run()
                 snapshot.resortMinFrames = scheduler->resortMinFrames();
                 snapshot.costCap = scheduler->activeCostCap();
                 snapshot.centerCoverage = scheduler->centerCoverage();
+                snapshot.foveatedDeferred = scheduler->foveatedDeferredTiles();
                 snapshot.activeCost = scheduler->activeCost();
                 schedTelemetry.log(frame, budgetController, snapshot);
             }

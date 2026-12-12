@@ -3777,6 +3777,37 @@ foveated ordering semantics, but there is no measured benefit to claim.
 Pinned 90k, drawn triangles: center on 37,556,760 vs off 37,453,847 (+0.27%,
 deterministic), fps 60.2 in both - a different tile set, same frame time.
 
+### Foveated deferral (opt-in, default off)
+Cesium-style deferral while navigating: tiles whose projected center lies
+outside the center cone go to the second budget pass instead of competing with
+centered ones; nothing is dropped and idle backfill completes the model.
+`--foveated-defer` / `--foveated-cone <f>` (default cone 0.35), telemetry
+`foveated=<n>`.
+
+| model | cap | defer off | cone 0.35 | cone 0.6 |
+|---|---:|---:|---:|---:|
+| S1_Combined | 90,000 | center 0.8443, 60.3 fps | center 0.8442 (0 deferred), 60.0 fps | center 0.8015, 60.1 fps |
+| pipe_network_1m | cap | center 0.9130, 60.2 fps | center 0.9155, 60.2 fps | center 0.9123, 60.2 fps |
+
+No measurable center-coverage gain, and a wide cone hurts it on S1 (small
+centered tiles replace large ones that the area-weighted metric counts), so the
+feature stays opt-in and default off. On S1 at cone 0.35 nothing is deferred at
+all - the model fills the view (all tile centers inside the cone).
+
+High tile-count check (`build/verify/stress_310k_s1.fvm`, 38,750 tiles,
+regenerated with `fbx2fvm assets/models/stress_310k.fbx ... --tile-size 8`,
+pinned cap 60,000, `--motion-test`):
+
+| variant | deferred tiles | center coverage | fps |
+|---|---:|---:|---:|
+| defer off | 0 | 0.2128 | 60.1 |
+| cone 0.35 | 2,658 | 0.2126 | 60.1 |
+| cone 0.6 | 12,716 | 0.2131 | 60.2 |
+| cone 0.9 | 29,616 | 0.2167 | 60.0 |
+
+The deferral does engage at this tile count; the coverage gain is +1.8%
+relative at the widest cone only, within noise of the fps. Keep opt-in.
+
 ### Coverage check scope
 The strategy-B equilibrium moves between runs (S1 window-static active
 56k-112k), so the drawn-triangle coverage check applies only with

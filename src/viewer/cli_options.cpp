@@ -56,6 +56,9 @@ void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& feat
         else if (arg == "--center-priority") opt.centerPriority = true;
         else if (arg == "--no-center-priority") opt.centerPriority = false;
         else if (arg == "--center-coverage" && i + 1 < argc) opt.centerCoverage = (float)std::atof(argv[++i]);
+        else if (arg == "--foveated-defer") opt.foveatedDefer = true;
+        else if (arg == "--no-foveated-defer") opt.foveatedDefer = false;
+        else if (arg == "--foveated-cone" && i + 1 < argc) opt.foveatedCone = (float)std::atof(argv[++i]);
         else if (arg == "--no-cap-evict-visible") opt.capEvictVisible = false;
         else if (arg == "--no-cost-cap") opt.costCap = false;
         else if (arg == "--cost-cap") opt.costCap = true;

@@ -84,6 +84,18 @@ public:
     // weighted by the same projected-AABB area the priority order uses.
     // 0 when no view is set. Compared between --center-priority on/off.
     void setCenterCoverageRadius(float fraction) { _centerCoverageFrac = std::clamp(fraction, 0.05f, 1.0f); }
+    // Foveated deferral (CesiumJS foveatedScreenSpaceError): while the camera
+    // is moving, tiles whose projected center is outside the center cone are
+    // deferred to the second budget pass instead of competing with centered
+    // tiles. Nothing is dropped - once the camera is idle (backfill) the
+    // deferral stops and the model completes. cone = 1 - r threshold on the
+    // center factor (0.35 ~= outside the central 65% of the NDC radius).
+    void setFoveatedDefer(bool enabled) { _foveatedDefer = enabled; }
+    bool foveatedDefer() const { return _foveatedDefer; }
+    void setFoveatedCone(float cone) { _foveatedCone = std::clamp(cone, 0.0f, 1.0f); }
+    float foveatedCone() const { return _foveatedCone; }
+    // Inactive tiles deferred by the foveated pass during the last update.
+    size_t foveatedDeferredTiles() const { return _foveatedDeferred; }
     float centerCoverage() const { return _centerCoverage; }
     float centerVisibleArea() const { return _centerVisibleArea; }
     float centerActiveArea() const { return _centerActiveArea; }
@@ -196,6 +208,9 @@ private:
     std::vector<uint32_t> _sortBucketArea;
     std::vector<uint32_t> _sortBucketCenter;
     float _centerCoverageFrac = 0.5f;
+    bool _foveatedDefer = false;
+    float _foveatedCone = 0.35f;
+    size_t _foveatedDeferred = 0;
     float _centerCoverage = 0.0f;
     float _centerVisibleArea = 0.0f;
     float _centerActiveArea = 0.0f;

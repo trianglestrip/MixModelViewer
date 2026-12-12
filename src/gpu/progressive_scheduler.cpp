@@ -568,7 +568,11 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
     // in. Without it a cap frozen exactly at activeCost deadlocks - no tile can
     // activate and nothing is over cap, so nothing is ever evicted.
     _capBlockedOnScreen = false;
-    const int passes = _hasOcclusionMask ? 2 : 1;
+    // Foveated deferral is only meaningful while navigating (idle backfill
+    // must complete the model) and with a valid view.
+    const bool foveatedActive = _foveatedDefer && !_backfill && _hasViewProj &&
+                                _sortKeyC.size() >= _tileActivation.size();
+    const int passes = (_hasOcclusionMask || foveatedActive) ? 2 : 1;
     // Once every instance is active there is nothing to activate: skip the
     // O(T) walk entirely (the steady state of a fully streamed model).
     for (int pass = 0; pass < passes && _activeInstances < _model.instanceCount(); ++pass)
@@ -593,9 +597,13 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                                  tile < _tileDeferAge.size() &&
                                  _tileDeferAge[tile] >= _occlusionRescueFrames;
             const bool maskedOut = _hasOcclusionMask && _tileOcclusionMask[tile] == 0 && !rescued;
-            if (pass == 0 ? maskedOut : !maskedOut) continue;
             if (_hasViewProj && !_backfill && _tilePriority[tile] <= 0.0f)
                 break;
+            // Foveated: outside the center cone -> second pass (never dropped).
+            const bool foveatedOut = foveatedActive && tile < _sortKeyC.size() &&
+                                     _sortKeyC[tile] < _foveatedCone;
+            const bool deferred = maskedOut || foveatedOut;
+            if (pass == 0 ? deferred : !deferred) continue;
             // Working-set cap: once the cap is reached, only on-screen tiles may
             // still consume budget. Off-screen tiles would be evicted again in
             // the same update, so loading them would be pure churn.
@@ -713,11 +721,14 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         const size_t tiles = _tileActivation.size();
         const size_t occ = _hasOcclusionMask ? std::min(tiles, _tileOcclusionMask.size()) : 0;
         const size_t io = _hasTileIoPending ? std::min(tiles, _tileIoPending.size()) : 0;
+        _foveatedDeferred = 0;
         for (size_t t = 0; t < tiles; ++t)
         {
             if (_tileActivation[t]) continue;
             if (t < occ && _tileOcclusionMask[t] == 0) ++_occludedDeferred;
             if (t < io && _tileIoPending[t]) ++_ioPendingTiles;
+            if (foveatedActive && t < _sortKeyC.size() && _sortKeyC[t] < _foveatedCone)
+                ++_foveatedDeferred;
         }
     }
     // 2-phase HZB candidates: same deferred set (stale-HZB rejects) that will be

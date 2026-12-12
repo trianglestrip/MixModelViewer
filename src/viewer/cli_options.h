@@ -91,7 +91,11 @@ struct CliOptions
     bool centerPriority = true;
     // Central fraction used by the center-coverage statistic (0.5 = the
     // middle half of the screen).
-    float centerCoverage = 0.5f; // --cap-rotate-test: pinned-cap rotation deadlock probe
+    float centerCoverage = 0.5f;
+    // Foveated deferral while navigating. Opt-in: the A/B on S1/1M shows no
+    // center-coverage gain (cone 0.6 slightly hurts), so it is not default.
+    bool foveatedDefer = false;
+    float foveatedCone = 0.35f; // --cap-rotate-test: pinned-cap rotation deadlock probe
     // Operator speed multipliers (HUD sliders; 1 = the historical speed).
     float panSpeed = 1.0f;
     float zoomSpeed = 1.0f;

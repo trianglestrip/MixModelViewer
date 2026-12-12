@@ -714,6 +714,8 @@ use the Visual Studio generator.
   S1 固定 cap 30k/50k/90k 三档 A/B 显示中心次键为中性（覆盖率差 ≤0.0002、
   fps 相同），加权变体（w=1/2）反而降低覆盖率故删除；覆盖率的
   drawn-triangle 检查只在 `--pinned-active` 下启用（策略 B 均衡 56k–112k 抖动）。
+  又：Cesium 式 foveated deferral（`--foveated-defer`，`--foveated-cone`，
+  默认关）已实现；A/B 无中心覆盖率收益（cone 0.6 反而更低），故保持默认关。
 
 ## 7. Git workflow
 

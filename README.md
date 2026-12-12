@@ -156,6 +156,7 @@ flowchart TD
 - `--box-select-test x0 y0 x1 y1` : exact pixel box selection gate
 - `--center-priority` / `--no-center-priority` : screen-center secondary key within projected-area buckets (default on)
 - `--center-coverage <f>` : central fraction used by the `center=` coverage telemetry (default 0.5)
+- `--foveated-defer` / `--foveated-cone <f>` : defer non-central tiles while navigating (opt-in; no measured gain)
 - `--cap-rotate-test` : cost-cap rotation probe (manual)
 - `--switch-to <model> --after <s>` : headless HUD-load path for CI
 

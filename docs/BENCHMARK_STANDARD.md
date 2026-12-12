@@ -102,6 +102,8 @@ quality/feature change, and accompanied by a `BENCHMARK.md` section.
 - Present/pbuffer tails dominate the p95 of 10M/1M; the scheduler cannot remove
   them. Report `draw`/`cull`/`swap` separately.
 - TAA/SSAO default-on changed every baseline after round 90; always record flags.
+- Opt-in scheduling flags (`--foveated-defer`, `--no-center-priority`) must be part
+  of the recorded flags; their effect is only measurable with `--pinned-active`.
 - Strategy B (visible eviction) displays a subset of geometry: always report
   `active`/`drawn`/`evictedTotal` next to fps.
 - Single-run noise is +/-10% on this machine; repeats are mandatory.
