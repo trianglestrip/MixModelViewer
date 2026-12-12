@@ -990,7 +990,7 @@ void viewer::ViewerApp::run()
             const double meanMs = sorted[(histCount * 9) / 10];
             const double sinceMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - lastChange).count();
-            if (histCount == 16 && sinceMs > cooldownMs && meanMs > 0.0)
+            if (histCount >= 4 && sinceMs > cooldownMs && meanMs > 0.0)
             {
                 const double targetMs = budgetController.targetFpsEnabled()
                     ? 1000.0 / budgetController.targetFps() : (1000.0 / 60.0);

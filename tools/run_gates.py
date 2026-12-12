@@ -264,6 +264,45 @@ def main():
         report("textured-convert (BC7 mode 6)", bc7_ok,
                f" (depth {bc7_depth} color {bc7_color})")
 
+        # 2e-2b) Adaptive render scale (--render-scale auto):
+        #   - a fast model must stay at native scale (do not trade quality
+        #     when the frame target is met);
+        #   - an overdraw-bound fixture (translucent cube x 20000) must
+        #     converge downward.
+        fast = OUT / "occlusion_walls_proxy.fvm"
+        if fast.exists():
+            proc = run([str(fast), "--benchmark", "3", "--no-hud",
+                        "--motion-test", "--render-scale", "auto"])
+            out = proc.stdout + proc.stderr
+            changes = re.findall(r"\[render-scale\] ([\d.]+) -> ([\d.]+)", out)
+            report("adaptive render-scale (fast model stays native)",
+                   proc.returncode == 0 and len(changes) == 0,
+                   f" ({len(changes)} changes)")
+        else:
+            print("[gates] adaptive render-scale (fast): SKIP (missing asset)")
+
+        overdraw_dir = REPO / "build" / "verify" / "gate_scale"
+        overdraw_dir.mkdir(parents=True, exist_ok=True)
+        od_fbx = overdraw_dir / "overdraw.fbx"
+        od_fvm = overdraw_dir / "overdraw.fvm"
+        subprocess.run([sys.executable, str(gen), str(od_fbx),
+                        "--size", "16", "--alpha", "0.5"],
+                       capture_output=True, text=True, timeout=120)
+        subprocess.run([str(conv_exe), str(od_fbx), str(od_fvm),
+                        "--instances", "20000"],
+                       capture_output=True, text=True, timeout=120)
+        if od_fvm.exists():
+            proc = run([str(od_fvm), "--benchmark", "3", "--no-hud",
+                        "--motion-test", "--render-scale", "auto"])
+            out = proc.stdout + proc.stderr
+            changes = re.findall(r"\[render-scale\] ([\d.]+) -> ([\d.]+)", out)
+            final = float(changes[-1][1]) if changes else 1.0
+            report("adaptive render-scale (overdraw converges)",
+                   proc.returncode == 0 and len(changes) > 0 and final <= 0.5,
+                   f" ({len(changes)} changes, final {final:.2f})")
+        else:
+            print("[gates] adaptive render-scale (overdraw): SKIP (conversion failed)")
+
         # 2e-1c) Normal map: the same cube with a normal map must shade
         #        differently (material.normalTextureId is sampled and perturbs
         #        the shading normal) while the depth image stays equal.

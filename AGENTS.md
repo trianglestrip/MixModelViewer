@@ -903,6 +903,13 @@ use the Visual Studio generator.
   1M 0 次；transp20000 两次收敛到 0.25（稳态 p50 0.48ms，原 353ms）。
   默认仍为 1.0（opt-in），门禁 13/13、哈希不变。
 
+- 第 106 轮：自适应缩放的自动化门禁（2026-12-12，`BENCHMARK §117`）。
+  `run_gates.py` 新增两项：快速模型（occlusion_walls_proxy）必须 0 次缩放；
+  overdraw 夹具（半透明立方体 ×20,000）必须至少 1 次且最终 ≤0.5。
+  构建门禁时发现真实缺陷：决策需要满 16 帧窗口，1.5 fps 场景要等约 10 秒才
+  首次降档（3 秒门禁 0 次）；热身改为 4 帧，p90 按已有样本计算。
+  结果：`PASS (0 changes)` / `PASS (2 changes, final 0.25)`，门禁 **15/15**。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

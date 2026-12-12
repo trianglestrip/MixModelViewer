@@ -4367,3 +4367,24 @@ The windowed path only scales when the tail actually misses the target; the
 scale never changed on the 60 fps models. Default stays `--render-scale 1.0`
 (opt-in), so the gates are unchanged: 13/13, frame hash
 `0x38b05ac9dc80f813`.
+
+## 117. 2026-12-12: gate for adaptive render scale; 4-frame warm-up
+
+`run_gates.py` now checks both directions of `--render-scale auto`:
+
+| gate | command | expected |
+|---|---|---|
+| fast model stays native | `occlusion_walls_proxy --motion-test --render-scale auto` | 0 scale changes |
+| overdraw converges | translucent cube x 20,000 (`gen_textured_fbx --alpha 0.5`), 3 s motion | >= 1 change, final scale <= 0.5 |
+
+Measured: `PASS (0 changes)` and `PASS (2 changes, final 0.25)`. Gates are now
+**15/15**.
+
+Building the second gate exposed a real limitation: the decision required a
+full 16-frame window, so a scene running at ~1.5 fps waited ~10 s before
+scaling down (the 3 s gate saw zero changes). The warm-up is now 4 frames; the
+p90 is taken over whatever samples exist. The fast-model behaviour is
+unchanged (0 changes at 333 fps).
+
+Default behaviour is untouched (`--render-scale 1.0`), frame hash
+`0x38b05ac9dc80f813`.
