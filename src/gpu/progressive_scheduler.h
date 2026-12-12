@@ -274,6 +274,9 @@ private:
     std::vector<uint32_t> _cellOrder;
     std::vector<uint32_t> _cellInstances;
     std::vector<uint8_t> _visitedScratch; // hierarchical walk bookkeeping
+    // 1 = the tile's priority was recomputed in the current re-sort. Stale
+    // tiles (hierarchical tail) must not stop the activation walk.
+    std::vector<uint8_t> _tileFresh;
     std::vector<float> _tileRawArea; // projected AABB area before the coverage weight
     std::vector<uint8_t> _tileCoverage;
     bool _hasTileCoverage = false;

@@ -533,6 +533,7 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                 std::vector<uint32_t> cellTiles;
                 std::vector<uint8_t>& visited = _visitedScratch;
                 visited.assign(tiles, 0);
+                _tileFresh.assign(tiles, 0);
                 _tileOrder.clear();
                 _tileOrder.reserve(tiles);
                 _cellsVisited = 0;
@@ -548,6 +549,7 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                     {
                         computeTilePriority(k);
                         visited[k] = 1;
+                        if (k < _tileFresh.size()) _tileFresh[k] = 1;
                         if (_tilePriority[k] > 0.0f) cellTiles.push_back(static_cast<uint32_t>(k));
                     }
                     std::sort(cellTiles.begin(), cellTiles.end(),
@@ -569,6 +571,7 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             else
             {
                 for (size_t t = 0; t < tiles; ++t) computeTilePriority(t);
+                _tileFresh.assign(tiles, 1);
             }
         }
 
@@ -839,7 +842,13 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                                  _tileDeferAge[tile] >= _occlusionRescueFrames;
             const bool maskedOut = _hasOcclusionMask && _tileOcclusionMask[tile] == 0 && !rescued;
             if (_hasViewProj && !_backfill && _tilePriority[tile] <= 0.0f)
+            {
+                // A stale tail entry may just not have been re-evaluated this
+                // re-sort (hierarchical activation): skip it instead of
+                // stopping, otherwise the working set under-fills.
+                if (tile < _tileFresh.size() && _tileFresh[tile] == 0) continue;
                 break;
+            }
             const bool deferred = maskedOut;
             if (pass == 0 ? deferred : !deferred) continue;
             // Moving-cull: the camera travelled further this update than the

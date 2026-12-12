@@ -4688,3 +4688,21 @@ prefetch window is better spent on the top of the priority order:
 | stress_310k | 122, 122 | 110, 113 |
 
 Reverted; this closes the "argued to overlap" item with a measurement.
+
+### Follow-up: why --hier-activation under-fills (quality regression)
+The stale-priority skip in the activation walk was added (a tail tile that was
+not re-evaluated this re-sort no longer stops the walk), but the active-set
+difference persists. The `[sched]` line explains it - S1, 4 s motion:
+
+| mode | activeCost / cap | residentTiles | evictedTotal | center coverage |
+|---|---:|---:|---:|---:|
+| base | 366,321 / 366,579 | 136 | 322 | **0.998** |
+| hier | 366,298 / 366,587 | 75 | 594 | **0.651** |
+
+Both fill the same cost cap; the hierarchical order spends it on tiles that
+cover less of the screen center and churns twice as many tiles. The higher fps
+is therefore a quality regression, not a win. `--hier-activation` stays
+opt-in and is not recommended for default use; the million-tile `sched` saving
+(§128) is real but only pays off if the cell walk is made quality-preserving
+(e.g., ordering cells by the summed tile priority rather than the cell box
+area, and never activating stale tail tiles).

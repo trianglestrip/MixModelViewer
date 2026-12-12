@@ -996,6 +996,14 @@ use the Visual Studio generator.
   兄弟预取（tileId+1）实测降低 `prefetchHits`（S1 48→44；310k 122→110–113），
   已回退。门禁 15/15。
 
+- 第 118 轮：层级激活的质量复核（2026-12-13，`BENCHMARK §129`）。加了“尾部陈旧
+  priority 不 break”的保护后仍欠填充。`[sched]` 表明两者都填满同一 cost cap：
+  base center=0.998、residentTiles=136、evicted=322；hier center=**0.651**、
+  resident=75、evicted=594。即 hier 用同样的成本画了更少、更不中心的 tile，
+  fps 提升是质量回退。`--hier-activation` 保持 opt-in 且不建议默认；
+  百万 tile 的 sched 收益要成立需先让 cell 走法保质量（按成员优先级和排序、
+  不激活陈旧尾部）。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
