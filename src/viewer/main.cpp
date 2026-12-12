@@ -959,6 +959,59 @@ void viewer::ViewerApp::run()
 
         const double frameMs = std::chrono::duration<double, std::milli>(
             std::chrono::high_resolution_clock::now() - frameStart).count();
+        // Adaptive render scale (--render-scale auto): driven by the ACTUAL
+        // frame time (mean of the last 8 frames), not the GPU draw estimate -
+        // under vsync the frame is 16.7 ms at 60 fps even when the draw
+        // estimate says otherwise. Down steps are proportional to the
+        // overshoot, up steps are a gentle 5% with a longer cooldown; each
+        // change recreates the render targets and resets the TAA history, so
+        // the cooldown is time based.
+        if (renderScaleAuto && pipeline)
+        {
+            static double history[16] = {};
+            static int histPos = 0, histCount = 0;
+            static auto lastChange = std::chrono::steady_clock::now() -
+                                     std::chrono::seconds(10);
+            static double cooldownMs = 0.0;
+            history[histPos] = frameMs;
+            histPos = (histPos + 1) % 16;
+            histCount = std::min(histCount + 1, 16);
+            // Worst frame of the window, not the mean or median: the frame
+            // distribution is bimodal (a few very slow frames), so the mean
+            // is dominated by spikes while the median ignores them. Scaling
+            // down on the worst frame and back up only when even the worst
+            // recent frame is fast keeps the decision stable.
+            double sorted[16];
+            for (int i = 0; i < histCount; ++i) sorted[i] = history[i];
+            std::sort(sorted, sorted + histCount);
+            // p90 of the window: tolerates one outlier frame but reacts to a
+            // systematic tail (the distribution is bimodal, so mean/median
+            // both mislead - see BENCHMARK 115).
+            const double meanMs = sorted[(histCount * 9) / 10];
+            const double sinceMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - lastChange).count();
+            if (histCount == 16 && sinceMs > cooldownMs && meanMs > 0.0)
+            {
+                const double targetMs = budgetController.targetFpsEnabled()
+                    ? 1000.0 / budgetController.targetFps() : (1000.0 / 60.0);
+                const float cur = pipeline->renderScale();
+                float next = cur;
+                if (meanMs > targetMs * 1.25)
+                    next = std::max(0.25f, cur * static_cast<float>(
+                        std::clamp(targetMs / meanMs, 0.5, 0.95)));
+                else if (meanMs < targetMs * 0.80)
+                    next = std::min(1.0f, cur * 1.05f);
+                if (std::fabs(next - cur) > 0.02f)
+                {
+                    pipeline->setRenderScale(next);
+                    cooldownMs = (next < cur) ? 200.0 : 5000.0;
+                    lastChange = std::chrono::steady_clock::now();
+                    std::fprintf(stderr,
+                                 "[render-scale] %.2f -> %.2f (frame %.2f ms, target %.2f ms)\n",
+                                 cur, next, meanMs, targetMs);
+                }
+            }
+        }
         moveDt = std::clamp(static_cast<float>(frameMs) / 1000.0f, 0.001f, 0.1f);
         hudAccum += frameMs;
         frameTimes.push_back(std::chrono::duration<double, std::milli>(

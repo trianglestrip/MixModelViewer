@@ -100,6 +100,9 @@ struct CliOptions
     // and the result is upscaled at present; the HUD and picking stay native.
     // Directly reduces fragment cost (overdraw), at the cost of sharpness.
     float renderScale = 1.0f;
+    // --render-scale auto: the frame-time controller picks the scale
+    // (0.25..1.0) with hysteresis instead of a fixed value.
+    bool renderScaleAuto = false;
     // Opt-in background (Taskflow) instance load-order sort with double
     // buffering. Measured slower than the O(T) order walk on motion frames
     // (0.87 vs 0.15 ms), kept as an experiment switch.

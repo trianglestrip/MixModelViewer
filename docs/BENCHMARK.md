@@ -4338,3 +4338,32 @@ That is up to ~32x on the overdraw-bound case, paid for with resolution - the
 flag is opt-in and the default path is bit-identical (gates 13/13, frame hash
 `0x38b05ac9dc80f813`). `S1_Combined --render-scale 0.5 --validate --all-tiles`
 double PASS (48.2 fps vs ~49 at native in the same regime).
+
+## 116. 2026-12-12: adaptive render scale (--render-scale auto)
+
+The manual `--render-scale` (section 115) is now also driven automatically
+(`--render-scale auto`, `--adaptive-render-scale`): the p90 frame time of the
+last 16 frames picks the scale in [0.25, 1.0]. Down steps are proportional to
+the overshoot (`target/measured`, clamped 0.5..0.95) with a 200 ms cooldown,
+up steps are +5% with a 5 s cooldown and require even the p90 to be below
+0.8 x target; every change recreates the render targets and resets the TAA
+history.
+
+Why p90 and not mean/median: the frame distribution is bimodal (a few very
+slow frames among fast ones). The mean was dominated by spikes and oscillated,
+the median ignored them; p90 tolerates one outlier but reacts to a systematic
+tail. This was tuned by measurement, not assumed.
+
+Evidence (offscreen, `--motion-test`, 6 s):
+
+| model | mode | result |
+|---|---|---|
+| S1_Combined | windowed, auto | 60.2 fps, p95 17.72, **0 scale changes** (already 60) |
+| S1_Combined | offscreen, auto | 136.8 fps avg, 3 changes, ends 0.25 (reacts to the 20 ms p90 tail) |
+| pipe_network_1m | offscreen, auto | 99-104 fps, 0 changes (fast enough) |
+| transp20000 | offscreen, auto | converges 1.0 -> 0.5 -> 0.25 in 2 changes; steady-state p50 0.48 ms (was 353 ms at 1.0) |
+
+The windowed path only scales when the tail actually misses the target; the
+scale never changed on the 60 fps models. Default stays `--render-scale 1.0`
+(opt-in), so the gates are unchanged: 13/13, frame hash
+`0x38b05ac9dc80f813`.

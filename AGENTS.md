@@ -894,6 +894,15 @@ use the Visual Studio generator.
   （1.5→19.3→47.8 fps，约 32x）；S1 `--render-scale 0.5 --validate --all-tiles`
   双 PASS。默认路径逐位不变，门禁 13/13。
 
+- 第 105 轮：自适应渲染比例（2026-12-12，`BENCHMARK §116`）。
+  `--render-scale auto`（`--adaptive-render-scale`）：用最近 16 帧的 **p90**
+  帧时在 [0.25,1.0] 间调整；下调按超出比例（`target/measured` 钳 0.5–0.95，
+  冷却 200ms），上调 +5%（冷却 5s，需 p90 < 0.8×target）。选 p90 是实测结论：
+  均值被尖峰主导而震荡、中位数忽略尖峰、p90 兼顾。证据（离屏运动 6s）：
+  窗口 S1 60.2 fps 且 **0 次调整**；offscreen S1 3 次（对 20ms 尾部反应）；
+  1M 0 次；transp20000 两次收敛到 0.25（稳态 p50 0.48ms，原 353ms）。
+  默认仍为 1.0（opt-in），门禁 13/13、哈希不变。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
