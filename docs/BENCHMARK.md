@@ -4220,3 +4220,16 @@ Depth is unchanged (normals do not move geometry); the color changes because
 the perturbed normal changes the lighting. New gate `textured-normal-map`
 requires the different color, the equal depth and 3 texture entries; gates are
 now **13/13**.
+
+### Metalness/roughness maps (attempted, reverted)
+
+A first implementation added `MaterialRecord.mrTextureId` (56-byte record),
+converter resolution of `pbr.metalness/roughness.texture`, and a fragment
+sample (glTF packing G=roughness, B=metalness). It was reverted because no
+source can populate it: this ufbx version maps metalness/roughness textures
+only for specific PBR shader models, and the only material model the fixture
+generator (or our FBX assets) uses is Phong - connecting a texture to
+`Roughness`/`Metalness`/`metalness`/`main|roughness` all decoded zero extra
+textures (`decoded=1`). The tree is back to the verified normal-map state
+(gates 13/13). Roughness/metalness maps stay unsupported until a source with a
+PBR material model is available.

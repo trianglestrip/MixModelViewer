@@ -861,6 +861,13 @@ use the Visual Studio generator.
   不变、颜色哈希 `0xf739266a87724b7b` → `0xce9b727b6d09f37a`。新增门禁
   `textured-normal-map`；门禁 **13/13**。
 
+- 第 101 轮：粗糙度/金属度贴图（尝试后回退，2026-12-12，`BENCHMARK §112`）。
+  实现了 `MaterialRecord.mrTextureId`（56B 记录）、转换器解析
+  `pbr.metalness/roughness.texture`、片元采样（glTF G/B 打包）与 LRU touch，
+  但无法构造可验证来源：本版 ufbx 只在特定 PBR 材质模型上映射这两张贴图，
+  现有资产与生成器都是 Phong；连接 `Roughness/Metalness/metalness/main|roughness`
+  均解码出 0 张额外纹理。已全部回退，保持已验证的法线贴图状态（门禁 13/13）。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
