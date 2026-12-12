@@ -902,7 +902,6 @@ void viewer::ViewerApp::run()
                 snapshot.coverageActive = scheduler->coverageActive();
                 snapshot.selectedActive = scheduler->selectedTilesActive();
                 snapshot.selectedTotal = scheduler->selectedTilesCount();
-                snapshot.foveatedDeferred = scheduler->foveatedDeferredTiles();
                 snapshot.activeCost = scheduler->activeCost();
                 schedTelemetry.log(frame, budgetController, snapshot);
             }

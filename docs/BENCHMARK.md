@@ -4447,3 +4447,17 @@ Models below the cap are unaffected (S1 140k, 1M pipes 1.08M, 310k): the cap
 only changes the slot count when one geometry holds more instances than
 `maxActive`. Picking a dropped instance is not possible while the cap is hit -
 the same trade-off as the visible-eviction policy. Gates 15/15.
+
+## 120. 2026-12-12: pruning unproven scheduling switches
+
+Two opt-in experiment paths were removed because their own measurements
+showed no benefit and they carried state, bindings and docs:
+
+| removed | last measurement | replacement |
+|---|---|---|
+| foveated deferral (`--foveated-defer`, `--foveated-cone`) | center coverage 0.2126 vs 0.2128 at cone 0.35 (38,750 tiles); +1.8% relative only at cone 0.9 | none needed - the center key already covers the ordering intent |
+| background instance sort (`--async-inst-sort`) | 1.2181 ms vs 0.1453 ms for the O(T) order walk on motion frames | the O(T) walk stays the default |
+
+`center=`, `cov=` and `sel=` telemetry stays (`foveated=` is gone with the
+feature). The default path is unchanged: gates **15/15**, frame hash
+`0x38b05ac9dc80f813`.

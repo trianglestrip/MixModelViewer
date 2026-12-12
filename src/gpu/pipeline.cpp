@@ -31,11 +31,7 @@ namespace gpu {
 
 Pipeline::Pipeline(const fvm::Model& model) : _model(model) {}
 
-Pipeline::~Pipeline()
-{
-    // An opt-in background load-order sort may still own its key buffer.
-    if (_instSortFuture.valid()) _instSortFuture.wait();
-}
+Pipeline::~Pipeline() = default;
 
 void Pipeline::setSkyAmbient(float intensity)
 {

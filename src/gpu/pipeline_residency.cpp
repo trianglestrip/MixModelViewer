@@ -1152,67 +1152,7 @@ void Pipeline::ensureFrameResidency(osg::GLExtensions* g,
                     // visibility splits it into two passes (visible first),
                     // the same primary order the sort used.
                     const bool canWalk = _tileLoadOrder.size() >= _tileSrcCount;
-                    if (_asyncInstSort)
-                    {
-                        struct TileKey { float prio; int32_t visible; float d2; uint32_t tile; };
-                        auto makeKeys = [&]() {
-                            std::vector<TileKey> keys(activeTiles.size());
-                            const bool hasPrio = _tileLoadPriority.size() >= _tileSrcCount;
-                            const bool hasMask = _lastTileVisibleMask.size() == _tileSrcCount;
-                            for (size_t i = 0; i < activeTiles.size(); ++i)
-                            {
-                                const uint32_t t = activeTiles[i];
-                                const auto& tr = _tileSrc[t];
-                                const float cx=(tr.minAabb[0]+tr.maxAabb[0])*0.5f, cy=(tr.minAabb[1]+tr.maxAabb[1])*0.5f, cz=(tr.minAabb[2]+tr.maxAabb[2])*0.5f;
-                                const float dx=cx-cameraPos[0], dy=cy-cameraPos[1], dz=cz-cameraPos[2];
-                                keys[i] = TileKey{ hasPrio ? _tileLoadPriority[t] : 0.0f,
-                                                   hasMask ? (_lastTileVisibleMask[t] ? 0 : 1) : 1,
-                                                   dx*dx+dy*dy+dz*dz, t };
-                            }
-                            return keys;
-                        };
-                        const auto keyCmp = [](const TileKey& a, const TileKey& b){
-                            if (a.prio != b.prio) return a.prio > b.prio;
-                            if (a.visible != b.visible) return a.visible < b.visible;
-                            if (a.d2 != b.d2) return a.d2 < b.d2;
-                            return a.tile < b.tile;
-                        };
-                        // Harvest a finished sort; the order is at most one
-                        // frame stale and only orders IO.
-                        if (_instSortPending && _instSortFuture.valid() &&
-                            _instSortFuture.wait_for(std::chrono::seconds(0)) ==
-                                std::future_status::ready)
-                        {
-                            _instSortAsyncOrder = _instSortFuture.get();
-                            _instSortPending = false;
-                        }
-                        if (_instSortAsyncOrder.size() == activeTiles.size() &&
-                            !_instSortAsyncOrder.empty())
-                        {
-                            activeTiles = _instSortAsyncOrder;
-                            if (!_instSortPending)
-                            {
-                                auto keys = makeKeys();
-                                _instSortFuture = parallelSortExecutor().async(
-                                    [keys = std::move(keys), keyCmp]() mutable {
-                                        std::sort(keys.begin(), keys.end(), keyCmp);
-                                        std::vector<uint32_t> order(keys.size());
-                                        for (size_t i = 0; i < keys.size(); ++i)
-                                            order[i] = keys[i].tile;
-                                        return order;
-                                    });
-                                _instSortPending = true;
-                            }
-                        }
-                        else
-                        {
-                            auto keys = makeKeys();
-                            parallelSort(keys.begin(), keys.end(), keyCmp, 8192);
-                            for (size_t i = 0; i < keys.size(); ++i) activeTiles[i] = keys[i].tile;
-                            _instSortAsyncOrder = activeTiles;
-                        }
-                    }
-                    else if (canWalk)
+                    if (canWalk)
                     {
                         const bool hasMask = _lastTileVisibleMask.size() == _tileSrcCount;
                         activeTiles.clear();

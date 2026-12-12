@@ -30,8 +30,8 @@ void ScheduleTelemetry::log(const FrameEvent& frame,
                 controller.ioLoadBudgetFor(frame.interacting),
                 snapshot.resortMinFrames,
                 snapshot.costCap, snapshot.activeCost);
-    std::fprintf(stderr, " center=%.3f cov=%.3f foveated=%zu sel=%zu/%zu", snapshot.centerCoverage,
-                 snapshot.coverageActive, snapshot.foveatedDeferred, snapshot.selectedActive,
+    std::fprintf(stderr, " center=%.3f cov=%.3f sel=%zu/%zu", snapshot.centerCoverage,
+                 snapshot.coverageActive, snapshot.selectedActive,
                  snapshot.selectedTotal);
 }
 

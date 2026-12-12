@@ -29,7 +29,6 @@ struct ScheduleSnapshot
     float coverageActive = 0.0f;
     std::size_t selectedActive = 0;
     std::size_t selectedTotal = 0;
-    std::size_t foveatedDeferred = 0;
     double avgGpuDrawMs = 0.0;
     // Current minimum updates between scheduler re-sorts (build budget).
     std::uint32_t resortMinFrames = 0;
