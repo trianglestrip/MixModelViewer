@@ -155,24 +155,25 @@ void main()
     const uint t = gl_GlobalInvocationID.x;
     if (t >= uint(tiles.length())) return;
 
+    // Bit 0 = visible (every consumer tests != 0). Bits 8..15 carry the
+    // number of visible proxy boxes (0..8): a cheap pixel-coverage estimate
+    // the scheduler uses to down-weight tiles that are mostly hidden. The
+    // no-proxy path reports 8 for a visible tile (single box = full cover).
     if (uHasProxies != 0u)
     {
-        // Sparse-aware path: one visible proxy keeps the whole tile.
+        uint visibleProxies = 0u;
         for (int i = 0; i < 8; ++i)
         {
             const ProxyBox box = proxies[t * 8u + uint(i)];
             if (box.minAabb.x > box.maxAabb.x)
                 continue; // empty cell (2x2x2 split did not cover it)
             if (boxVisible(box.minAabb.xyz, box.maxAabb.xyz))
-            {
-                tileVisible[t] = 1u;
-                return;
-            }
+                ++visibleProxies;
         }
-        tileVisible[t] = 0u;
+        tileVisible[t] = visibleProxies > 0u ? (1u | (visibleProxies << 8u)) : 0u;
         return;
     }
 
     const TileRecord tile = tiles[t];
-    tileVisible[t] = boxVisible(tile.minAabb.xyz, tile.maxAabb.xyz) ? 1u : 0u;
+    tileVisible[t] = boxVisible(tile.minAabb.xyz, tile.maxAabb.xyz) ? (1u | (8u << 8u)) : 0u;
 }

@@ -26,6 +26,7 @@ struct ScheduleSnapshot
     std::size_t costCap = 0;
     std::size_t activeCost = 0;
     float centerCoverage = 0.0f;
+    float coverageActive = 0.0f;
     std::size_t selectedActive = 0;
     std::size_t selectedTotal = 0;
     std::size_t foveatedDeferred = 0;

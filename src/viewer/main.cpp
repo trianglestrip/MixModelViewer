@@ -849,6 +849,11 @@ void viewer::ViewerApp::run()
             {
                 while (pipeline->pollTileVisibleMask(g, &tileMask))
                     scheduler->setTileOcclusionMask(&tileMask);
+                {
+                    const auto& cov = pipeline->lastTileCoverage();
+                    std::vector<uint8_t> tileCoverage(cov.begin(), cov.end());
+                    scheduler->setTileCoverage(&tileCoverage);
+                }
             }
         }
 
@@ -894,6 +899,7 @@ void viewer::ViewerApp::run()
                 snapshot.resortMinFrames = scheduler->resortMinFrames();
                 snapshot.costCap = scheduler->activeCostCap();
                 snapshot.centerCoverage = scheduler->centerCoverage();
+                snapshot.coverageActive = scheduler->coverageActive();
                 snapshot.selectedActive = scheduler->selectedTilesActive();
                 snapshot.selectedTotal = scheduler->selectedTilesCount();
                 snapshot.foveatedDeferred = scheduler->foveatedDeferredTiles();

@@ -699,6 +699,12 @@ private:
     bool _tileMaskValid = false;
     std::vector<uint32_t> _tileMaskStaging;
     std::vector<uint8_t> _lastTileVisibleMask; // decoded 0/1 per tile (for retest)
+public:
+    // Visible proxy boxes per tile (0..8) from the last polled Hi-Z snapshot:
+    // a cheap pixel-coverage estimate (8 = the whole tile AABB is visible).
+    const std::vector<uint8_t>& lastTileCoverage() const { return _lastTileCoverage; }
+private:
+    std::vector<uint8_t> _lastTileCoverage;
 
     // GPU timing of the cull region. A small ring of GL_TIME_ELAPSED query
     // objects; a result is only read once the GPU has passed it, so the

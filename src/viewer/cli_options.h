@@ -89,6 +89,8 @@ struct CliOptions
     // whose projected center is closer to the screen center (default on).
     // --no-center-priority restores the pure area order.
     bool centerPriority = true;
+    // Hi-Z proxy coverage weights the tile priority (default on).
+    bool coveragePriority = true;
     // Selected tiles are activated first (default on; --no-select-priority
     // restores the plain priority walk).
     bool selectPriority = true;

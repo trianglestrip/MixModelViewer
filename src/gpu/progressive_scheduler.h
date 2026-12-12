@@ -141,6 +141,17 @@ public:
     // data, so the caller may reuse its buffer; entries beyond the mask
     // default to visible (never defer a tile without information).
     void setTileOcclusionMask(const std::vector<uint8_t>* mask);
+    // Pixel-coverage hint (visible proxy boxes 0..8 per tile from the Hi-Z
+    // test). The priority area is scaled by 0.25 + 0.75 * coverage/8, so a
+    // tile that is 7/8 hidden stops outranking a fully visible one of similar
+    // size. Null/empty clears the hint (coverage 1).
+    void setTileCoverage(const std::vector<uint8_t>* coverage);
+    // Whether the coverage hint weights the priority (default on).
+    void setCoveragePriority(bool enabled) { _coveragePriority = enabled; }
+    bool coveragePriority() const { return _coveragePriority; }
+    // Active share of the coverage-weighted projected area over all visible
+    // tiles (0..1): the A/B metric for the coverage hint.
+    float coverageActive() const { return _coverageActive; }
     // IO-pending hint from the renderer: a non-zero entry means the tile's
     // instance chunks are not resident, so activating it costs an upload.
     // The cost model adds a penalty for those tiles (cost-weighted mode).
@@ -227,6 +238,11 @@ private:
     // matches the foveated ordering semantics of CesiumJS 3D Tiles.
     std::vector<uint32_t> _sortBucketArea;
     std::vector<uint32_t> _sortBucketCenter;
+    std::vector<float> _tileRawArea; // projected AABB area before the coverage weight
+    std::vector<uint8_t> _tileCoverage;
+    bool _hasTileCoverage = false;
+    bool _coveragePriority = true;
+    float _coverageActive = 0.0f;
     std::vector<uint32_t> _selectedTiles;
     bool _selectPriority = true;
     std::vector<uint8_t> _tileSelected;

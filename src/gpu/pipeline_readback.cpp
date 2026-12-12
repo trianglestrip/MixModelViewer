@@ -158,8 +158,15 @@ bool Pipeline::pollTileVisibleMask(osg::GLExtensions* g, std::vector<uint8_t>* o
                               _tileMaskStaging.data());
         g->glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
         out->resize(_buffers.tileCount);
+        // Bit 0 = visible, bits 8..15 = visible proxy boxes (0..8):
+        // pixel-coverage estimate for the scheduling priority.
+        _lastTileCoverage.resize(_buffers.tileCount);
         for (size_t t = 0; t < _buffers.tileCount; ++t)
-            (*out)[t] = _tileMaskStaging[t] ? 1 : 0;
+        {
+            const uint32_t word = _tileMaskStaging[t];
+            (*out)[t] = (word & 1u) ? 1 : 0;
+            _lastTileCoverage[t] = static_cast<uint8_t>((word >> 8) & 0xffu);
+        }
         _lastTileVisibleMask = *out;
 
         g->glDeleteSync(fence);

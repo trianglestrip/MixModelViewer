@@ -73,6 +73,7 @@ bool ViewerApp::createModelObjects(std::string* err) {
     scheduler->setEvictCooldownFrames((uint32_t)evictCooldownFrames);
     scheduler->setCapEvictVisible(capEvictVisible);
     scheduler->setCenterPriority(centerPriority);
+    scheduler->setCoveragePriority(coveragePriority);
     scheduler->setCenterCoverageRadius(centerCoverage);
     scheduler->setFoveatedDefer(foveatedDefer);
     scheduler->setFoveatedCone(foveatedCone);

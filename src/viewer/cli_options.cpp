@@ -55,6 +55,8 @@ void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& feat
         else if (arg == "--cap-evict-visible") opt.capEvictVisible = true;
         else if (arg == "--center-priority") opt.centerPriority = true;
         else if (arg == "--no-center-priority") opt.centerPriority = false;
+        else if (arg == "--coverage-priority") opt.coveragePriority = true;
+        else if (arg == "--no-coverage-priority") opt.coveragePriority = false;
         else if (arg == "--select-priority") opt.selectPriority = true;
         else if (arg == "--no-select-priority") opt.selectPriority = false;
         else if (arg == "--center-coverage" && i + 1 < argc) opt.centerCoverage = (float)std::atof(argv[++i]);

@@ -121,6 +121,7 @@ ProgressiveScheduler::ProgressiveScheduler(const fvm::Model& model, size_t budge
     _sortKeyC.assign(bucketCount, 0.0f);
     _sortBucketArea.assign(bucketCount, 0u);
     _sortBucketCenter.assign(bucketCount, 0u);
+    _tileRawArea.assign(bucketCount, 0.0f);
 
     // Per-tile render-cost estimate for cost-weighted budgeting (triangles).
     // Normalized to "instance-equivalent" units so default budgets keep meaning.
@@ -251,6 +252,20 @@ void ProgressiveScheduler::setTileIoPending(const std::vector<uint8_t>* pending)
     for (size_t t = 0; t < n; ++t)
         _tileIoPending[t] = (*pending)[t] ? 1 : 0;
     _hasTileIoPending = true;
+}
+
+void ProgressiveScheduler::setTileCoverage(const std::vector<uint8_t>* coverage)
+{
+    if (!coverage || coverage->empty())
+    {
+        _tileCoverage.clear();
+        _hasTileCoverage = false;
+        return;
+    }
+    _tileCoverage.assign(_tileActivation.size(), 8);
+    const size_t n = std::min(_tileCoverage.size(), coverage->size());
+    for (size_t t = 0; t < n; ++t) _tileCoverage[t] = (*coverage)[t];
+    _hasTileCoverage = true;
 }
 
 void ProgressiveScheduler::setTileOcclusionMask(const std::vector<uint8_t>* mask)
@@ -407,7 +422,14 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                 }
                 else
                 {
-                    _tilePriority[t] = std::max((maxX - minX) * (maxY - minY), 1e-3f);
+                    // Coverage weight: a mostly hidden tile contributes less
+                    // to the image, so it must not outrank a visible one.
+                    const float rawArea = std::max((maxX - minX) * (maxY - minY), 1e-3f);
+                    _tileRawArea[t] = rawArea;
+                    float coverageW = 1.0f;
+                    if (_coveragePriority && _hasTileCoverage && t < _tileCoverage.size())
+                        coverageW = 0.25f + 0.75f * (float(_tileCoverage[t]) * 0.125f);
+                    _tilePriority[t] = rawArea * coverageW;
                     // Secondary key: normalized distance of the projected tile
                     // center from the screen center (1 = center, 0 = edge or
                     // behind). CesiumJS uses the angular foveatedFactor; the
@@ -439,16 +461,25 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         {
             _centerVisibleArea = 0.0f;
             _centerActiveArea = 0.0f;
+            float visAll = 0.0f, actAll = 0.0f;
             const float lim = _centerCoverageFrac;
             for (size_t t = 0; t < _tilePriority.size(); ++t)
             {
                 if (_tilePriority[t] <= 0.0f) continue;
+                // Unweighted metric: raw area x proxy coverage, independent of
+                // the ordering weight under test.
+                const float covF = (_hasTileCoverage && t < _tileCoverage.size())
+                    ? float(_tileCoverage[t]) * 0.125f : 1.0f;
+                const float w = (t < _tileRawArea.size() ? _tileRawArea[t] : 0.0f) * covF;
+                visAll += w;
+                if (_tileActivation[t]) actAll += w;
                 if (_sortKeyC[t] < 1.0f - lim) continue; // outside the center square
                 _centerVisibleArea += _tilePriority[t];
                 if (_tileActivation[t]) _centerActiveArea += _tilePriority[t];
             }
             _centerCoverage = _centerVisibleArea > 0.0f
                 ? _centerActiveArea / _centerVisibleArea : 0.0f;
+            _coverageActive = visAll > 0.0f ? actAll / visAll : 0.0f;
         }
         // Precompute the sort keys once: O(T) heavy math, then every one of
         // the O(T log T) comparisons is two array reads. Order: projected

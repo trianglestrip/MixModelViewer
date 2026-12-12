@@ -110,6 +110,7 @@ void printUsage()
         "[--inst-residency-test] [--geom-residency-test] "
         "[--hiz-retest [--hiz-retest-max <n>]] [--hiz-rescue] "
         "[--no-cap-evict-visible] [--center-priority|--no-center-priority] [--center-coverage <f>] "
+        "[--coverage-priority|--no-coverage-priority] [--select-priority|--no-select-priority] "
         "[--foveated-defer|--no-foveated-defer] [--foveated-cone <f>] "
         "[--bg <r> <g> <b>] [--light-dir <x> <y> <z>] [--light-intensity <f>] "
         "[--fog <start> <end>] [--fog-color <r> <g> <b>] [--no-fog] "
