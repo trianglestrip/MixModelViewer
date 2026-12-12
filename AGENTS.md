@@ -980,6 +980,15 @@ use the Visual Studio generator.
   该 pass 受内存带宽限制（每次重排写三个 1.25M 数组）。已回退。
   结论：百万 tile 的成本需要结构化方案（层级遍历少访问 tile），而不是并行。
 
+- 第 116 轮：层级激活（cell-first 走法，opt-in；2026-12-13，`BENCHMARK §128`）。
+  64 个连续 tile 为一 cell（Morton 序故空间连贯），先投影 cell 盒并按优先级
+  排序，只对访问到的 cell 计算成员 tile 优先级；累计实例数覆盖预算 + cost cap
+  余量后停止，未访问部分保留旧顺序（预算未尽时遍历继续，尾部最多陈旧一次重排）。
+  实测（1.25M tiles interior 运动）：sched 4.925/4.500/4.074 →
+  **3.458/3.209/3.626 ms（−20~30%）**，inst_sort 2.94→1.62，fps 31.6→33.3。
+  开启时 `--validate --all-tiles` S1/proxy 双 PASS；stress_10m（cap）cull PASS。
+  `--hier-activation` 默认关（只在合成百万 tile 资产上验证过收益）。门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

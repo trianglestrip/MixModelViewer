@@ -111,7 +111,8 @@ void printUsage()
         "[--hiz-retest [--hiz-retest-max <n>]] [--hiz-rescue] "
         "[--no-cap-evict-visible] [--cull-moving|--no-cull-moving] [--cull-moving-mult <f>] "
         "[--center-priority|--no-center-priority] [--center-coverage <f>] "
-        "[--coverage-priority|--no-coverage-priority] [--select-priority|--no-select-priority] "
+        "[--coverage-priority|--no-coverage-priority] [--hier-activation|--no-hier-activation] "
+        "[--select-priority|--no-select-priority] "
         "[[--oit|--no-oit] [--render-scale <f|auto>] "
         
         "[--bg <r> <g> <b>] [--light-dir <x> <y> <z>] [--light-intensity <f>] "

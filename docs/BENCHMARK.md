@@ -4623,3 +4623,34 @@ bound (three arrays of 1.25M entries written per re-sort), so more threads do
 not help. The wrapper was reverted. Cutting this cost needs a structural
 change (hierarchical traversal that avoids visiting most tiles), not more
 parallelism.
+
+## 128. 2026-12-13: hierarchical activation (cell-first walk, opt-in)
+
+At 1.25M tiles the O(T) priority computation is a real cost (section 124/127).
+This adds a hierarchical walk (`--hier-activation`, default off): tiles are
+grouped into cells of 64 consecutive ids (spatially coherent - the converter
+Morton-orders them), each cell's union AABB is projected once, cells are walked
+by priority and only the member tiles of visited cells get their priority
+computed. The walk stops once the accumulated instance count covers the frame
+budget and the cost-cap headroom; the unvisited remainder keeps the previous
+order (the activation walk simply continues there if budget remains), so the
+tail is at worst one re-sort stale.
+
+Evidence (`stress_10m_t8.fvm`, 1.25M tiles, interior view
+`--orbit-distance-scale 0.2`, offscreen, `--motion-test`, 2 s, `sched` zone):
+
+| run | frustum-restricted (baseline) | hierarchical |
+|---|---:|---:|
+| 1 | 4.925 ms | **3.458 ms** |
+| 2 | 4.500 ms | **3.209 ms** |
+| 3 | 4.074 ms | **3.626 ms** |
+
+~20-30% lower `sched`, and `inst_sort` dropped 2.939 -> 1.617 ms in run 1
+(fewer tiles marked active in the walk). fps 31.6 -> 33.3.
+
+Correctness with the flag: `--validate --all-tiles` double PASS on S1_Combined
+(140,105/140,104) and occlusion_walls_proxy (120,000/119,999); capped
+`--validate` on stress_10m cull-outputs PASS 3,994,685 (hide-instance SKIP under
+the gather cap). The flag stays opt-in: the win is measured on the synthetic
+million-tile asset, and on small models the unchanged full walk is the
+validated default. Gates 15/15.

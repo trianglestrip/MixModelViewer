@@ -115,6 +115,41 @@ ProgressiveScheduler::ProgressiveScheduler(const fvm::Model& model, size_t budge
         const float hz = _tileHalf[t * 3 + 2];
         _tileHalfDiag[t] = std::sqrt(hx * hx + hy * hy + hz * hz);
     }
+
+    // Cell grouping for hierarchical activation: 64 consecutive tile ids.
+    // Tiles are Morton-ordered by the converter, so consecutive ids are
+    // spatially coherent and a cell box is a tight parent bound.
+    {
+        constexpr size_t kCellTiles = 64;
+        _cellCount = (bucketCount + kCellTiles - 1) / kCellTiles;
+        _cellCenter.assign(_cellCount * 3, 0.0f);
+        _cellHalf.assign(_cellCount * 3, 0.0f);
+        _cellPriority.assign(_cellCount, 0.0f);
+        _cellOrder.resize(_cellCount);
+        _cellInstances.assign(_cellCount, 0u);
+        for (size_t c = 0; c < _cellCount; ++c)
+        {
+            const size_t begin = c * kCellTiles;
+            const size_t end = std::min(begin + kCellTiles, bucketCount);
+            float lo[3] = {1e30f, 1e30f, 1e30f};
+            float hi[3] = {-1e30f, -1e30f, -1e30f};
+            for (size_t k = begin; k < end; ++k)
+            {
+                _cellInstances[c] += _tileInstanceCount[k];
+                for (int a = 0; a < 3; ++a)
+                {
+                    lo[a] = std::min(lo[a], _tileCenter[k * 3 + a] - _tileHalf[k * 3 + a]);
+                    hi[a] = std::max(hi[a], _tileCenter[k * 3 + a] + _tileHalf[k * 3 + a]);
+                }
+            }
+            for (int a = 0; a < 3; ++a)
+            {
+                _cellCenter[c * 3 + a] = 0.5f * (lo[a] + hi[a]);
+                _cellHalf[c * 3 + a] = 0.5f * (hi[a] - lo[a]);
+            }
+            _cellOrder[c] = static_cast<uint32_t>(c);
+        }
+    }
     _tilePriority.assign(bucketCount, 0.0f);
     _sortKeyA.assign(bucketCount, 0.0f);
     _sortKeyB.assign(bucketCount, 0.0f);
@@ -379,59 +414,43 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             const float halfW = 0.5f * static_cast<float>(_viewportW);
             const float halfH = 0.5f * static_cast<float>(_viewportH);
             const size_t tiles = _tileCenter.size() / 3;
-            for (size_t t = 0; t < tiles; ++t)
+
+            // Projects one box (center/half, 3 floats each) to the screen.
+            // Returns false when it is outside the frustum or fully behind the
+            // eye; otherwise *outArea is the clamped AABB rectangle area and
+            // *outCenterKey the foveation factor (1 = screen center).
+            auto projectBox = [&](const float* center, const float* half,
+                                  float* outArea, float* outCenterKey) -> bool
             {
-                // V: AABB vs frustum, p-vertex (furthest corner along the
-                // plane normal); if it is outside any plane the box is out.
-                bool visible = true;
                 if (_hasFrustum)
                 {
-                    for (int p = 0; p < 6 && visible; ++p)
+                    for (int p = 0; p < 6; ++p)
                     {
                         const float* pl = &_frustum[p * 4];
-                        const float x = _tileCenter[t * 3 + 0] +
-                                        (pl[0] >= 0.0f ? _tileHalf[t * 3 + 0] : -_tileHalf[t * 3 + 0]);
-                        const float y = _tileCenter[t * 3 + 1] +
-                                        (pl[1] >= 0.0f ? _tileHalf[t * 3 + 1] : -_tileHalf[t * 3 + 1]);
-                        const float z = _tileCenter[t * 3 + 2] +
-                                        (pl[2] >= 0.0f ? _tileHalf[t * 3 + 2] : -_tileHalf[t * 3 + 2]);
+                        const float x = center[0] + (pl[0] >= 0.0f ? half[0] : -half[0]);
+                        const float y = center[1] + (pl[1] >= 0.0f ? half[1] : -half[1]);
+                        const float z = center[2] + (pl[2] >= 0.0f ? half[2] : -half[2]);
                         if (pl[0] * x + pl[1] * y + pl[2] * z + pl[3] < 0.0f)
-                            visible = false;
+                            return false;
                     }
                 }
-                if (!visible)
-                {
-                    _tilePriority[t] = 0.0f;
-                    continue;
-                }
-
-                // A: projected AABB area in pixels (approx). Clamp behind corners to
-                // a small positive w to reduce the "all-behind => huge" artifacts
-                // when the camera is very near a tile face (P/A refinement, step 1).
                 float minX = 1e30f, minY = 1e30f, maxX = -1e30f, maxY = -1e30f;
                 int behind = 0;
                 for (int corner = 0; corner < 8; ++corner)
                 {
-                    const float x = _tileCenter[t * 3 + 0] +
-                                    ((corner & 1) ? _tileHalf[t * 3 + 0] : -_tileHalf[t * 3 + 0]);
-                    const float y = _tileCenter[t * 3 + 1] +
-                                    ((corner & 2) ? _tileHalf[t * 3 + 1] : -_tileHalf[t * 3 + 1]);
-                    const float z = _tileCenter[t * 3 + 2] +
-                                    ((corner & 4) ? _tileHalf[t * 3 + 2] : -_tileHalf[t * 3 + 2]);
+                    const float x = center[0] + ((corner & 1) ? half[0] : -half[0]);
+                    const float y = center[1] + ((corner & 2) ? half[1] : -half[1]);
+                    const float z = center[2] + ((corner & 4) ? half[2] : -half[2]);
                     const float cx = m[0] * x + m[4] * y + m[8] * z + m[12];
                     const float cy = m[1] * x + m[5] * y + m[9] * z + m[13];
                     float cw = m[3] * x + m[7] * y + m[11] * z + m[15];
                     if (cw <= 1e-5f)
                     {
                         ++behind;
-                        // Use a small epsilon to keep a finite projection for
-                        // partially-behind tiles instead of forcing a huge priority.
                         cw = 1e-5f;
                     }
                     float px = (cx / cw) * halfW;
                     float py = (cy / cw) * halfH;
-                    // Clamp to a slightly expanded viewport to approximate visible
-                    // screen contribution without letting far-off projections explode.
                     const float padX = halfW * 1.2f;
                     const float padY = halfH * 1.2f;
                     px = std::max(-padX, std::min(padX, px));
@@ -441,54 +460,115 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                     minY = std::min(minY, py);
                     maxY = std::max(maxY, py);
                 }
-                if (behind == 8)
+                if (behind == 8) return false;
+                *outArea = std::max((maxX - minX) * (maxY - minY), 1e-3f);
+                *outCenterKey = 0.0f;
+                const float ccx = m[0] * center[0] + m[4] * center[1] + m[8] * center[2] + m[12];
+                const float ccy = m[1] * center[0] + m[5] * center[1] + m[9] * center[2] + m[13];
+                const float ccw = m[3] * center[0] + m[7] * center[1] + m[11] * center[2] + m[15];
+                if (ccw > 1e-5f)
+                {
+                    const float nx = ccx / ccw;
+                    const float ny = ccy / ccw;
+                    const float r = std::min(1.0f, std::sqrt(nx * nx + ny * ny) * 0.70710678f);
+                    *outCenterKey = 1.0f - r;
+                }
+                return true;
+            };
+
+            // Per-tile priority with the coverage weight (the O(T) heavy part).
+            auto computeTilePriority = [&](size_t t)
+            {
+                float area = 0.0f, centerKey = 0.0f;
+                if (!projectBox(&_tileCenter[t * 3], &_tileHalf[t * 3], &area, &centerKey))
                 {
                     _tilePriority[t] = 0.0f;
                     _sortKeyC[t] = 0.0f;
+                    return;
                 }
-                else
+                _tileRawArea[t] = area;
+                float coverageW = 1.0f;
+                if (_coveragePriority)
                 {
-                    // Coverage weight: a mostly hidden tile contributes less
-                    // to the image, so it must not outrank a visible one.
-                    const float rawArea = std::max((maxX - minX) * (maxY - minY), 1e-3f);
-                    _tileRawArea[t] = rawArea;
-                    float coverageW = 1.0f;
-                    if (_coveragePriority)
+                    if (_coverageFromDrawn && t < _tileDrawnCounts.size())
                     {
-                        if (_coverageFromDrawn && t < _tileDrawnCounts.size())
-                        {
-                            const float total = float(std::max(_tileInstanceCount[t], 1u));
-                            coverageW = 0.25f + 0.75f *
-                                std::min(1.0f, float(_tileDrawnCounts[t]) / total);
-                        }
-                        else if (_hasTileCoverage && t < _tileCoverage.size())
-                        {
-                            coverageW = 0.25f + 0.75f * (float(_tileCoverage[t]) * 0.125f);
-                        }
+                        const float total = float(std::max(_tileInstanceCount[t], 1u));
+                        coverageW = 0.25f + 0.75f *
+                            std::min(1.0f, float(_tileDrawnCounts[t]) / total);
                     }
-                    _tilePriority[t] = rawArea * coverageW;
-                    // Secondary key: normalized distance of the projected tile
-                    // center from the screen center (1 = center, 0 = edge or
-                    // behind). CesiumJS uses the angular foveatedFactor; the
-                    // NDC radius is the equivalent screen-space measure.
-                    const float cx = _tileCenter[t * 3 + 0];
-                    const float cy = _tileCenter[t * 3 + 1];
-                    const float cz = _tileCenter[t * 3 + 2];
-                    const float ccx = m[0] * cx + m[4] * cy + m[8] * cz + m[12];
-                    const float ccy = m[1] * cx + m[5] * cy + m[9] * cz + m[13];
-                    const float ccw = m[3] * cx + m[7] * cy + m[11] * cz + m[15];
-                    if (ccw > 1e-5f)
+                    else if (_hasTileCoverage && t < _tileCoverage.size())
                     {
-                        const float nx = ccx / ccw;
-                        const float ny = ccy / ccw;
-                        const float r = std::min(1.0f, std::sqrt(nx * nx + ny * ny) * 0.70710678f);
-                        _sortKeyC[t] = 1.0f - r;
-                    }
-                    else
-                    {
-                        _sortKeyC[t] = 0.0f;
+                        coverageW = 0.25f + 0.75f * (float(_tileCoverage[t]) * 0.125f);
                     }
                 }
+                _tilePriority[t] = area * coverageW;
+                _sortKeyC[t] = centerKey;
+            };
+
+            if (_hierActivation)
+            {
+                // Hierarchical activation: project the cell boxes once, walk
+                // the cells by priority and only compute the member tiles of
+                // visited cells. The unvisited remainder keeps the previous
+                // order (and its one-frame-old priorities), which is correct:
+                // the activation walk simply continues there if the budget is
+                // not exhausted.
+                for (size_t c = 0; c < _cellCount; ++c)
+                {
+                    float area = 0.0f, centerKey = 0.0f;
+                    _cellPriority[c] = projectBox(&_cellCenter[c * 3], &_cellHalf[c * 3],
+                                                 &area, &centerKey) ? area : 0.0f;
+                }
+                std::sort(_cellOrder.begin(), _cellOrder.end(),
+                          [&](uint32_t a, uint32_t b) {
+                    if (_cellPriority[a] != _cellPriority[b])
+                        return _cellPriority[a] > _cellPriority[b];
+                    return a < b;
+                });
+                constexpr size_t kCellTiles = 64;
+                const size_t limitCost = std::max<size_t>(
+                    _budget,
+                    (_activeCostCap > _activeCost) ? (_activeCostCap - _activeCost) : 0);
+                std::vector<uint32_t> oldOrder = _tileOrder;
+                std::vector<uint32_t> cellTiles;
+                std::vector<uint8_t>& visited = _visitedScratch;
+                visited.assign(tiles, 0);
+                _tileOrder.clear();
+                _tileOrder.reserve(tiles);
+                _cellsVisited = 0;
+                size_t potential = 0;
+                for (uint32_t c : _cellOrder)
+                {
+                    if (_cellPriority[c] <= 0.0f) break; // rest is off-screen
+                    ++_cellsVisited;
+                    const size_t begin = static_cast<size_t>(c) * kCellTiles;
+                    const size_t finish = std::min(begin + kCellTiles, tiles);
+                    cellTiles.clear();
+                    for (size_t k = begin; k < finish; ++k)
+                    {
+                        computeTilePriority(k);
+                        visited[k] = 1;
+                        if (_tilePriority[k] > 0.0f) cellTiles.push_back(static_cast<uint32_t>(k));
+                    }
+                    std::sort(cellTiles.begin(), cellTiles.end(),
+                              [&](uint32_t a, uint32_t b) {
+                        if (_tilePriority[a] != _tilePriority[b])
+                            return _tilePriority[a] > _tilePriority[b];
+                        if (_sortKeyC[a] != _sortKeyC[b]) return _sortKeyC[a] > _sortKeyC[b];
+                        return a < b;
+                    });
+                    for (uint32_t v : cellTiles) _tileOrder.push_back(v);
+                    potential += _cellInstances[c];
+                    if (potential >= limitCost) break;
+                }
+                for (uint32_t v : oldOrder)
+                    if (v < visited.size() && !visited[v]) _tileOrder.push_back(v);
+                _orderValid = true;
+                _lastResortFrame = _frameIndex;
+            }
+            else
+            {
+                for (size_t t = 0; t < tiles; ++t) computeTilePriority(t);
             }
         }
 
@@ -518,6 +598,8 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                 ? _centerActiveArea / _centerVisibleArea : 0.0f;
             _coverageActive = visAll > 0.0f ? actAll / visAll : 0.0f;
         }
+        if (!_hierActivation)
+        {
         // Precompute the sort keys once: O(T) heavy math, then every one of
         // the O(T log T) comparisons is two array reads. Order: projected
         // area bucket (8 per octave, ~12%), then screen-center factor,
@@ -608,6 +690,7 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         }
         _orderValid = true;
         _lastResortFrame = _frameIndex;
+        }
 
         // Cost re-weighting (cost-weighted mode only): GPU cost of a tile is
         // vertex work (the view-independent base) plus fragment work roughly
