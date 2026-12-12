@@ -109,7 +109,8 @@ void printUsage()
         "[--instance-pool-slots <n>] [--chunk-load-budget <n>] "
         "[--inst-residency-test] [--geom-residency-test] "
         "[--hiz-retest [--hiz-retest-max <n>]] [--hiz-rescue] "
-        "[--no-cap-evict-visible] [--center-priority|--no-center-priority] [--center-coverage <f>] "
+        "[--no-cap-evict-visible] [--cull-moving|--no-cull-moving] [--cull-moving-mult <f>] "
+        "[--center-priority|--no-center-priority] [--center-coverage <f>] "
         "[--coverage-priority|--no-coverage-priority] [--select-priority|--no-select-priority] "
         "[[--oit|--no-oit] [--render-scale <f|auto>] "
         

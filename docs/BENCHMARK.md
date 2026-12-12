@@ -4461,3 +4461,30 @@ showed no benefit and they carried state, bindings and docs:
 `center=`, `cov=` and `sel=` telemetry stays (`foveated=` is gone with the
 feature). The default path is unchanged: gates **15/15**, frame hash
 `0x38b05ac9dc80f813`.
+
+## 121. 2026-12-13: moving-time request culling (implemented, measured, default off)
+
+Cesium-style `cullRequestsWhileMoving`: while navigating, a tile whose world
+diameter is small relative to the camera's per-update movement is skipped
+(`mult * eyeStep / diameter >= 1`) instead of being activated. Nothing is
+dropped - idle backfill activates it. `--cull-moving` / `--no-cull-moving`,
+`--cull-moving-mult <f>`, telemetry `movingCulled=`.
+
+Evidence (`stress_tinytiles.fvm`, 77,500 tiles, offscreen, `--motion-test`,
+4 s):
+
+| multiplier | movingCulled (tail) | fps |
+|---:|---:|---:|
+| 1 (default) | 0 | 102.5 |
+| 20 | 18-24 | 103.5 |
+| 100 | ~140 | 102.3 |
+
+`pipe_network_1m.fvm` with an 8-slot instance pool: 187.5 fps without vs 172.8
+fps with multiplier 20 (noise, no gain).
+
+No frame-time benefit at any multiplier: the sustained cost cap already bounds
+the working set, the activation walk already stops at off-screen tiles, and a
+fast rotation only touches a small fraction of the tiles per update. At high
+multipliers it starts skipping visible tiles for nothing. The path is kept
+opt-in (`--cull-moving`, default off) as a documented negative result rather
+than enabled by default. Gates 15/15.

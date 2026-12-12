@@ -76,6 +76,8 @@ bool ViewerApp::createModelObjects(std::string* err) {
     scheduler->setCostWeightedBudget(features.is(Feature::CostBudget));
     scheduler->setOcclusionRescueFrames((uint32_t)occlusionRescueFrames);
     scheduler->setEvictCooldownFrames((uint32_t)evictCooldownFrames);
+    scheduler->setCullWhileMoving(cullMoving);
+    scheduler->setCullMovingMultiplier(cullMovingMult);
     scheduler->setCapEvictVisible(capEvictVisible);
     scheduler->setCenterPriority(centerPriority);
     scheduler->setCoveragePriority(coveragePriority);

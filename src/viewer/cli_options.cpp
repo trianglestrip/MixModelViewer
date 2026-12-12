@@ -72,6 +72,9 @@ void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& feat
             }
         }
         else if (arg == "--adaptive-render-scale") opt.renderScaleAuto = true;
+        else if (arg == "--cull-moving") opt.cullMoving = true;
+        else if (arg == "--no-cull-moving") opt.cullMoving = false;
+        else if (arg == "--cull-moving-mult" && i + 1 < argc) opt.cullMovingMult = (float)std::atof(argv[++i]);
         else if (arg == "--center-coverage" && i + 1 < argc) opt.centerCoverage = (float)std::atof(argv[++i]);
         else if (arg == "--no-cap-evict-visible") opt.capEvictVisible = false;
         else if (arg == "--no-cost-cap") opt.costCap = false;

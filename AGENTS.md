@@ -927,6 +927,15 @@ use the Visual Studio generator.
   `center=/cov=/sel=` 遥测保留。默认路径不变：门禁 15/15、frame-hash
   `0x38b05ac9dc80f813`。
 
+- 第 109 轮：移动期请求裁剪（实现并实测，默认关；2026-12-13，`BENCHMARK §121`）。
+  Cesium 式：导航时若 `mult * eyeStep / tileDiameter >= 1` 则跳过激活（不丢弃，
+  静止回填）。`--cull-moving/--no-cull-moving`、`--cull-moving-mult`，
+  遥测 `movingCulled=`。实测（77.5k tiles 运动 4s）：mult=1 → 0；20 → 18–24；
+  100 → ~140，fps 均 ~102–103 无变化；1M 管网（8 slot 池）mult=20 也无收益
+  （172.8 vs 187.5，噪声）。结论：成本上限已限制工作集、遍历本就在离屏 tile
+  停止，快转只触及少量 tile；高倍数只跳过可见 tile。保留为默认关的可选路径。
+  门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

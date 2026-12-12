@@ -103,6 +103,11 @@ struct CliOptions
     // --render-scale auto: the frame-time controller picks the scale
     // (0.25..1.0) with hysteresis instead of a fixed value.
     bool renderScaleAuto = false;
+    // Request culling while moving. Default off: the A/B shows no frame-time
+    // gain on our assets (the cost cap already bounds the working set) and a
+    // high multiplier starts skipping visible tiles.
+    bool cullMoving = false;
+    float cullMovingMult = 1.0f;
     // Central fraction used by the center-coverage statistic (0.5 = the
     // middle half of the screen).
     float centerCoverage = 0.5f;

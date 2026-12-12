@@ -317,6 +317,20 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             if (_tilePriority[t] > 0.0f)
                 _lastVisibleTime[t] = _nowSeconds;
     }
+    // Per-update eye movement (the resort's `_lastEye` is throttled): the
+    // moving-cull compares it with each tile's world size.
+    float eyeStep = 0.0f;
+    if (_prevFrameEyeValid)
+    {
+        const float sx = eye[0] - _prevFrameEye[0];
+        const float sy = eye[1] - _prevFrameEye[1];
+        const float sz = eye[2] - _prevFrameEye[2];
+        eyeStep = std::sqrt(sx * sx + sy * sy + sz * sz);
+    }
+    _prevFrameEye[0] = eye[0];
+    _prevFrameEye[1] = eye[1];
+    _prevFrameEye[2] = eye[2];
+    _prevFrameEyeValid = true;
     const float dx = eye[0] - _lastEye[0];
     const float dy = eye[1] - _lastEye[1];
     const float dz = eye[2] - _lastEye[2];
@@ -592,6 +606,7 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
     size_t activated = 0;
     size_t activatedCost = 0;
     bool capReached = false;
+    _movingCulled = 0;
     // Set when the sustained cap skipped a tile that is ON SCREEN: the reclaim
     // pass then evicts stale off-screen tiles so the visible region can stream
     // in. Without it a cap frozen exactly at activeCost deadlocks - no tile can
@@ -684,6 +699,19 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                 break;
             const bool deferred = maskedOut;
             if (pass == 0 ? deferred : !deferred) continue;
+            // Moving-cull: the camera travelled further this update than the
+            // tile is wide, so it will likely be gone when its data arrives.
+            // Skipped (not dropped): backfill activates it once motion slows.
+            if (_cullWhileMoving && !_backfill && eyeStep > 0.0f &&
+                tile < _tileHalfDiag.size())
+            {
+                const float diameter = std::max(2.0f * _tileHalfDiag[tile], 1.0f);
+                if (_cullMovingMult * eyeStep / diameter >= 1.0f)
+                {
+                    ++_movingCulled;
+                    continue;
+                }
+            }
             // Sustained active-set cap: a tile that does not fit is skipped
             // (not a hard stop) - later tiles in priority order may be cheaper
             // and still fit.

@@ -66,6 +66,16 @@ public:
     // Off = protect visible tiles and only freeze the cap (old behaviour).
     void setCapEvictVisible(bool enabled) { _capEvictVisible = enabled; }
     bool capEvictVisible() const { return _capEvictVisible; }
+    // Request culling while moving (Cesium cullRequestsWhileMoving): a tile
+    // whose world size is small compared to the camera's per-update movement
+    // is likely off-screen by the time its data arrives, so it is skipped
+    // until the motion slows. Nothing is dropped - idle backfill activates it.
+    void setCullWhileMoving(bool enabled) { _cullWhileMoving = enabled; }
+    bool cullWhileMoving() const { return _cullWhileMoving; }
+    void setCullMovingMultiplier(float m) { _cullMovingMult = std::max(0.0f, m); }
+    float cullMovingMultiplier() const { return _cullMovingMult; }
+    // Inactive on-screen tiles skipped by the moving-cull in the last update.
+    size_t movingCulledTiles() const { return _movingCulled; }
     size_t evictedTilesLastUpdate() const { return _evictedLastUpdate; }
     size_t evictedTilesTotal() const { return _evictedTotal; }
 
@@ -221,6 +231,11 @@ private:
     // Frames a hard-cap eviction keeps a tile out before it may reactivate.
     uint32_t _evictCooldownFrames = 30;
     bool _capEvictVisible = true;
+    bool _cullWhileMoving = false;
+    float _cullMovingMult = 1.0f;
+    size_t _movingCulled = 0;
+    float _prevFrameEye[3] = {0.0f, 0.0f, 0.0f};
+    bool _prevFrameEyeValid = false;
     bool _centerPriority = true;
     // Quantized sort keys (precomputed per re-sort): primary = log2(area)
     // bucket (8/octave), secondary = screen-center factor bucket. The center
