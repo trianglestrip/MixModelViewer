@@ -1062,8 +1062,18 @@ void viewer::ViewerApp::run()
                                 ? static_cast<double>(activeCost) *
                                       (capShrinkMs / controllerMs)
                                 : static_cast<double>(activeCostCap);
-                            activeCostCap = std::min(activeCostCap,
-                                std::max(static_cast<double>(activeCost), sustainable));
+                            // Strategy B: let the cap fall below the active set
+                            // so the scheduler can evict the lowest-priority
+                            // on-screen tiles and recover the frame target
+                            // (S1_Combined at full-model view is throughput
+                            // bound with every tile visible). Step at most 6%
+                            // per frame to avoid a single-frame mass pop; with
+                            // --no-cap-evict-visible keep the old freeze (the
+                            // cap never drops below the current working set).
+                            const double floor = (capEvictVisible && activeCost > 0)
+                                ? std::max(sustainable, static_cast<double>(activeCost) * 0.94)
+                                : std::max(static_cast<double>(activeCost), sustainable);
+                            activeCostCap = std::min(activeCostCap, floor);
                         }
                         else if (controllerMs < capGrowMs)
                         {
@@ -1154,7 +1164,10 @@ void viewer::ViewerApp::run()
     {
         // The pinned cap must never leave the visible region stuck: more than
         // one second of frames blocked with zero evictions is a deadlock.
-        const bool ok = capStuckMax < 120;
+        // Calibrated 2026-12-12: 5 runs of the 77.5k-tile stress asset
+        // (with and without visible eviction) all measured 0 stuck frames, so
+        // the gate threshold is tight instead of the old uncalibrated 120.
+        const bool ok = capStuckMax < 10;
         std::printf("[cap-rotate-test] stuckFramesMax=%d %s\n",
                     capStuckMax, ok ? "PASS" : "FAIL");
         if (!ok) exitCode = 1;

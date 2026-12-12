@@ -94,6 +94,7 @@ void printUsage()
         "[--instance-pool-slots <n>] [--chunk-load-budget <n>] "
         "[--inst-residency-test] [--geom-residency-test] "
         "[--hiz-retest [--hiz-retest-max <n>]] [--hiz-rescue] "
+        "[--no-cap-evict-visible] "
         "[--bg <r> <g> <b>] [--light-dir <x> <y> <z>] [--light-intensity <f>] "
         "[--fog <start> <end>] [--fog-color <r> <g> <b>] [--no-fog] "
         "[--clip-axis x|y|z] [--clip-value <world>] [--clip-invert] [--no-clip]\n"

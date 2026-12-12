@@ -2,7 +2,7 @@
 
 GPU-driven viewer for converted `.fvm` models (OpenSceneGraph + OpenGL 4.6). See `AGENTS.md` for build/run and `docs/` for architecture/benchmark/roadmap.
 
-> **当前状态（2026-12-12）**：`python tools/run_gates.py` = **10/10 PASS**，
+> **当前状态（2026-12-12）**：`python tools/run_gates.py` = **11/11 PASS**，
 > frame-hash `0x38b05ac9dc80f813`（stress_310k，offscreen 默认路径）。
 > 默认开启：TAA / SSAO / IBL / cost-budget / alpha-blend；Edges/MSAA 默认关。
 > 本机 GL renderer = NVIDIA RTX 2060 SUPER。当前模型集与 benchmark 快照见
@@ -164,13 +164,15 @@ flowchart TD
 | stress_310k | 150.8 | 6.22 / 20.6 | 310,000 |
 | pipe_network_1m | 112.5 | 6.45 / 41.4 | 1,077,600 |
 | stress_10m | 131.2 | 4.77 / 29.0 | 778,240 |
-| S1_Combined | 45.6 | 24.40 / 28.7 | 140,105 |
+| S1_Combined（全量 active，`--no-cap-evict-visible`） | 52.0 | 21.40 / 22.68 | 140,105 |
 | GNI_Model6_Complex | 267.6 | 3.11 / 6.5 | 920 |
 | Hospital_mech | 216.2 | 3.63 / 14.5 | 19,670 |
 | Revit_Prefab_Concrete | 366.8 | 2.07 / 6.4 | 5,624 |
 | occlusion_walls_proxy | 291.9 | 2.77 / 7.5 | 120,000 |
 | stress_tinytiles (77.5k tiles) | 111.6 | 8.08 / 20.7 | 310,000 |
 
-窗口 + Present（60 Hz）：stress_310k 60.4 fps、pipe_network_1m 60.6 fps、
-S1_Combined 43–47 fps（整模全览、137/137 tiles 全在屏，吞吐受限；预算 cap
-无法驱逐屏内 tile）。完整数据与 A/B 见 `docs/BENCHMARK.md §95`。
+窗口 + Present（60 Hz）：stress_310k 60.5 fps、pipe_network_1m 60.5 fps、
+S1_Combined **60.1–60.4 fps**（策略 B：帧预算超限时按优先级驱逐屏内低优先级
+tile；整模全览显示约 90–97k/140k 实例、35.5M/59.9M 三角，p95 17.5 ms；
+`--no-cap-evict-visible` 回退旧行为 56.4 fps）。完整数据见
+`docs/BENCHMARK.md §95/§96`。

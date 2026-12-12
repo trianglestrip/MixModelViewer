@@ -52,6 +52,8 @@ void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& feat
         else if (arg == "--no-interactive-budget") opt.interactiveBudget = false;
         else if (arg == "--interactive-budget") opt.interactiveBudget = true;
         else if (arg == "--cap-rotate-test") opt.capRotateTest = true;
+        else if (arg == "--cap-evict-visible") opt.capEvictVisible = true;
+        else if (arg == "--no-cap-evict-visible") opt.capEvictVisible = false;
         else if (arg == "--no-cost-cap") opt.costCap = false;
         else if (arg == "--cost-cap") opt.costCap = true;
         else if (arg == "--mrt") { opt.mrtEnabled = true; opt.offscreenTargets = true; }

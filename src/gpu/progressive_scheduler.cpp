@@ -713,11 +713,15 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             ++_evictedLastUpdate;
             ++_evictedTotal;
         }
-        // Hard cap: if evicting every off-screen tile was not enough, drop the
-        // lowest-priority on-screen tiles too (controlled pop, tail of the
-        // priority order first). Each eviction arms a reactivation cooldown so
-        // the strict cap cannot degenerate into per-frame evict/activate churn.
-        if (_hardMaxActive && _maxActive > 0 &&
+        // Hard cap, or the frame-budget policy when the cost cap has been
+        // lowered below the active set: if evicting every off-screen tile was
+        // not enough, drop the lowest-priority on-screen tiles too (controlled
+        // pop, tail of the priority order first). Each eviction arms a
+        // reactivation cooldown so the strict cap cannot degenerate into a
+        // per-frame evict/activate churn.
+        const bool capNeedsVisibleEviction = _capEvictVisible && _activeCostCap > 0 &&
+            _activeCost > _activeCostCap;
+        if (((_hardMaxActive && _maxActive > 0) || capNeedsVisibleEviction) &&
             _evictCooldown.size() == _tileActivation.size())
         {
             for (size_t k = _tileOrder.size();

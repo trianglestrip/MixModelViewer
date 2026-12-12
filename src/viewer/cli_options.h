@@ -79,7 +79,12 @@ struct CliOptions
     bool depthPrepass = false;
     bool hardMaxActive = false;
     bool costCap = true; // sustained active-set cap (default on; --no-cost-cap)
-    bool capRotateTest = false; // --cap-rotate-test: pinned-cap rotation deadlock probe
+    bool capRotateTest = false;
+    // Strategy B: when the frame budget forces the active-cost cap below the
+    // current working set, evict the lowest-priority on-screen tiles so the
+    // target frame rate is recovered (default). --no-cap-evict-visible keeps
+    // visible tiles and only freezes the cap.
+    bool capEvictVisible = true; // --cap-rotate-test: pinned-cap rotation deadlock probe
     // Operator speed multipliers (HUD sliders; 1 = the historical speed).
     float panSpeed = 1.0f;
     float zoomSpeed = 1.0f;

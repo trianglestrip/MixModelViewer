@@ -496,6 +496,22 @@ flowchart LR
 `--no-present` 只测 GPU 吞吐，不能用于调度/一致性分析（提交会超过
 GPU，active 瞬间到顶）。
 
+## 10.x 后处理与帧预算可见驱逐（2026-12-11/12）
+
+- **TAA**（默认开，`--no-taa` 关）：MRT/offscreen 场景目标 + history
+  ping-pong（RGBA16F）+ velocity 重投影 + variance clipping；Halton 抖动仅在
+  相机移动时推进，静止画面收敛；调度器使用未抖动的 `schedulerViewProj`，
+  TAA 不会令 tile 顺序每帧失效。MSAA 与 TAA 互斥（TAA 优先）。
+- **IBL**（默认开，`--no-ibl` 关）：程序化天空投影为三阶 SH，`instance.frag`
+  按 N 方向取辐照度（镜面按反射方向 * F0 * 粗糙度衰减）。
+- **镜面 AA**：按法线方差过滤 GGX 粗糙度，抑制高光闪烁。
+- **帧预算可见驱逐（策略 B，默认开，`--no-cap-evict-visible` 回退）**：
+  `BudgetController` 测得的帧时间超过目标时，active-cost cap 可以降到当前
+  工作集以下（每帧最多 6%）；`ProgressiveScheduler` 先驱逐离屏低优先级
+  tile，仍超预算时按优先级尾部驱逐屏内 tile，并给 30 帧再激活冷却。
+  整模全览、无法靠离屏回收满足预算的模型（S1_Combined）由此回到 60fps，
+  代价是显示部分构件。
+
 ## 11. 特性开关、信号与遥测
 
 ### 11.1 开关（`src/viewer/features.h`）

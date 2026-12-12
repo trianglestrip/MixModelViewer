@@ -71,6 +71,7 @@ bool ViewerApp::createModelObjects(std::string* err) {
     scheduler->setCostWeightedBudget(features.is(Feature::CostBudget));
     scheduler->setOcclusionRescueFrames((uint32_t)occlusionRescueFrames);
     scheduler->setEvictCooldownFrames((uint32_t)evictCooldownFrames);
+    scheduler->setCapEvictVisible(capEvictVisible);
     pipeline->setHizRescue(hizRescue);
     pipeline->setDeferUpload(deferUpload);
     properties = std::make_unique<gpu::PropertyQuery>(model);

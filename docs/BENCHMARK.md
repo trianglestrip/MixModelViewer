@@ -4,6 +4,11 @@
 
 最后更新：2026-12-11（§80：转换器 WIC 纹理提取，纹理管线端到端完成）
 
+> **当前快照：§95（模型集/离屏/窗口 60fps 表）与 §96（策略 B：帧预算可见
+> 驱逐 + cap-rotate 门禁）。** §1–§93 是当时的测量记录（MX550、TAA/SSAO
+> 默认关闭时期），其中的 hash/门禁计数只代表当次提交，不要与 §95/§96 直接
+> 对比。
+
 以下全部数据均由已提交代码在第 1 节所述机器上实测得出。每个数字都是测量值，
 不是估算值。
 
@@ -3650,3 +3655,46 @@ TAA/SSAO 默认开启的代价（同机离屏 A/B，`--no-taa --no-ssao`）：
   21 个 FVM（764 MB）；门禁引用的 stress_310k / occlusion_walls_proxy /
   pipe_network_359k 保留。保留集见 README。`build/verify/stress_tinytiles.fvm`
   仍作为 77.5k-tile 压力资产。
+
+## 96. 2026-12-12: frame-budget visible eviction (strategy B) + cap-rotate gate
+
+Problem (from §95): `S1_Combined` at the full-model view draws all 137 tiles
+(59.9 M triangles) and holds 43–47 fps. The sustained cost cap was frozen at
+`activeCost == totalCost` because the shrink branch clamped the cap to at least
+the current working set; with every tile on screen there was nothing the
+off-screen reclaim pass could evict.
+
+Implementation:
+- `ProgressiveScheduler::setCapEvictVisible(true)` (default) lets the reclaim
+  pass drop the lowest-priority **on-screen** tiles once the cost cap has been
+  lowered below the active set. Evictions reuse the existing priority tail +
+  reactivation cooldown (30 frames), so the pop cannot turn into per-frame
+  evict/activate churn. `--no-cap-evict-visible` restores the old freeze.
+- The viewer's shrink branch may now lower the cap below `activeCost`
+  (`max(sustainable, activeCost * 0.94)`), i.e. at most 6% per frame, then the
+  normal growth branch re-expands when the GPU time has headroom.
+
+Evidence (offscreen measurements are noisy on this machine; the window is the
+acceptance path because Present paces to 60 Hz):
+
+| case | fps | p50/p95 ms | active | drawn |
+|---|---:|---:|---:|---:|
+| S1 windowed default (4 s) | **60.4** | 16.65 / 17.51 | 89,929 / 140,105 | 35.5 M |
+| S1 windowed default (10 s) | **60.1** | 16.66 / 17.65 | 97,097 / 140,105 | — |
+| S1 windowed `--no-cap-evict-visible` | 56.4 | 17.98 / 19.23 | 118,601 | — |
+| S1 `--validate --all-tiles` | — | — | 140,105 | cull-outputs PASS 140,105; hide-instance PASS 140,104 |
+| S1 offscreen, visible eviction off (full active) | 52.0 | 21.40 / 22.68 | 140,105 | 59.9 M |
+
+`stress_310k` (60.5 fps, 310k active) and `pipe_network_1m` (60.5 fps, 802,816
+active) are unchanged, so the policy only engages when the frame budget is
+actually missed. Offscreen S1 with strategy B oscillates between partial and
+full activation (average 84 fps but p95 21.8 ms); the windowed path is the
+meaningful 60 fps result.
+
+Cap-rotate calibration / gate:
+- Five runs of `build/verify/stress_tinytiles.fvm` (77,500 tiles) with
+  `--cap-rotate-test --motion-test --benchmark 10`, visible eviction on and off:
+  `stuckFramesMax=0` in all runs.
+- The probe threshold was tightened from the uncalibrated 120 to 10, and a
+  gate `cap-rotate-test stress_tinytiles.fvm` was added to `run_gates.py`
+  (SKIP when the generated asset is absent). Gates are now **11/11 PASS**.

@@ -1,8 +1,22 @@
 # TODO / Remaining (recorded 2026-12-07, updated 2026-12-08)
 
-Baseline (2026-12-12): `python tools/run_gates.py` = **10/10 PASS** (fixture gates SKIP when the generated assets are absent); frame-hash `0x38b05ac9dc80f813` (stress_310k, offscreen default path; TAA/SSAO/IBL default on). Local GPU is an RTX 2060 SUPER, so the MX550 tables in BENCHMARK §86 are historical. Current model set / benchmark snapshot: BENCHMARK §95.
+Baseline (2026-12-12): `python tools/run_gates.py` = **11/11 PASS** (fixture gates SKIP when the generated assets are absent); frame-hash `0x38b05ac9dc80f813` (stress_310k, offscreen default path; TAA/SSAO/IBL default on). Local GPU is an RTX 2060 SUPER, so the MX550 tables in BENCHMARK §86 are historical. Current model set / benchmark snapshot: BENCHMARK §95.
 
 调度相关的现状与对照 Navisworks 见 `docs/SCHEDULING.md`（本文件仅保留条目式 TODO）。
+
+## Open items (authoritative, 2026-12-12)
+
+1. **纹理**：仅 base-color/diffuse、UV set 0；转换侧未做 BC1/BC7 编码（zlib 已做）；
+   无 ASTC（NVIDIA 桌面不暴露）。
+2. **几何驻留**：chunk 粒度；单几何内部 submesh/index-range 分片未做。
+3. **场景图**：`node_chain` 之外的更丰富层级元数据未存。
+4. **预测性 IO / out-of-core**：整文件 mmap + Win32 预取，无按需分页/轨道预测。
+5. **透明**：>512 可见实例/几何退化为 compact 顺序；救援段不排序。
+6. **Present 尾部**：10M/1M 的 p95 由 pbuffer/窗口 present 主导（调度压不掉）。
+
+已关闭（本轮）：S1_Combined 整模全览 60fps（§96 策略 B）；`--cap-rotate-test`
+阈值标定并入门禁（阈值 10，门禁 11/11）。
+
 
 ## Done (verified slices)
 - Converter texture extraction 2026-12-11: `converter_texture.{h,cpp}` decodes

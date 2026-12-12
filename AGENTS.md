@@ -141,14 +141,13 @@ use the Visual Studio generator.
   纹理/材质管线（第 67/80 轮 + zlib 压缩 §92）、排序透明（第 42/65 轮）、
   雾与剖切（第 66 轮）、IBL/镜面 AA（第 90/91 轮）、场景图显式
   `node_chain` 层次 + 子树 S/H/Iso（TODO (4)）。
-- 当前基线（2026-12-12）：门禁 **10/10 PASS**，frame-hash
+- 当前基线（2026-12-12）：门禁 **11/11 PASS**，frame-hash
   `0x38b05ac9dc80f813`（stress_310k，offscreen 默认路径）；本机 GPU 为
   RTX 2060 SUPER；模型集已按系列只保留最大模型（README）。
-- 开放差距（top）：**S1_Combined 整模全览 43–47 fps**（59.9M 三角、
-  137/137 tiles 全在屏，成本 cap 冻结在 activeCost==totalCost 后无法驱逐
-  屏内 tile）；纹理仅 base-color/UV0（无 ASTC，转换侧未做 BC 编码）；
-  单几何内部 submesh 分片未做；场景图更丰富层级元数据；`--cap-rotate-test`
-  阈值未标定。详见 `docs/TODO_REMAINING.md` 与 `docs/BENCHMARK.md §95`。
+- 开放差距（top）：纹理仅 base-color/UV0（无 ASTC，转换侧未做 BC 编码）；
+  单几何内部 submesh 分片未做；场景图更丰富层级元数据；预测性 IO/out-of-core；
+  >512 透明排序与救援段排序。详见 `docs/TODO_REMAINING.md`。
+  （S1 整模全览与 cap-rotate 已关闭，见第 82 轮。）
 - **决策（2026-12-08，2026-12-10 复核确认）：不采用 LOD**（用户明确要求）。
   1M 等超预算场景通过**调度成本上限 + 渐进激活**保持 60fps：只激活当前 GPU
   预算能承受的面片，剩余面片随预算增长逐步出现；不做代理盒/低模替换，静止

@@ -156,6 +156,7 @@
 | 排序透明 | 已落地：两趟 + 逐实例 GPU 排序（第 65 轮，512 条/几何）；>512 退化 compact 顺序（BENCHMARK §78） | 透明趟跟随激活集；排序在 gather 缓冲上完成，不增加 draw call | 保持；大透明集如需全排序再做分级/分块 |
 | 大网格拆分 | 已落地：`--manifold-split` 连通分量 + `--split-tris` 空间拆分；实测 S1 无收益、GNI 城市 drawn −5.6%（BENCHMARK §77） | 分量共用实例变换，tile AABB 并集不变；仅逐实例视锥剔除受益 | 若需 tile AABB 紧致，把分量质心烘焙进实例平移（未来项） |
 | VRAM cap 验证 | 已完成：实例池自动 sizing + 几何 slab；1M 与 S1_Combined（315 MB）/GNI_Model6（221 MB）的 512MB/1GB/2GB 全部 PASS；预算不足时 auto-slab 计入 UV 槽位，并在会 thrash 时跳过（保留全量几何，避免黑屏）（TODO (3)） | cap 触发时会关闭 Hi-Z/SSAO 并下压 `maxActive`，直接改变遮挡提示与激活上限；跳过 slab 时不再整块驱逐几何 | 维持；需要强制上限时用 `--geom-slab-slots` |
+| 帧预算可见驱逐（策略 B） | 已落地（2026-12-12，BENCHMARK §96）：cap 可低于 activeCost（≤6%/帧），按优先级尾部驱逐屏内 tile + 30 帧冷却；`--no-cap-evict-visible` 回退旧 freeze | 整模全览模型（S1_Combined）由 56.4 → **60.4 fps**（窗口），显示约 90–97k/140k 实例；stress/1M 无回归 | 保持；如需完全无 pop 用回退开关 |
 | LOD | 不采用（用户决策，见 AGENTS §4/§6） | 超预算场景靠 `activeCostCap` + 渐进激活，无低模替代；交互期仍用 AABB 代理盒降载 | 维持现状，定期复核预算策略 |
 | TAA / MRT | 已默认开启（BENCHMARK §90/§93）；TAA 用 variance clipping，静止时 Halton 抖动不再推进（§79） | 调度改用**未抖动**的 `schedulerViewProj`（§93），TAA 不再令 tile 顺序失效；77.5k tiles 下 sched 0.041 ms、35 帧中仅 2 帧重排 | 保持；MSAA 与 TAA 互斥（TAA 优先） |
 | 深度预通道 | 已做，可选（TODO Arch-2） | 减少过绘，draw 成本下降，cost cap 可放宽 | 与 cost cap 联动评估 |

@@ -32,10 +32,11 @@
 - 纹理：仅 base-color/diffuse；UV set 0；无 ASTC（NVIDIA 桌面不暴露）；转换侧 BC1/BC7 编码未做。
 - 驻留：大资产 cap 已验证（S1 315 MB / GNI 221 MB，512MB/1GB/2GB PASS）；auto-slab 计入 UV 槽位，并在会 thrash 时跳过（保留全量几何）；仍为 chunk 粒度（未做单几何 submesh 分片）；后台 DMA worker 已实测无收益并回退。
 - 场景图：已有显式 `node_chain` 层次与子树操作；更丰富层级元数据未做。
-- 调度：见权威小节；`--cap-rotate-test` 阈值未标定、暂未入门禁。
+- 调度：S1_Combined 整模全览已由「帧预算可见驱逐（策略 B）」回到 60fps；`--cap-rotate-test` 阈值=10 并已入门禁（门禁 11/11）。
 
 ## 验证记录（保留历史示例）
-- 2026-12-12：大资产 VRAM cap 验证 + auto-slab 计费/防 thrash 修正（`docs/BENCHMARK.md` §94）；门禁 10/10 PASS。
+- 2026-12-12：大资产 VRAM cap 验证 + auto-slab 计费/防 thrash 修正（`docs/BENCHMARK.md` §94）。
+- 2026-12-12：策略 B 帧预算可见驱逐（S1 窗口 60.1–60.4 fps）+ cap-rotate 门禁（§96）；门禁 11/11 PASS。
 - 2026-12-11（拉取后）：`cmake --build F:/MixModelViewer/build --config Release` 通过；
   `python tools/run_gates.py` => 10/10 PASS，frame-hash `0x38b05ac9dc80f813`；
   纹理门禁 ext/emb/raw 颜色哈希一致 `0xf739266a87724b7b`。

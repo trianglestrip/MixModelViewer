@@ -60,6 +60,12 @@ public:
     bool hardMaxActive() const { return _hardMaxActive; }
     void setEvictCooldownFrames(uint32_t frames) { _evictCooldownFrames = frames; }
     uint32_t evictCooldownFrames() const { return _evictCooldownFrames; }
+    // Frame-budget policy: when the sustained cost cap falls below the active
+    // set, drop the lowest-priority ON-SCREEN tiles too (controlled pop) so the
+    // frame target can be recovered on models whose whole extent is visible.
+    // Off = protect visible tiles and only freeze the cap (old behaviour).
+    void setCapEvictVisible(bool enabled) { _capEvictVisible = enabled; }
+    bool capEvictVisible() const { return _capEvictVisible; }
     size_t evictedTilesLastUpdate() const { return _evictedLastUpdate; }
     size_t evictedTilesTotal() const { return _evictedTotal; }
 
@@ -161,6 +167,7 @@ private:
     bool _hardMaxActive = false;
     // Frames a hard-cap eviction keeps a tile out before it may reactivate.
     uint32_t _evictCooldownFrames = 30;
+    bool _capEvictVisible = true;
     std::vector<uint32_t> _evictCooldown;
     bool _costWeightedBudget = false;
     size_t _activeCost = 0;

@@ -91,6 +91,25 @@ def main():
             "PASS" in proc.stdout
         report("ssao-test stress_310k.fvm", ok)
 
+    # 2c) Cost-cap rotation probe: pin the active-cost cap at a quarter of the
+    #     model cost, run the scripted motion, and require the reclaim pass to
+    #     keep the visible region streaming without a stuck run. Calibrated
+    #     2026-12-12: five runs (visible eviction on and off) all reported 0
+    #     stuck frames, so the gate threshold is 10. The 77.5k-tile asset lives
+    #     in build/verify; SKIP when it has not been generated.
+    tiny = REPO / "build" / "verify" / "stress_tinytiles.fvm"
+    if not tiny.exists():
+        print("[gates] cap-rotate-test: SKIP (missing asset)")
+    else:
+        proc = run([str(tiny), "--cap-rotate-test", "--motion-test",
+                    "--benchmark", "8", "--no-hud"])
+        out = proc.stdout + proc.stderr
+        match = re.search(r"stuckFramesMax=(\d+) (PASS|FAIL)", out)
+        ok = proc.returncode == 0 and match is not None and \
+            match.group(2) == "PASS" and int(match.group(1)) < 10
+        report("cap-rotate-test stress_tinytiles.fvm", ok,
+               f" (stuckFramesMax={match.group(1) if match else '?'})")
+
     # 2) Pick: the picked click must not move eye or view direction.
     pick_model = next((OUT / m for m in ("stress_310k.fvm",
                                          "occlusion_walls_proxy.fvm")
