@@ -316,6 +316,75 @@ void Pipeline::drawTransparentPass(osg::GLExtensions* g, int slot, const float c
         g->glDispatchCompute(static_cast<GLuint>((transparentCount + 63) / 64), 1, 1);
         g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
 
+        // Weighted blended OIT (opt-in): instead of blending in sorted order,
+        // accumulate premultiplied color + revealage into two targets and
+        // resolve them with one composite pass. Order independent, so the
+        // per-instance sort above is only kept for the validate path.
+        const bool useOit = _oitEnabled && _offscreenTargets && _rt.oitFbo != 0 &&
+                            _oitCompositeProgram != 0;
+        if (useOit)
+        {
+            g->glBindFramebuffer(GL_FRAMEBUFFER, _rt.oitFbo);
+            ::glViewport(0, 0, _rt.width, _rt.height);
+            // Clear each attachment separately (glClearBufferfv is not
+            // exposed by this OSG build): accum = 0, reveal = 1.
+            const GLenum att0 = GL_COLOR_ATTACHMENT0;
+            const GLenum att1 = GL_COLOR_ATTACHMENT1;
+            const GLenum attBoth[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+            g->glDrawBuffers(1, &att0);
+            ::glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+            ::glClear(GL_COLOR_BUFFER_BIT);
+            g->glDrawBuffers(1, &att1);
+            ::glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
+            ::glClear(GL_COLOR_BUFFER_BIT);
+            g->glDrawBuffers(2, attBoth);
+            g->glEnablei(GL_BLEND, 0);
+            g->glBlendFunci(0, GL_ONE, GL_ONE);
+            g->glEnablei(GL_BLEND, 1);
+            g->glBlendFunci(1, GL_ZERO, GL_ONE_MINUS_SRC_COLOR);
+            ::glDepthMask(GL_FALSE);
+            g->glUseProgram(_drawProgram);
+            if (_uOit >= 0) g->glUniform1i(_uOit, 1);
+            g->glBindVertexArray(gatherDraw ? _buffers.gatherVao : _buffers.vao);
+            if (_uUseInstanceAttributesDraw >= 0)
+                g->glUniform1i(_uUseInstanceAttributesDraw, gatherDraw ? 1 : 0);
+            if (_uProxyDraw >= 0) g->glUniform1i(_uProxyDraw, -1);
+            if (_uEdgeMode >= 0) g->glUniform1i(_uEdgeMode, 0);
+            g->glBindBuffer(GL_DRAW_INDIRECT_BUFFER, _buffers.transparentCmdSsbo);
+            bindDrawBuffers(g);
+            g->glMultiDrawElementsIndirect(
+                GL_TRIANGLES, GL_UNSIGNED_INT, nullptr,
+                static_cast<GLsizei>(transparentCount),
+                static_cast<GLsizei>(sizeof(DrawElementsIndirectCommand)));
+            if (_uOit >= 0) g->glUniform1i(_uOit, 0);
+
+            // Composite over the scene color.
+            g->glBindFramebuffer(GL_FRAMEBUFFER, _rt.sceneFbo);
+            ::glViewport(0, 0, _rt.width, _rt.height);
+            ::glDisable(GL_DEPTH_TEST);
+            ::glDisable(GL_BLEND);
+            g->glUseProgram(_oitCompositeProgram);
+            if (_uOitAccum >= 0)
+            {
+                g->glActiveTexture(GL_TEXTURE0);
+                ::glBindTexture(GL_TEXTURE_2D, _rt.oitAccumTex);
+                g->glUniform1i(_uOitAccum, 0);
+            }
+            if (_uOitReveal >= 0)
+            {
+                g->glActiveTexture(GL_TEXTURE1);
+                ::glBindTexture(GL_TEXTURE_2D, _rt.oitRevealTex);
+                g->glUniform1i(_uOitReveal, 1);
+            }
+            ::glEnable(GL_BLEND);
+            ::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            g->glBindVertexArray(_emptyVao);
+            ::glDrawArrays(GL_TRIANGLES, 0, 3);
+            ::glDisable(GL_BLEND);
+            ::glEnable(GL_DEPTH_TEST);
+            ::glDepthMask(GL_TRUE);
+            return;
+        }
         g->glUseProgram(_drawProgram);
         g->glBindVertexArray(transparentSort ? _buffers.transparentGatherVao
                                              : (gatherDraw ? _buffers.gatherVao

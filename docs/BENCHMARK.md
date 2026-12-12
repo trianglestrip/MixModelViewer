@@ -4286,3 +4286,33 @@ with 5,000 visible records each:
 
 Every geometry's block is sorted through its own scratch offset and the whole
 block is validated, so the >4096 path is not single-geometry-only.
+
+## 114. 2026-12-12: minimal weighted blended OIT (--oit, opt-in)
+
+Transparent overdraw was the measured bottleneck of the stacked-cube fixtures
+(section 113). A minimal weighted blended OIT (McGuire & Bavoil) was added:
+
+- Two extra targets (RGBA16F accumulation, R16F revealage) sharing the scene
+  depth texture; created only when `--oit` is set.
+- The transparent draw runs with per-attachment blending
+  (accum: ONE/ONE, reveal: ZERO/ONE_MINUS_SRC_COLOR) and a depth weight
+  `w = a * clamp(0.03 / (1e-5 + (z/200)^4), 1e-2, 3e3)`; the scene fragment
+  shader writes the weighted color to attachment 0 and `1 - a` to attachment 1
+  under a `uOit` uniform (same program, no shader variant).
+- A composite pass resolves `accum.rgb / max(accum.a, 1e-4)` over the scene with
+  `(1 - reveal)` alpha.
+
+Evidence:
+
+| fixture | sorted blend | OIT |
+|---|---|---|
+| transp600 color hash | `0x1a0f5b41b3f4c3b0` | `0xe67b81c5dcbd4dc4` |
+| transp20000 motion frame time | 671 ms | 806 ms |
+
+The color differs because WBOIT is an approximation (order independent instead
+of exact back-to-front). It is **not faster**: overdraw is the cost, and OIT
+pays two blend targets plus the weight math per fragment. It is kept as an
+opt-in path (`--oit`, default off) because it removes the order dependency
+(no sorting needed for correctness), not as an optimization. Real overdraw
+reduction would need resolution scaling, culling or alpha-to-coverage - not
+attempted. Gates 13/13.

@@ -94,6 +94,8 @@ struct CliOptions
     // Selected tiles are activated first (default on; --no-select-priority
     // restores the plain priority walk).
     bool selectPriority = true;
+    // Weighted blended OIT for the transparent pass (offscreen targets).
+    bool oit = false;
     // Opt-in background (Taskflow) instance load-order sort with double
     // buffering. Measured slower than the O(T) order walk on motion frames
     // (0.87 vs 0.15 ms), kept as an experiment switch.

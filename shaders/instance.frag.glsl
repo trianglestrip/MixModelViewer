@@ -90,6 +90,10 @@ uniform bool uHasTriColors;
 layout(location=0) out vec4 fragColor;
 layout(location=1) out vec4 outNormal;
 layout(location=2) out vec2 outVelocity;
+// Weighted blended OIT (McGuire & Bavoil): with uOit set, the transparent
+// pass accumulates premultiplied color in attachment 0 and revealage in
+// attachment 1 (outNormal) instead of blending in draw order.
+uniform int uOit;
 
 // Feature-edge ink. Kept display-referred because the triangle pass output
 // is already sRGB-encoded; a linear value here would read almost black.
@@ -155,8 +159,10 @@ void main()
     vec2 ndc = vClip.xy / max(abs(vClip.w), 1e-6);
     vec2 prevNdc = vPrevClip.xy / max(abs(vPrevClip.w), 1e-6);
     vec2 velocity = (ndc - prevNdc) * 0.5; // clip->uv delta
-    outNormal = vec4(Nout * 0.5 + 0.5, 1.0);
-    outVelocity = velocity;
+    if (uOit == 0) {
+        outNormal = vec4(Nout * 0.5 + 0.5, 1.0);
+        outVelocity = velocity;
+    }
 
     if (uEdgeMode != 0) {
         // Edges never write depth, so the depth buffer keeps the triangle
@@ -320,5 +326,14 @@ void main()
         color = mix(color, vec3(1.0, 0.65, 0.15), 0.65);
     }
 
-    fragColor = vec4(color, alpha);
+    if (uOit != 0) {
+        // Depth weight: nearer fragments dominate, so the result is close to
+        // a sorted blend without any ordering.
+        const float z = max(length(vWorldPos - uCameraPos), 1e-3);
+        const float w = alpha * clamp(0.03 / (1e-5 + pow(z / 200.0, 4.0)), 1e-2, 3e3);
+        fragColor = vec4(color * alpha * w, alpha * w);
+        outNormal = vec4(1.0 - alpha);
+    } else {
+        fragColor = vec4(color, alpha);
+    }
 }

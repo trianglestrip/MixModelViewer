@@ -167,6 +167,7 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     if (!compile(GL_VERTEX_SHADER, "ssao_quad.vert.glsl", &ssaoVert)) return false;
     if (!draw(ssaoVert, "ssao_quad.frag.glsl", &s.ssaoQuad)) return false;
     if (!draw(ssaoVert, "taa.frag.glsl", &s.taa)) return false;
+    if (!draw(ssaoVert, "oit_composite.frag.glsl", &s.oitComposite)) return false;
 
     s.uHizDepth = uniformLocation(g, s.hizInit, "uDepth");    s.uHizOut = uniformLocation(g, s.hizInit, "uOut");
     s.uHizSize = uniformLocation(g, s.hizInit, "uSize");
@@ -199,6 +200,9 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uTaaTexel = uniformLocation(g, s.taa, "uTexel");
     s.uTaaJitterUv = uniformLocation(g, s.taa, "uJitterUv");
     s.uTaaPrevJitterUv = uniformLocation(g, s.taa, "uPrevJitterUv");
+    s.uOitAccum = uniformLocation(g, s.oitComposite, "uAccum");
+    s.uOitReveal = uniformLocation(g, s.oitComposite, "uReveal");
+    s.uOit = uniformLocation(g, s.draw, "uOit");
 
     s.uViewProjCull = uniformLocation(g, s.cull, "uViewProj");
     s.uFrustum = uniformLocation(g, s.cull, "uFrustum");
@@ -364,6 +368,7 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
         _transparentSortProgram = s.transparentSort;
         _drawProgram = s.draw;
         _pickProgram = s.pick;
+        _oitCompositeProgram = s.oitComposite;
         // Uniform locations copied from the shared programs by table
         // (destination member, source member) instead of one line each.
         struct UniformCopy { int Pipeline::*dst; int SharedPrograms::*src; };
@@ -381,6 +386,9 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
             {&Pipeline::_uClipInvertCull, &SharedPrograms::uClipInvertCull},
             {&Pipeline::_uAllVisible, &SharedPrograms::uAllVisible},
             {&Pipeline::_uRetestOccluded, &SharedPrograms::uRetestOccluded},
+            {&Pipeline::_uOit, &SharedPrograms::uOit},
+            {&Pipeline::_uOitAccum, &SharedPrograms::uOitAccum},
+            {&Pipeline::_uOitReveal, &SharedPrograms::uOitReveal},
             {&Pipeline::_uCommandBase, &SharedPrograms::uCommandBase},
             {&Pipeline::_uCountBase, &SharedPrograms::uCountBase},
             {&Pipeline::_uRescuePass, &SharedPrograms::uRescuePass},

@@ -332,6 +332,11 @@ public:
         unsigned int aoTex = 0;       // R8
         unsigned int aoBlurTex = 0;   // R8
         unsigned int postTex = 0;     // RGBA16F ping-pong
+        // Weighted blended OIT targets (transparent pass): accumulation and
+        // revealage. The depth attachment is the shared scene depth texture.
+        unsigned int oitFbo = 0;
+        unsigned int oitAccumTex = 0;  // RGBA16F
+        unsigned int oitRevealTex = 0; // R16F
         unsigned int historyTex[2] = {0, 0}; // RGBA16F TAA history
         unsigned int historyFbo[2] = {0, 0};
         int historyIndex = 0;
@@ -344,6 +349,10 @@ public:
                        float* outMax);
     bool hizEnabled() const { return _hizEnabled; }
     void setOffscreenTargets(bool enabled) { _offscreenTargets = enabled; }
+    // Weighted blended OIT for the transparent pass (requires the offscreen
+    // targets; default off).
+    void setOitEnabled(bool enabled) { _oitEnabled = enabled; }
+    bool oitEnabled() const { return _oitEnabled; }
     bool offscreenTargets() const { return _offscreenTargets; }
     void setDepthPrepass(bool enabled) { _depthPrepass = enabled; }
     bool depthPrepass() const { return _depthPrepass; }
@@ -389,11 +398,13 @@ private:
         // SSAO: depth -> R8 AO compute, fullscreen multiply composite.
         unsigned int ssao = 0, ssaoQuad = 0;
         unsigned int taa = 0;
+        unsigned int oitComposite = 0;
         int uSsaoDepth = -1, uSsaoNormal = -1, uSsaoInvViewProj = -1, uSsaoSize = -1;
         int uSsaoCameraPos = -1, uSsaoRadius = -1, uSsaoIntensity = -1;
         int uSsaoPixelScale = -1, uSsaoUseNormalTex = -1, uSsaoAo = -1;
         int uTaaCurrent = -1, uTaaHistory = -1, uTaaVelocity = -1, uTaaHasHistory = -1, uTaaTexel = -1;
         int uTaaJitterUv = -1, uTaaPrevJitterUv = -1;
+        int uOitAccum = -1, uOitReveal = -1, uOit = -1;
         int uViewProjCull = -1, uFrustum = -1, uDisableFrustum = -1;
         int uFrustumTile = -1, uDisableFrustumTile = -1;
         int uHasTiles = -1, uAllVisible = -1, uRetestOccluded = -1, uGroupsPerTile = -1;
@@ -589,6 +600,11 @@ private:
     unsigned int _drawProgram = 0;
     unsigned int _pickProgram = 0;
     int _uTransparentCopyCount = -1;
+    int _uOit = -1;
+    int _uOitAccum = -1;
+    int _uOitReveal = -1;
+    bool _oitEnabled = false;
+    unsigned int _oitCompositeProgram = 0;
     int _uTransparentSortCamera = -1;
     int _uTransparentCopyUseGather = -1;
     int _uGatherChunkSize = -1, _uGatherChunkCount = -1, _uGatherInstanceCount = -1;

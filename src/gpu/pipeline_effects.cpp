@@ -99,6 +99,46 @@ bool Pipeline::ensureRenderTargets(osg::GLExtensions* g, int width, int height)
     ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
+    // OIT accumulation targets (transparent pass), only when the opt-in path
+    // is enabled: two full-size float targets otherwise sit unused.
+    // The depth attachment is the shared scene depth texture, so no depth copy
+    // is needed.
+    if (_oitEnabled)
+    {
+    ::glGenTextures(1, &_rt.oitAccumTex);
+    ::glBindTexture(GL_TEXTURE_2D, _rt.oitAccumTex);
+    ::glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width, height, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    ::glGenTextures(1, &_rt.oitRevealTex);
+    ::glBindTexture(GL_TEXTURE_2D, _rt.oitRevealTex);
+    ::glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, width, height, 0, GL_RED, GL_HALF_FLOAT, nullptr);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    g->glGenFramebuffers(1, &_rt.oitFbo);
+    g->glBindFramebuffer(GL_FRAMEBUFFER, _rt.oitFbo);
+    g->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, _rt.oitAccumTex, 0);
+    g->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, _rt.oitRevealTex, 0);
+    const GLenum oitBufs[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+    g->glDrawBuffers(2, oitBufs);
+    if (g->glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+    {
+        g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        destroyRenderTargets(g);
+        return false;
+    }
+
+    // The OIT FBO shares the scene depth texture (created above).
+    g->glBindFramebuffer(GL_FRAMEBUFFER, _rt.oitFbo);
+    g->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, _rt.depthTex, 0);
+    if (g->glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+    {
+        g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        destroyRenderTargets(g);
+        return false;
+    }
+    } // _oitEnabled
+
     g->glGenFramebuffers(1, &_rt.sceneFbo);
     g->glBindFramebuffer(GL_FRAMEBUFFER, _rt.sceneFbo);
     g->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, _rt.colorTex, 0);
@@ -154,10 +194,13 @@ void Pipeline::releaseOptionalGpuResources(osg::GLExtensions* g)
 void Pipeline::destroyRenderTargets(osg::GLExtensions* g)
 {
     if (_rt.sceneFbo && g && g->glDeleteFramebuffers) g->glDeleteFramebuffers(1, &_rt.sceneFbo);
+    if (_rt.oitFbo && g && g->glDeleteFramebuffers) g->glDeleteFramebuffers(1, &_rt.oitFbo);
+    _rt.oitFbo = 0;
     if (_rt.depthFbo && g && g->glDeleteFramebuffers) g->glDeleteFramebuffers(1, &_rt.depthFbo);
     for (int i=0;i<2;++i) { if (_rt.historyFbo[i] && g && g->glDeleteFramebuffers) g->glDeleteFramebuffers(1, &_rt.historyFbo[i]); _rt.historyFbo[i]=0; }
     auto delTex = [&](unsigned int& t){ if (t) { makeTextureNonResidentIfSupported(t); ::glDeleteTextures(1, &t); t = 0; } };
     delTex(_rt.colorTex); delTex(_rt.depthTex); delTex(_rt.normalTex); delTex(_rt.velocityTex);
+    delTex(_rt.oitAccumTex); delTex(_rt.oitRevealTex);
     delTex(_rt.aoTex); delTex(_rt.aoBlurTex); delTex(_rt.postTex);
     delTex(_rt.historyTex[0]); delTex(_rt.historyTex[1]);
     _rt.sceneFbo = 0; _rt.depthFbo = 0; _rt.width = 0; _rt.height = 0;
