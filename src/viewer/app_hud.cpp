@@ -272,6 +272,13 @@ void ViewerApp::drawStatisticsPanel()
                     scheduler->activeCost(),
                     scheduler->activeCostCap(),
                     scheduler->totalCost());
+    if (scheduler)
+        ImGui::Text("Center %.3f  Cover %.3f  Sel %zu/%zu  Evicted %zu",
+                    scheduler->centerCoverage(),
+                    scheduler->coverageActive(),
+                    scheduler->selectedTilesActive(),
+                    scheduler->selectedTilesCount(),
+                    scheduler->evictedTilesTotal());
     ImGui::Text("Budget %zu", budgetController.rawBudget());
     if (budgetController.targetFpsEnabled())
     {
