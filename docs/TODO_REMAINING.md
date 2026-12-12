@@ -10,8 +10,8 @@ Baseline (2026-12-12): `python tools/run_gates.py` = **11/11 PASS** (fixture gat
    转换侧已有 BC1（`--texture-bc1`，§99）与 BC7 mode 6（`--texture-bc7`，§104）；
    无 ASTC（NVIDIA 桌面不暴露）。
 2. **几何驻留**：chunk 粒度；单几何内部 submesh/index-range 分片未做。
-3. **场景图**：已存 parent/name/实例映射与源端 `sourceId`（§101），HUD/CLI 直接消费持久化层级
-   （§105）；节点变换、原生类型等更多元数据仍未存。
+3. **场景图**：已存 parent/name/实例映射、源端 `sourceId`/类型/局部变换（§101/§106），
+   HUD/CLI 直接消费持久化层级（§105）。
 4. **预测性 IO / out-of-core**：整文件 mmap + Win32 预取，无按需分页/轨道预测。
 5. **透明**：单几何排序上限 4096；超过时最近的 4096 条精确排序、其余按 compact 顺序置于其前
    （§102）；救援段未排序，但 `--hiz-rescue` 实测 rescuedInstances=0（§105），当前无可排序内容。

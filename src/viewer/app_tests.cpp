@@ -559,10 +559,17 @@ void ViewerApp::testSceneGraph()
         std::fill(selectionMask.begin(), selectionMask.end(), 0u); selectionCount = 0;
         for (uint32_t id : n.instanceIds) if (id < selectionMask.size()) { if (!selectionMask[id]) { selectionMask[id]=1; ++selectionCount; } }
         if (pipeline) { pipeline->uploadSelection(g, selectionMask.data(), selectionMask.size()); }
-        std::printf("[scene-graph] selected-node=%d name='%s' path='%s' subtree-instances=%zu selected=%u sourceId=%llu\n",
-                    target, n.name.c_str(), n.path.c_str(), n.instanceIds.size(), (unsigned)selectionCount,
-                    (model.hasSceneNodes() && static_cast<size_t>(target) < model.sceneNodeCount())
-                        ? static_cast<unsigned long long>(model.sceneNodes()[target].sourceId) : 0ull);
+        {
+            const fvm::SceneNodeRecord* rec =
+                (model.hasSceneNodes() && static_cast<size_t>(target) < model.sceneNodeCount())
+                    ? &model.sceneNodes()[target] : nullptr;
+            std::printf("[scene-graph] selected-node=%d name='%s' path='%s' subtree-instances=%zu selected=%u sourceId=%llu type=%s translation=(%.3f %.3f %.3f)\n",
+                        target, n.name.c_str(), n.path.c_str(), n.instanceIds.size(), (unsigned)selectionCount,
+                        rec ? static_cast<unsigned long long>(rec->sourceId) : 0ull,
+                        rec ? elementTypeName(rec->sourceType) : "-",
+                        rec ? rec->translation[0] : 0.0f, rec ? rec->translation[1] : 0.0f,
+                        rec ? rec->translation[2] : 0.0f);
+        }
         // verify mapping consistency
         size_t mapOk = 0;
         for (size_t i = 0; i < instToNode.size() && i < 2000; ++i) if (instToNode[i] >= 0) ++mapOk;

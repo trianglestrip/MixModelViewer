@@ -136,13 +136,20 @@ struct SceneNodeRecord
     int32_t parent = -1;
     uint32_t nameOffset = 0;
     uint32_t nameLen = 0;
-    uint32_t reserved = 0;
+    // Source element type (ufbx_element_type for FBX sources; 0 = unknown).
+    uint32_t sourceType = 0;
     // Unique id of the source element this node came from (ufbx element id for
     // FBX sources; 0 when the source has no id). Persisted so a viewer can map
     // a node back to the authoring file instead of re-deriving it from paths.
     uint64_t sourceId = 0;
+    // Source node local transform (relative to the parent node), copied from
+    // ufbx_node.local_transform. Identity when the source has no transform.
+    // Kept for hierarchy inspection; instances already carry world transforms.
+    float translation[3] = {0, 0, 0};
+    float scale[3] = {1, 1, 1};
+    float rotation[4] = {0, 0, 0, 1}; // quaternion x, y, z, w
 };
-static_assert(sizeof(SceneNodeRecord) == 24, "scene node record must stay 24 bytes");
+static_assert(sizeof(SceneNodeRecord) == 64, "scene node record must stay 64 bytes");
 
 struct SceneNodeSectionHeader
 {

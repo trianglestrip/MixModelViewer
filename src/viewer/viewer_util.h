@@ -42,3 +42,6 @@ struct ConvertJob
 // immediately.
 void pauseIfInteractive();
 void printUsage();
+
+// Short name for a ufbx_element_type stored in SceneNodeRecord.sourceType.
+const char* elementTypeName(uint32_t type);

@@ -916,7 +916,15 @@ int main(int argc, char** argv)
     // the same chain the instances carry (segments joined with the unit
     // separator) so the scene-node table can attach the id. Must run before
     // the scene is freed - the node block below only has path strings.
-    std::map<std::string, uint64_t> chainSourceId;
+    struct SourceNodeInfo
+    {
+        uint64_t id = 0;
+        uint32_t type = 0;
+        float translation[3] = {0, 0, 0};
+        float scale[3] = {1, 1, 1};
+        float rotation[4] = {0, 0, 0, 1};
+    };
+    std::map<std::string, SourceNodeInfo> chainSourceId;
     if (scene)
     {
         for (size_t ni = 0; ni < scene->nodes.count; ++ni)
@@ -935,7 +943,20 @@ int main(int argc, char** argv)
                 if (!key.empty()) key.push_back('\x1f');
                 key += *it;
             }
-            chainSourceId.emplace(key, static_cast<uint64_t>(n->element_id));
+            SourceNodeInfo info;
+            info.id = static_cast<uint64_t>(n->element_id);
+            info.type = static_cast<uint32_t>(n->attrib_type);
+            info.translation[0] = static_cast<float>(n->local_transform.translation.x);
+            info.translation[1] = static_cast<float>(n->local_transform.translation.y);
+            info.translation[2] = static_cast<float>(n->local_transform.translation.z);
+            info.scale[0] = static_cast<float>(n->local_transform.scale.x);
+            info.scale[1] = static_cast<float>(n->local_transform.scale.y);
+            info.scale[2] = static_cast<float>(n->local_transform.scale.z);
+            info.rotation[0] = static_cast<float>(n->local_transform.rotation.x);
+            info.rotation[1] = static_cast<float>(n->local_transform.rotation.y);
+            info.rotation[2] = static_cast<float>(n->local_transform.rotation.z);
+            info.rotation[3] = static_cast<float>(n->local_transform.rotation.w);
+            chainSourceId.emplace(key, info);
         }
     }
 
@@ -976,7 +997,18 @@ int main(int argc, char** argv)
                 r.nameOffset = static_cast<uint32_t>(model.sceneNodeNames.size());
                 r.nameLen = static_cast<uint32_t>(name.size());
                 const auto srcIt = chainSourceId.find(chainKey);
-                if (srcIt != chainSourceId.end()) { r.sourceId = srcIt->second; ++nodesWithSourceId; }
+                if (srcIt != chainSourceId.end())
+                {
+                    r.sourceId = srcIt->second.id;
+                    r.sourceType = srcIt->second.type;
+                    for (int c = 0; c < 3; ++c)
+                    {
+                        r.translation[c] = srcIt->second.translation[c];
+                        r.scale[c] = srcIt->second.scale[c];
+                    }
+                    for (int c = 0; c < 4; ++c) r.rotation[c] = srcIt->second.rotation[c];
+                    ++nodesWithSourceId;
+                }
                 model.sceneNodeNames.append(name);
                 model.sceneNodes.push_back(r);
                 return static_cast<int32_t>(model.sceneNodes.size() - 1);

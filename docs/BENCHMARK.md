@@ -4023,3 +4023,22 @@ nothing to sort. The item stays closed unless a future change makes rescue
 effective; then the transparent block must include the rescue range.
 
 Gates 12/12.
+
+## 106. 2026-12-12: source node type and local transform in the scene-node section
+
+`SceneNodeRecord` grows from 24 to 64 bytes: `sourceType` (ufbx element type),
+`translation[3]`, `scale[3]`, `rotation[4]` (quaternion), alongside the existing
+parent/name/sourceId. The converter captures them from `ufbx_node` before the
+scene is freed; the HUD shows the type name and the CLI test prints the type and
+translation.
+
+Evidence (reconverted models):
+
+| model | output |
+|---|---|
+| textured cube | `selected-node=1 name='TexturedCube' ... sourceId=2 type=mesh translation=(0.000 0.000 0.000)`, `[select-node-test] PASS` |
+| pipe_network | `scene nodes: 358801 (source ids 358801)`; `selected-node=1 name='Part_0120821' ... sourceId=120827 type=mesh translation=(84.000 24.000 -8.000)` |
+
+Files converted before this round keep zeros/identity (the section is optional
+and self-describing through the record size in the section header). Gates
+12/12.

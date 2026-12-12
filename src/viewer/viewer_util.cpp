@@ -78,6 +78,21 @@ void pauseIfInteractive()
     std::system("pause");
 }
 
+const char* elementTypeName(uint32_t type)
+{
+    // ufbx_element_type values used by the scene-node section. Names are the
+    // short form shown in the HUD; anything else is "other".
+    switch (type)
+    {
+    case 1: return "node";   // UFBX_ELEMENT_NODE
+    case 2: return "mesh";   // UFBX_ELEMENT_MESH
+    case 3: return "light";  // UFBX_ELEMENT_LIGHT
+    case 4: return "camera"; // UFBX_ELEMENT_CAMERA
+    case 5: return "bone";   // UFBX_ELEMENT_BONE
+    default: return "other";
+    }
+}
+
 void printUsage()
 {
     std::fprintf(stderr,

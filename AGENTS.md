@@ -795,6 +795,15 @@ use the Visual Studio generator.
   occlusion_proxy `candidates=0 rescuedInstances=0` ⇒ 透明救援段无可排序内容，
   该项按实测关闭（若未来救援生效需把救援区间纳入透明块）。门禁 12/12。
 
+- 第 92 轮：场景图节点携带源端类型与局部变换（2026-12-12，`BENCHMARK §106`）。
+  `SceneNodeRecord` 24→64B：`sourceType`（ufbx element type）、`translation[3]`、
+  `scale[3]`、`rotation[4]`（四元数）。转换器在释放 scene 前从 `ufbx_node`
+  复制；HUD 显示类型名，CLI 测试打印类型与平移。
+  证据：立方体 `type=mesh translation=(0 0 0)`、`[select-node-test] PASS`；
+  pipe_network 358,801 节点，`Part_0120821 ... sourceId=120827 type=mesh
+  translation=(84.000 24.000 -8.000)`。旧文件字段为零/单位值（可选段）。
+  门禁 12/12。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
