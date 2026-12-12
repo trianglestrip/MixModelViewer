@@ -4786,3 +4786,30 @@ The PID changes the scale 3-4x more often (each change recreates the render
 targets and resets the TAA history) and settles higher without any fps or p99
 gain - slightly worse on 1M. The threshold law stays the default; the PID stays
 behind the env switch for reproducibility, documented as not adopted.
+
+## 133. 2026-12-13: where S1's 60 fps limit actually is
+
+Evidence gathered while looking for a way to show more of the model at 60 fps:
+
+| measurement | result |
+|---|---|
+| S1 fit view, `--all-tiles`, frame | 49.4 fps, 20.2 ms |
+| CPU zones in the same run | render 0.866 ms, swap 0.074, sched 0.001 - the rest is GPU |
+| `--render-scale 0.5` / 0.25 | ~48 fps / no change - fragment work is not the limit |
+| `--depth-prepass` | **25.9 fps** (a second geometry pass halves it) |
+| `--backface` | 50.6 fps (fragment-level, +3%) |
+| interior view (`--orbit-distance-scale 0.2`), default | 68 fps, 54k active |
+| interior view, `--all-tiles` | 75 fps, 64k of 140k visible |
+| windowed default (strategy B) | 60.1-60.4 fps at 56-112k active |
+
+The fit view is GPU triangle-throughput bound (59.9M triangles in ~20 ms on
+the RTX 2060 SUPER). Resolution scaling does not move it and a depth prepass
+makes it worse - both only happen when the vertex/triangle stage dominates.
+The CPU scheduler is ~1 ms of the frame, so scheduling work cannot recover
+this.
+
+To show more at 60 fps in that view the triangle count per pixel must drop:
+continuous-LOD/cluster hierarchies (Nanite-family: nanite-webgpu, meshoptimizer
+cluster LOD), mesh shaders, or impostors. LOD and mesh shaders were explicitly
+rejected earlier by the user, so this is a product decision, not an
+implementation gap.
