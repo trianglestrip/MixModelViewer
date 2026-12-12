@@ -518,10 +518,16 @@ X-macro `FVM_VIEWER_FEATURES` 同时生成 enum、默认值、CLI 元数据与�
 | Hud | 开 | `--no-hud` | ImGui HUD。 |
 | Present | 开 | `--no-present` | 跳过 swap，仅吞吐测量。 |
 | BackfaceCulling | 关 | `--backface` | 显式开启背面剔除；默认双面渲染（真实资产含单面片）。 |
-| AlphaBlend | 关 | `--alpha-blend` | 默认不透明渲染；开启后用近似 alpha 混合（无排序，v1 限制）。 |
+| AlphaBlend | 开 | `--alpha-blend` / `--no-alpha-blend` | 两趟透明（几何分类 + 逐实例远到近）；`--no-alpha-blend` 回到旧单趟不透明路径。 |
 | Edges | 关 | `--edges` | 特征边叠加（独立 LINES pass，深度写入关闭）。 |
-| Msaa | 关 | `--msaa` / `--msaa-samples <n>` | 窗口 MSAA，默认 8x；激活时自动关闭 Hi-Z 与 frame-hash。 |
-| Ssao | 关 | `--ssao` / `--ssao-radius <f>` | 深度-only SSAO，默认半径 0.6 m；MSAA/线框下关闭。 |
+| Msaa | 关 | `--msaa` / `--msaa-samples <n>` | 窗口 MSAA，默认 8x；激活时自动关闭 Hi-Z 与 frame-hash，且与 TAA 互斥（TAA 优先）。 |
+| Ssao | 开 | `--ssao` / `--no-ssao` / `--ssao-radius <f>` | 深度-only SSAO，默认半径 0.6 m；MSAA/线框下关闭。 |
+| Ibl | 开 | `--ibl` / `--no-ibl` | 三阶 SH 环境光（程序化天空投影），替代固定半球环境光。 |
+| CostBudget | 开 | `--cost-budget` / `--no-cost-budget` | tile 成本按三角形数而非实例数计入预算。 |
+
+此外 `CliOptions` 默认 `taaEnabled = true`、`mrtEnabled = true`、
+`offscreenTargets = true`（`--no-taa` 同时关闭 MRT/TAA；TAA 开启时 MSAA 被禁用）。
+**注意**：表中 Telemetry/FrameHash/LodProbe 默认关（需显式开启），与上表一致。
 
 `--budget n` 会同时关闭 AIMD、JumpBurst、TargetFpsBudget；
 `--adaptive-budget` 解除此前的 `--fixed-budget`/`--budget` 钉死。

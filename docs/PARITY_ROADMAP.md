@@ -59,7 +59,7 @@
 | **P2** | 排序透明 | 已落地：两趟绘制（第 42 轮）+ 逐实例远到近 GPU 排序（第 65 轮，512 条/几何上限）；alpha = 实例×材质×三色×贴图 | >512 可见实例的透明几何退化为 compact 顺序；救援段仍不排序 | 见 `BENCHMARK §51/§78` |
 | **P2** | 剖切（Section planes） | 已落地（第 66 轮）：轴对齐剖切面（X/Y/Z + value + invert），fragment discard + cull 实例球剔除；`--clip-axis/--clip-value/--clip-invert` + HUD | 任意法线平面仍开放；pick/属性不受影响 | 见 `BENCHMARK §79` |
 | **P2** | 背景 / 雾 / 光源控制 —— 已落地 | `--bg`、`--light-dir/--light-intensity`；距离雾 `--fog <start> <end>` + `--fog-color`（第 66 轮）；HUD 提供取色器/滑杆 | 纯 cosmetic：雾不改变深度哈希，剖切会改变 | 详见 `BENCHMARK §45/§79` |
-| **P2** | 驱逐不回收显存 | 驱逐只停用激活；GL 缓冲全量常驻 | tile 级缓冲池 + 驻留 LRU，属 out-of-core | P1 out-of-core |
+| **P2** | 驱逐不回收显存 | 部分解决：实例 SSBO chunk 池 LRU、几何 slab chunk LRU（含 UV 槽位）、纹理逐层 LRU 均按 VRAM 预算回收；显式 slab 仍以最大 chunk 定槽 | 单几何内部 submesh 分片未做；tile 级颜色/属性 out-of-core 仍开放 | 预算路径已验证（BENCHMARK §94） |
 
 排序依据：视觉影响优先（边线/AA > 显示模式/交互语义 > 工作量或收益未证实项）；
 已落地行保留在表中仅用于状态追踪，不再重复立项。

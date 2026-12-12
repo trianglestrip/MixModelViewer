@@ -157,9 +157,9 @@
 | 大网格拆分 | 已落地：`--manifold-split` 连通分量 + `--split-tris` 空间拆分；实测 S1 无收益、GNI 城市 drawn −5.6%（BENCHMARK §77） | 分量共用实例变换，tile AABB 并集不变；仅逐实例视锥剔除受益 | 若需 tile AABB 紧致，把分量质心烘焙进实例平移（未来项） |
 | VRAM cap 验证 | 已完成：实例池自动 sizing + 几何 slab；1M 与 S1_Combined（315 MB）/GNI_Model6（221 MB）的 512MB/1GB/2GB 全部 PASS；预算不足时 auto-slab 计入 UV 槽位，并在会 thrash 时跳过（保留全量几何，避免黑屏）（TODO (3)） | cap 触发时会关闭 Hi-Z/SSAO 并下压 `maxActive`，直接改变遮挡提示与激活上限；跳过 slab 时不再整块驱逐几何 | 维持；需要强制上限时用 `--geom-slab-slots` |
 | LOD | 不采用（用户决策，见 AGENTS §4/§6） | 超预算场景靠 `activeCostCap` + 渐进激活，无低模替代；交互期仍用 AABB 代理盒降载 | 维持现状，定期复核预算策略 |
-| TAA / MRT | 已接线，可选（TODO Arch-3） | **TAA 抖动让 `viewProj` 每帧变化，会令调度每帧重排**（O(T log T)）；已加重排节流缓解，仍需在 77.5k-tile 场景实测 | 在 tinytiles 上对比 TAA 开/关的 sched 时间 |
+| TAA / MRT | 已默认开启（BENCHMARK §90/§93）；TAA 用 variance clipping，静止时 Halton 抖动不再推进（§79） | 调度改用**未抖动**的 `schedulerViewProj`（§93），TAA 不再令 tile 顺序失效；77.5k tiles 下 sched 0.041 ms、35 帧中仅 2 帧重排 | 保持；MSAA 与 TAA 互斥（TAA 优先） |
 | 深度预通道 | 已做，可选（TODO Arch-2） | 减少过绘，draw 成本下降，cost cap 可放宽 | 与 cost cap 联动评估 |
-| 选择 / 隔离 | 已做（TODO (4)）：多选、隔离、隐藏、近似框选、子树 S/H/Iso | isolate 时激活集合由选择掩码决定，调度预算仍适用 | 精确像素框选可选 |
+| 选择 / 隔离 | 已做（TODO (4)）：多选、隔离、隐藏、**精确像素框选**（全窗口 id buffer + 子区读回，>512² 回退中心近似）、子树 S/H/Iso | isolate 时激活集合由选择掩码决定，调度预算仍适用 | 保持；选择集持久化仍开放 |
 | 逐面材质 | 已做：多材质网格按面材质拆分并写材质表（TODO (1)） | 几何分段增多，tile 内几何更异质，`tileCost` 已带材质权重 | 保持 |
 
 ## 9. 设计草案：最小 GPU 两阶段遮挡救援

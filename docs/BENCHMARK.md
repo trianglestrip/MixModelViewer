@@ -3598,3 +3598,55 @@ Evidence (S1_Combined, offscreen, `--all-tiles`, 128 MB):
 The explicit slab path is unchanged: `pipe_network_1m --geom-slab-slots 2
 --geom-slab-chunk-geoms 1 --geom-residency-test` => `chunks=5 slots=2`,
 `loads=5 evictions=1`, PASS, 200.6 fps. Gates 10/10.
+
+## 95. 2026-12-12: current model-set benchmark snapshot (post-cleanup)
+
+环境：Windows，GL renderer **NVIDIA GeForce RTX 2060 SUPER**，离屏 pbuffer，
+`--benchmark 3 --offscreen --no-hud`，默认设置（TAA / SSAO / IBL / cost-budget
+全开）。单次运行，噪声大；只作当前状态快照，不作 A/B 结论。旧 §86 表来自
+MX550 与 TAA/SSAO 默认关闭时期，且其中的 `assets/output/big/` 大模型集已
+扁平化/按系列精简（见文末），不能与本表逐项对比。
+
+| 模型 | 几何/实例 | 文件 | fps | p50/p95 ms | active | 绘制三角 |
+|---|---:|---:|---:|---:|---:|---:|
+| stress_310k | 1 / 310,000 | 81.9 MB | 150.8 | 6.22 / 20.6 | 310,000 | 3.61 M |
+| pipe_network_1m | 5 / 1,077,600 | 288.7 MB | 112.5 | 6.45 / 41.4 | 1,077,600 | 32.54 M |
+| stress_10m | 1 / 10,000,000 | 1714.9 MB | 131.2 | 4.77 / 29.0 | 778,240 | 9.00 M |
+| S1_Combined | 25,248 / 140,105 | 315.4 MB | **45.6** | 24.40 / 28.7 | 140,105 | 59.91 M |
+| GNI_Model6_Complex | 825 / 920 | 220.9 MB | 267.6 | 3.11 / 6.5 | 920 | 3.50 M |
+| Hospital_mech | 6,811 / 19,670 | 73.3 MB | 216.2 | 3.63 / 14.5 | 19,670 | 5.36 M |
+| Revit_Prefab_Concrete | 694 / 5,624 | 65.2 MB | 366.8 | 2.07 / 6.4 | 5,624 | 3.23 M |
+| occlusion_walls_proxy | 1 / 120,000 | 22.1 MB | 291.9 | 2.77 / 7.5 | 120,000 | 1.44 M |
+| stress_tinytiles (77.5k tiles) | 1 / 310,000 | 104.9 MB | 111.6 | 8.08 / 20.7 | 310,000 | 3.61 M |
+
+窗口 + Present（60 Hz，`--benchmark 3 --no-hud`）：
+
+| 模型 | fps | p50/p95 ms | active |
+|---|---:|---:|---:|
+| stress_310k | 60.4 | 16.65 / 17.63 | 310,000 |
+| pipe_network_1m | 60.6 | 16.64 / 17.87 | 802,816 / 1,077,600 |
+| S1_Combined | 43–47（3 次：42.6 / 43.1 / 44.8） | 22.2–23.4 / 25–37 | 128k–140k |
+
+TAA/SSAO 默认开启的代价（同机离屏 A/B，`--no-taa --no-ssao`）：
+
+| 模型 | 默认 | no-TAA/no-SSAO |
+|---|---:|---:|
+| stress_310k | 150.8 | 166.7 |
+| stress_10m | 131.2（778k active） | 138.9（858k active） |
+| S1_Combined | 45.6 | 47.8 |
+| stress_tinytiles | 111.6 | 106.8 |
+
+结论：
+- 1M / 10M / 310k / 77.5k-tile 压力资产在默认 cap 下满足 60 fps；1M 主动
+  cap 到 80 万实例仍 60.6 fps（窗口）。
+- **S1_Combined 是当前唯一未达 60 fps 的模型**（整模全览，59.9 M 三角）。
+  `--no-taa/--no-ssao`、`--no-ibl`、`--no-alpha-blend` 都没有实质改善
+  （45–48 fps），说明是几何/顶点吞吐受限（约 2.7 Gtri/s、8.2 Gverts/s），
+  不是后处理。整模全览时 137/137 tiles 全在屏内，成本 cap 冻结在
+  `activeCost == totalCost` 后无法驱逐屏内 tile（策略上不回退已显示面片），
+  因此该视角保持 ~45 fps。需要 60 fps 时可用 `--max-active` 手动限制
+  （会产生缺块）。
+- 资产清理（2026-12-12）：`assets/output` 每个系列只保留最大模型，删除
+  21 个 FVM（764 MB）；门禁引用的 stress_310k / occlusion_walls_proxy /
+  pipe_network_359k 保留。保留集见 README。`build/verify/stress_tinytiles.fvm`
+  仍作为 77.5k-tile 压力资产。

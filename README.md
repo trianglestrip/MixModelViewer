@@ -2,6 +2,26 @@
 
 GPU-driven viewer for converted `.fvm` models (OpenSceneGraph + OpenGL 4.6). See `AGENTS.md` for build/run and `docs/` for architecture/benchmark/roadmap.
 
+> **当前状态（2026-12-12）**：`python tools/run_gates.py` = **10/10 PASS**，
+> frame-hash `0x38b05ac9dc80f813`（stress_310k，offscreen 默认路径）。
+> 默认开启：TAA / SSAO / IBL / cost-budget / alpha-blend；Edges/MSAA 默认关。
+> 本机 GL renderer = NVIDIA RTX 2060 SUPER。当前模型集与 benchmark 快照见
+> `docs/BENCHMARK.md §95`，测试资产已按系列只保留最大模型。
+
+## 当前测试模型集（`assets/output`）
+
+| 系列 | 保留 | 大小 |
+|---|---|---:|
+| stress | stress_10m / stress_310k | 1714.9 / 81.9 MB |
+| S1 (IFC) | S1_Combined | 315.4 MB |
+| pipe network | pipe_network_1m / pipe_network_359k（门禁） | 288.7 / 60.7 MB |
+| GNI BIM | GNI_Model6_Complex | 220.9 MB |
+| Hospital | Hospital_mech | 73.3 MB |
+| Revit | Revit_Prefab_Concrete | 65.2 MB |
+| 其他 | Holter_Tower、Viadotto_Acerno、occlusion_walls_proxy（门禁）、Dordrecht_Underground、City_BGT、DigitalHub_SAN | 35.9 / 34.9 / 22.1 / 20 / 18.2 / 13 MB |
+
+压力测试另用 `build/verify/stress_tinytiles.fvm`（77,500 tiles，310k 实例）。
+
 ## 当前实现：调度流程（Progressive / GPU-driven）
 
 下面描述当前代码里的实际调度链路（`src/viewer/main.cpp`、`src/viewer/budget_controller.cpp`、`src/gpu/pipeline.cpp` 的 `ProgressiveScheduler` / cull / render）：
@@ -33,7 +53,7 @@ flowchart TD
     P --> R[激活 tile: 记 Resident\nactiveInstances/activeTiles 增加]
     Q --> R
 
-    R --> S[预算消耗\n默认按实例数\n--cost-budget 时按三角形等价成本]
+    R --> S[预算消耗\n默认按三角形等价成本\n--no-cost-budget 回退实例数]
     S --> T{超过 maxActive?}
     T -->|否| U[保留工作集]
     T -->|是| V[驱逐 off-frustum tile\noverCap/hard 时 grace=0 立即回收\n在屏 tile 保护防 popping\n更新 Residency=Evictable]
@@ -104,21 +124,53 @@ flowchart TD
 ## 关键开关（与调度相关）
 
 - `--max-active <n>` / `--hard-max-active`：工作集上限与严格回收。
-- `--cost-budget`：按三角形等价成本消耗预算。
-- `--target-fps <fps>`：预算控制目标帧率。
+- `--cost-budget`（默认开）/ `--no-cost-budget`：按三角形等价成本消耗预算。
+- `--target-fps <fps>`（默认 60）：预算控制目标帧率。
 - `--no-hiz`：关闭 Hi-Z（也会关闭遮挡提示来源）。
-- `--lod-proxy-px <px>`：交互期小对象代理阈值。
-- `--offscreen-targets` / `--depth-prepass` / `--mrt`：渲染目标与预处理链路。
+- `--lod-proxy-px <px>`：交互期小对象代理阈值（默认 2.0，`--no-lod-proxy` 关）。
+- `--no-taa` / `--no-ssao` / `--no-ibl`：关闭默认开启的 TAA、SSAO、IBL。
+- `--no-alpha-blend` / `--edges` / `--msaa`：透明、特征边、MSAA（后两者默认关）。
+- `--offscreen-targets` / `--depth-prepass` / `--mrt`：渲染目标与预处理链路（MRT 默认随 TAA 开）。
 
 ## CLI (selected, dev)
 
 - `--validate --all-tiles` : correctness gate (cull-outputs + hide-instance)
 - `--inst-residency-test` : instance chunk residency/LRU test (use with `--instance-pool-slots N`, `--chunk-load-budget N`)
 - `--geom-residency-test` : geometry VBO/EBO evict+reload residency test
-- `--vram-budget-mb N` / `--vram-budget-auto` : VRAM budget (auto uses NVX 60% available); caps instance pool
+- `--vram-budget-mb N` / `--vram-budget-auto` : VRAM budget (auto uses NVX 60% available); caps the instance pool and (when viable) enables the geometry slab LRU
+- `--geom-slab-slots N` / `--geom-slab-chunk-geoms M` : explicit chunked geometry slab (LRU)
 - `--chunk-load-budget N` : per-frame instance-chunk upload budget (defer missing chunks)
 - `--hiz-retest` / `--hiz-retest-max N` : Hi-Z rejected-tile second-pass retest (default off)
-- `--offscreen` : pbuffer 离屏上下文（不弹出窗口、无 HUD/输入），用于后台/CI 测试；深度哈希与窗口模式一致
-- `--taa` : minimal TAA resolve (default off; enables MRT/offscreen)
+- `--hiz-rescue` : pass-1 depth rebuild + rescue redraw (default off; measured no gain)
+- `--offscreen` : pbuffer 离屏上下文（不弹出窗口、无 HUD/输入）；深度哈希与窗口模式一致
+- `--taa` / `--no-taa` : temporal AA (default on; enables MRT/offscreen). MSAA is disabled while TAA is on
+- `--ssao` / `--no-ssao` / `--ssao-radius <m>` : SSAO (default on, radius 0.6 m)
+- `--ibl` / `--no-ibl` : SH image-based ambient lighting (default on)
+- `--display shaded|edges|wireframe|mono` : display mode
+- `--edges` / `--msaa` / `--msaa-samples N` / `--backface` : optional render features (default off)
+- `--fog <start> <end>` / `--fog-color` / `--no-fog` : distance fog
+- `--clip-axis x|y|z` / `--clip-value` / `--clip-invert` : axis-aligned section plane
+- `--bg <r> <g> <b>` / `--light-dir` / `--light-intensity` : background and key light
 - `--select-node-id N` / `--hide-node-id N` / `--isolate-node-id N` : scene-graph node ops
 - `--scene-graph-test --select-node-test --node-ops-test` : scene-graph gates
+- `--box-select-test x0 y0 x1 y1` : exact pixel box selection gate
+- `--cap-rotate-test` : cost-cap rotation probe (manual)
+- `--switch-to <model> --after <s>` : headless HUD-load path for CI
+
+当前 model 集 benchmark 摘要（离屏 3 s，默认设置）：
+
+| 模型 | fps | p50/p95 ms | active |
+|---|---:|---:|---:|
+| stress_310k | 150.8 | 6.22 / 20.6 | 310,000 |
+| pipe_network_1m | 112.5 | 6.45 / 41.4 | 1,077,600 |
+| stress_10m | 131.2 | 4.77 / 29.0 | 778,240 |
+| S1_Combined | 45.6 | 24.40 / 28.7 | 140,105 |
+| GNI_Model6_Complex | 267.6 | 3.11 / 6.5 | 920 |
+| Hospital_mech | 216.2 | 3.63 / 14.5 | 19,670 |
+| Revit_Prefab_Concrete | 366.8 | 2.07 / 6.4 | 5,624 |
+| occlusion_walls_proxy | 291.9 | 2.77 / 7.5 | 120,000 |
+| stress_tinytiles (77.5k tiles) | 111.6 | 8.08 / 20.7 | 310,000 |
+
+窗口 + Present（60 Hz）：stress_310k 60.4 fps、pipe_network_1m 60.6 fps、
+S1_Combined 43–47 fps（整模全览、137/137 tiles 全在屏，吞吐受限；预算 cap
+无法驱逐屏内 tile）。完整数据与 A/B 见 `docs/BENCHMARK.md §95`。
