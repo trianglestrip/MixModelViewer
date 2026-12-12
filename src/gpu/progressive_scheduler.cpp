@@ -532,71 +532,87 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                     return a < b;
                 });
                 constexpr size_t kCellTiles = 64;
-                // The walk must cover enough candidates to fill the WHOLE
-                // working-set cap, not just this frame's streaming budget:
-                // once the cap is saturated the headroom is ~0 and a
-                // budget-sized window visited only a few cells, which filled
-                // the cap with one cell's members (center coverage 0.58-0.84
-                // vs 0.998).
                 const size_t limitCost = std::max<size_t>(_budget, _activeCostCap);
                 std::vector<uint32_t> oldOrder = _tileOrder;
-                std::vector<uint32_t> cellTiles;
                 std::vector<uint8_t>& visited = _visitedScratch;
                 visited.assign(tiles, 0);
                 _tileFresh.assign(tiles, 0);
+                _cellMembers.assign(tiles, 0);
+                _cellCursor.assign(_cellCount, 0);
+                _cellRefined.assign(_cellCount, 0);
+                _cellHeap.clear();
+                _cellHeap.reserve(_cellCount);
+                const auto heapCmp = [](const std::pair<float, uint32_t>& a,
+                                        const std::pair<float, uint32_t>& b) {
+                    if (a.first != b.first) return a.first < b.first;
+                    return a.second > b.second;
+                };
+                // Upper bound for every visible cell: its box area.
+                for (uint32_t c = 0; c < _cellCount; ++c)
+                    if (_cellPriority[c] > 0.0f)
+                        _cellHeap.emplace_back(_cellPriority[c], c);
+                std::make_heap(_cellHeap.begin(), _cellHeap.end(), heapCmp);
                 _tileOrder.clear();
                 _tileOrder.reserve(tiles);
-                _visibleTileScratch.clear();
                 _cellsVisited = 0;
                 size_t potential = 0;
-                for (uint32_t c : _cellOrder)
+                while (!_cellHeap.empty())
                 {
-                    if (_cellPriority[c] <= 0.0f) break; // rest is off-screen
-                    ++_cellsVisited;
+                    std::pop_heap(_cellHeap.begin(), _cellHeap.end(), heapCmp);
+                    const std::pair<float, uint32_t> top = _cellHeap.back();
+                    _cellHeap.pop_back();
+                    const uint32_t c = top.second;
                     const size_t begin = static_cast<size_t>(c) * kCellTiles;
                     const size_t finish = std::min(begin + kCellTiles, tiles);
-                    cellTiles.clear();
-                    for (size_t k = begin; k < finish; ++k)
+                    if (!_cellRefined[c])
                     {
-                        computeTilePriority(k);
-                        visited[k] = 1;
-                        if (k < _tileFresh.size()) _tileFresh[k] = 1;
-                        if (_tilePriority[k] > 0.0f) cellTiles.push_back(static_cast<uint32_t>(k));
+                        // First touch: compute this cell's member priorities
+                        // and sort them. Cells the merge never reaches are
+                        // never computed - that is the saving.
+                        _cellRefined[c] = 1;
+                        ++_cellsVisited;
+                        for (size_t k = begin; k < finish; ++k)
+                        {
+                            computeTilePriority(k);
+                            visited[k] = 1;
+                            if (k < _tileFresh.size()) _tileFresh[k] = 1;
+                            _cellMembers[k] = static_cast<uint32_t>(k);
+                        }
+                        std::sort(_cellMembers.begin() + begin, _cellMembers.begin() + finish,
+                                  [&](uint32_t a, uint32_t b) {
+                            if (_tilePriority[a] != _tilePriority[b])
+                                return _tilePriority[a] > _tilePriority[b];
+                            if (_sortKeyC[a] != _sortKeyC[b]) return _sortKeyC[a] > _sortKeyC[b];
+                            return a < b;
+                        });
+                        potential += _cellInstances[c];
+                        _cellCursor[c] = 0;
                     }
+                    // Emit the cell's best pending tile, then re-queue the cell
+                    // with its next one. This is a k-way merge: the emitted
+                    // order is the true priority order over refined cells.
+                    const uint32_t memBegin = static_cast<uint32_t>(begin);
+                    const uint32_t memEnd = static_cast<uint32_t>(finish);
+                    const uint32_t idx = memBegin + _cellCursor[c];
+                    if (idx < memEnd)
                     {
-                        float memberMax = 0.0f;
-                        for (uint32_t v : cellTiles)
-                            memberMax = std::max(memberMax, _tilePriority[v]);
-                        _cellMemberMax[c] = memberMax;
-                        _cellSeen[c] = 1;
+                        const uint32_t v = _cellMembers[idx];
+                        _tileOrder.push_back(v);
+                        ++_cellCursor[c];
+                        if (memBegin + _cellCursor[c] < memEnd)
+                        {
+                            const uint32_t next = _cellMembers[memBegin + _cellCursor[c]];
+                            _cellHeap.emplace_back(_tilePriority[next], c);
+                            std::push_heap(_cellHeap.begin(), _cellHeap.end(), heapCmp);
+                        }
                     }
-                    std::sort(cellTiles.begin(), cellTiles.end(),
-                              [&](uint32_t a, uint32_t b) {
-                        if (_tilePriority[a] != _tilePriority[b])
-                            return _tilePriority[a] > _tilePriority[b];
-                        if (_sortKeyC[a] != _sortKeyC[b]) return _sortKeyC[a] > _sortKeyC[b];
-                        return a < b;
-                    });
-                    for (uint32_t v : cellTiles) _visibleTileScratch.push_back(v);
-                    // Potential in cost units (the cap's unit) and with a
-                    // margin: stopping exactly at the limit visited too few
-                    // cells and filled the cap with one cell's low-priority
-                    // members (center coverage 0.58 vs 0.995).
-                    potential += _cellInstances[c];
-                    if (potential >= limitCost * 4) break;
+                    if (potential >= limitCost && _tileOrder.size() > 0)
+                    {
+                        // The refined cells already cover the working set;
+                        // stop refining further cells.
+                        if (!_cellHeap.empty() && _cellHeap.front().first <= 0.0f) break;
+                    }
                 }
-                // Sort the visited set by the true tile priority once (the
-                // cell walk only decides WHICH tiles are evaluated): the
-                // result is the exact order restricted to that set, with the
-                // unvisited remainder after it.
-                std::sort(_visibleTileScratch.begin(), _visibleTileScratch.end(),
-                          [&](uint32_t a, uint32_t b) {
-                    if (_tilePriority[a] != _tilePriority[b])
-                        return _tilePriority[a] > _tilePriority[b];
-                    if (_sortKeyC[a] != _sortKeyC[b]) return _sortKeyC[a] > _sortKeyC[b];
-                    return a < b;
-                });
-                for (uint32_t v : _visibleTileScratch) _tileOrder.push_back(v);
                 for (uint32_t v : oldOrder)
                     if (v < visited.size() && !visited[v]) _tileOrder.push_back(v);
                 _orderValid = true;

@@ -1012,6 +1012,14 @@ use the Visual Studio generator.
   heap 式跨 cell 归并（更大改写）。`--hier-activation` 保持默认关，百万 tile
   的 CPU 收益记录但不采用。门禁 15/15。
 
+- 第 120 轮：层级激活的 heap k-way 归并（2026-12-13，`BENCHMARK §130`）。
+  按 cell 盒面积上界做 best-first：命中才细化 cell（成员排序+游标），每次弹出
+  全局最优 tile 并把 cell 以次优成员重新入堆。结果：质量恢复（S1 center
+  0.998 vs 基线 0.998、resident 136、1M/310k 也一致），但速度收益消失
+  （1.25M tiles sched 4.654/5.296 vs 基线 4.104/4.684 ms）——堆操作 + 细化多数
+  cell 比全量排序更贵。结论：该设计不划算，`--hier-activation` 保持默认关，
+  属可删除候选而非继续调优。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

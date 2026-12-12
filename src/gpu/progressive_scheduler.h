@@ -279,6 +279,13 @@ private:
     // the walk's order close to the true tile order.
     std::vector<float> _cellMemberMax;
     std::vector<uint8_t> _cellSeen;
+    // Best-first merge across cells: every cell's members sorted descending,
+    // a cursor per cell and a max-heap keyed by the best pending entry (the
+    // box-area bound until the cell is refined, then the true member priority).
+    std::vector<uint32_t> _cellMembers;
+    std::vector<uint32_t> _cellCursor;
+    std::vector<uint8_t> _cellRefined;
+    std::vector<std::pair<float, uint32_t>> _cellHeap;
     std::vector<uint8_t> _visitedScratch; // hierarchical walk bookkeeping
     // 1 = the tile's priority was recomputed in the current re-sort. Stale
     // tiles (hierarchical tail) must not stop the activation walk.

@@ -4730,3 +4730,29 @@ cell-first walk would need a heap-based k-way merge (pop the best tile across
 cells, not one cell at a time) to be order-equivalent - a larger rewrite. The
 flag stays opt-in and off; the measured CPU saving at 1.25M tiles is recorded
 but not adopted.
+
+## 130. 2026-12-13: hierarchical activation via heap k-way merge - quality kept, speedup gone
+
+The documented fix was a heap-based k-way merge: refine cells lazily (a cell
+is only touched when its box-area upper bound wins the heap), keep each cell's
+members sorted, and emit the globally best tile next (pop the cell, emit its
+cursor tile, push it back). This is a best-first traversal and the emitted
+order is the true priority order over refined cells.
+
+Results:
+
+| case | base | hierarchical (heap merge) |
+|---|---|---|
+| S1_Combined, center coverage | 0.998 | **0.998** |
+| S1_Combined, resident tiles | 136 | 136 |
+| S1_Combined, fps | 114.2 | 115.8 |
+| pipe_network_1m, center / active | 1.000 / 960,512 | 1.000 / 984,064 |
+| stress_310k, center / active | 1.000 / 310,000 | 1.000 / 310,000 |
+| stress_10m_t8 (1.25M tiles), sched | 4.104 / 4.684 ms | **4.654 / 5.296 ms** |
+
+So the quality regression is fixed - at the cost of the CPU saving: the heap
+merge costs more than the full sort at 1.25M tiles (per-emit pop/push plus
+refining most cells). Earlier variants were fast-but-worse-quality; this one is
+quality-preserving but slower. Conclusion: `--hier-activation` does not pay
+off with this design, stays opt-in and off, and is a candidate for removal
+rather than further tuning.
