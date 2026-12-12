@@ -15,10 +15,9 @@
 //  - count >  kMaxSort: chunked merge sort in a per-geometry scratch block.
 //    Each 4096-record chunk is bitonic-sorted in shared memory (ascending),
 //    then pairwise merged with the Merge Path technique until one run
-//    remains; the result is written back in reverse (far-to-near). Work is
-//    O(n log n) compares with one barrier per merge pass instead of the
-//    O(n log^2 n) barriers an in-global bitonic network needs (measured
-//    1.5 fps at 20k records before this rewrite).
+//    remains; the result is written back in reverse (far-to-near).
+//    Distance keys live in a parallel key buffer, so the merge's binary
+//    searches read 4 bytes per probe instead of the full 40-byte record.
 
 struct GatherRecord {
     float q[4];
@@ -38,6 +37,8 @@ layout(std430, binding = 5) readonly buffer Order { uint order[]; };
 // (ping-pong merge buffers), indexed through scratchOffset[g].
 layout(std430, binding = 6) buffer Scratch { GatherRecord scratch[]; };
 layout(std430, binding = 7) readonly buffer ScratchOffsets { uint scratchOffset[]; };
+// Parallel key buffer with the same layout as the record scratch.
+layout(std430, binding = 8) buffer Keys { float keys[]; };
 
 uniform vec3 uCameraPos;
 
@@ -131,10 +132,13 @@ void main() {
     uint net = 1u;
     while (net < count) net <<= 1u;
 
-    // Load the block into buffer A (scratch[base]) with +inf padding.
+    // Load the block into buffer A (scratch[base]) with +inf padding, and the
+    // matching distance keys.
     for (uint i = tid; i < net; i += stride) {
         if (i < count) {
-            scratch[base + i] = gather[src + i];
+            const GatherRecord r = gather[src + i];
+            scratch[base + i] = r;
+            keys[base + i] = keyOf(r);
         } else {
             GatherRecord pad;
             pad.q[0] = 0.0; pad.q[1] = 0.0; pad.q[2] = 0.0; pad.q[3] = 1.0;
@@ -143,6 +147,7 @@ void main() {
             pad.geometryId = 0xFFFFFFFFu;
             pad.instanceIndex = 0u;
             scratch[base + i] = pad;
+            keys[base + i] = kPadKey;
         }
     }
     barrier();
@@ -152,23 +157,24 @@ void main() {
     // overwrite a record another thread has not read yet.
     for (uint chunk = 0; chunk < net; chunk += kMaxSort) {
         for (uint i = tid; i < kMaxSort; i += stride) {
-            const GatherRecord r = scratch[base + chunk + i];
-            sKey[i] = keyOf(r);
+            sKey[i] = keys[base + chunk + i];
             sIdx[i] = chunk + i;
         }
         barrier();
         bitonicSharedAscending(kMaxSort);
         for (uint i = tid; i < kMaxSort; i += stride) {
             scratch[base + net + chunk + i] = scratch[base + sIdx[i]];
+            keys[base + net + chunk + i] = sKey[i];
         }
         barrier();
     }
 
-    // Merge pairs of ascending runs: Merge Path (binary search per element).
+    // Merge pairs of ascending runs: Merge Path (binary search on the key
+    // buffer, 4 bytes per probe).
     bool srcIsA = false; // the chunk sort left the data in buffer B
     for (uint run = kMaxSort; run < net; run <<= 1u) {
-        const uint srcBase = base + (srcIsA ? 0u : net);
-        const uint dstBase = base + (srcIsA ? net : 0u);
+        const uint srcOff = srcIsA ? 0u : net;
+        const uint dstOff = srcIsA ? net : 0u;
         const uint pairLen = run << 1u;
         for (uint o = tid; o < net; o += stride) {
             const uint pairBase = (o / pairLen) * pairLen;
@@ -177,27 +183,29 @@ void main() {
             const uint bBase = pairBase + run;
             if (local < run) {
                 // Element from run A: place after A[0..a) and B elements < it.
-                const GatherRecord ea = scratch[srcBase + aBase + local];
-                const float ka = keyOf(ea);
+                const float ka = keys[base + srcOff + aBase + local];
                 uint lo = 0u, hi = run;
                 while (lo < hi) {
                     const uint mid = (lo + hi) >> 1u;
-                    if (keyOf(scratch[srcBase + bBase + mid]) < ka) lo = mid + 1u;
+                    if (keys[base + srcOff + bBase + mid] < ka) lo = mid + 1u;
                     else hi = mid;
                 }
-                scratch[dstBase + pairBase + local + lo] = ea;
+                const uint outIdx = dstOff + pairBase + local + lo;
+                scratch[base + outIdx] = scratch[base + srcOff + aBase + local];
+                keys[base + outIdx] = ka;
             } else {
                 // Element from run B: place after B[0..b) and A elements <= it.
                 const uint b = local - run;
-                const GatherRecord eb = scratch[srcBase + bBase + b];
-                const float kb = keyOf(eb);
+                const float kb = keys[base + srcOff + bBase + b];
                 uint lo = 0u, hi = run;
                 while (lo < hi) {
                     const uint mid = (lo + hi) >> 1u;
-                    if (keyOf(scratch[srcBase + aBase + mid]) <= kb) lo = mid + 1u;
+                    if (keys[base + srcOff + aBase + mid] <= kb) lo = mid + 1u;
                     else hi = mid;
                 }
-                scratch[dstBase + pairBase + b + lo] = eb;
+                const uint outIdx = dstOff + pairBase + b + lo;
+                scratch[base + outIdx] = scratch[base + srcOff + bBase + b];
+                keys[base + outIdx] = kb;
             }
         }
         barrier();
@@ -205,7 +213,7 @@ void main() {
     }
 
     // Ascending result -> descending output (far first).
-    const uint resBase = base + (srcIsA ? 0u : net);
+    const uint resOff = srcIsA ? 0u : net;
     for (uint i = tid; i < count; i += stride)
-        sorted[dst + (count - 1u - i)] = scratch[resBase + i];
+        sorted[dst + (count - 1u - i)] = scratch[base + resOff + i];
 }

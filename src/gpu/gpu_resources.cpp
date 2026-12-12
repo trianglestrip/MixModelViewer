@@ -353,12 +353,14 @@ void destroyGeometryBuffers(osg::GLExtensions* g, UploadedBuffers* out)
     const unsigned int bufs[] = {out->positionVbo, out->normalVbo, out->ebo, out->edgeEbo,
                                  out->gatherSsbo, out->slotToGeomSsbo,
                                  out->transparentGatherSsbo, out->transparentOffsetSsbo,
-                                 out->transparentScratchSsbo, out->transparentScratchOffsetSsbo};
+                                 out->transparentScratchSsbo, out->transparentScratchOffsetSsbo,
+                                 out->transparentSortKeySsbo};
     for (unsigned int b : bufs) { if (b) g->glDeleteBuffers(1, &b); }
     out->positionVbo = out->normalVbo = out->ebo = out->edgeEbo = 0;
     out->gatherSsbo = out->slotToGeomSsbo = 0;
     out->transparentGatherSsbo = out->transparentOffsetSsbo = 0;
     out->transparentScratchSsbo = out->transparentScratchOffsetSsbo = 0;
+    out->transparentSortKeySsbo = 0;
     out->transparentScratchCapacity = 0;
 }
 
@@ -453,6 +455,11 @@ bool buildTransparentGatherBuffers(osg::GLExtensions* g, UploadedBuffers* out)
         out->transparentScratchSsbo = makeBuffer(
             g, GL_SHADER_STORAGE_BUFFER,
             std::max<size_t>(1, scratchTotal) * kGatherStride, nullptr,
+            GL_DYNAMIC_DRAW);
+        // Parallel distance keys for the merge-path searches (4 B probes).
+        out->transparentSortKeySsbo = makeBuffer(
+            g, GL_SHADER_STORAGE_BUFFER,
+            std::max<size_t>(1, scratchTotal) * sizeof(float), nullptr,
             GL_DYNAMIC_DRAW);
     }
     if (out->transparentGatherVao)

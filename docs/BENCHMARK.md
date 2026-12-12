@@ -4255,9 +4255,18 @@ Average frame time, windowed offscreen, `--motion-test`, 2 s:
 
 At `--orbit-distance-scale 50` both variants measured 0.354 ms - the sort
 threshold is not crossed there, which confirms the 20x numbers are the sort.
-The chunk+merge sort is O(n log n), but its merge probes read 40-byte records;
-packing keys into a parallel buffer is the obvious next optimization if large
-transparent blocks become common.
+The chunk+merge sort is O(n log n), but its merge probes read 40-byte records.
+Distance keys are now packed into a parallel scratch buffer (4 B per probe),
+A/B with 3 runs each (medians, same isolation):
+
+| fixture | records | sort cost before | sort cost after |
+|---|---:|---:|---:|
+| transp5000 | 5,000 | 0.54 ms | 0.53 ms |
+| transp20000 | 20,000 | 3.61 ms | **2.97 ms (-18%)** |
+
+The 5k block has a single merge pass, so the key buffer barely helps there; at
+20k the probe count dominates and the saving shows. Validate is unchanged
+(600/5000/20000 all double PASS).
 
 ### Overdraw (identified, not fixed)
 At normal viewing distance the same fixtures are dominated by
