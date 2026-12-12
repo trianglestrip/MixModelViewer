@@ -904,6 +904,7 @@ void viewer::ViewerApp::run()
                 snapshot.selectedActive = scheduler->selectedTilesActive();
                 snapshot.selectedTotal = scheduler->selectedTilesCount();
                 snapshot.movingCulled = scheduler->movingCulledTiles();
+                snapshot.prefetchHits = scheduler->prefetchHits();
                 snapshot.activeCost = scheduler->activeCost();
                 schedTelemetry.log(frame, budgetController, snapshot);
             }

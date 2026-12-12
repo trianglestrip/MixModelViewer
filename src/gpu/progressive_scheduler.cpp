@@ -705,7 +705,11 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         ++_activeTiles;
         if (tile < _tileResidency.size())
         {
-            if (_tileResidency[tile] == 1 && _prefetchedTiles > 0) --_prefetchedTiles;
+            if (_tileResidency[tile] == 1)
+            {
+                if (_prefetchedTiles > 0) --_prefetchedTiles;
+                ++_prefetchHits; // prefetched pages were actually used
+            }
             _tileResidency[tile] = 2;
             ++_residentTiles;
         }

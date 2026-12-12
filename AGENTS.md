@@ -968,6 +968,12 @@ use the Visual Studio generator.
   interior（`--orbit-distance-scale 0.2`）`sched` 5.859 → **3.915 ms（−33%）**，
   fps 34.5→36.8；fit 视角走同一路径，差异在噪声内。门禁 15/15。
 
+- 第 114 轮：速度预测预取（实测中性，已回退；2026-12-13，`BENCHMARK §126`）。
+  按运动方向对齐给前 256 个候选打分选前 8 个预取，并新增 `prefetchHits`
+  （预取后仍驻留即激活的 tile 数）。实测 6s 运动：S1 48 vs 48，
+  stress_310k 117–120 vs 117–120（噪声内）。排序已回退，命中计数与
+  `prefetchHits=` 遥测保留。门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

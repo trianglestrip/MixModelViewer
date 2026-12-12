@@ -76,6 +76,9 @@ public:
     float cullMovingMultiplier() const { return _cullMovingMult; }
     // Inactive on-screen tiles skipped by the moving-cull in the last update.
     size_t movingCulledTiles() const { return _movingCulled; }
+    // Prefetch quality: tiles that were prefetched and then activated while
+    // still resident (a hit). Velocity-predicted prefetch should raise this.
+    size_t prefetchHits() const { return _prefetchHits; }
     size_t evictedTilesLastUpdate() const { return _evictedLastUpdate; }
     size_t evictedTilesTotal() const { return _evictedTotal; }
 
@@ -244,6 +247,7 @@ private:
     size_t _movingCulled = 0;
     float _prevFrameEye[3] = {0.0f, 0.0f, 0.0f};
     bool _prevFrameEyeValid = false;
+    size_t _prefetchHits = 0;
     bool _centerPriority = true;
     // Quantized sort keys (precomputed per re-sort): primary = log2(area)
     // bucket (8/octave), secondary = screen-center factor bucket. The center

@@ -34,6 +34,7 @@ void ScheduleTelemetry::log(const FrameEvent& frame,
                  snapshot.centerCoverage, snapshot.coverageActive,
                  snapshot.selectedActive, snapshot.selectedTotal,
                  snapshot.movingCulled);
+    std::fprintf(stderr, " prefetchHits=%zu", snapshot.prefetchHits);
 }
 
 void reportHiz(std::uint32_t usedFrames, std::uint32_t skippedFrames,

@@ -4581,3 +4581,25 @@ Interior fps 34.5 -> 36.8. The remaining sched cost at this scale is the O(T)
 priority computation plus the sort of the visible set, so a hierarchical
 structure is still the long-term answer (section 124), but the cheap step pays
 off where most tiles are off-screen. Gates 15/15.
+
+## 126. 2026-12-13: velocity-predicted prefetch (implemented, measured neutral, reverted)
+
+The prefetch warms up to 8 inactive on-screen tile ranges per throttled update,
+chosen in priority order. A velocity-predicted variant ranked the first 256
+candidates by `priority * (1 + 2 * max(0, alignment(tile direction, eye delta)))`
+and kept the best 8; a hit counter (prefetched tile later activated while
+still marked Prefetched) was added to measure it.
+
+`prefetchHits` after 6 s of motion (final value, two runs each):
+
+| model | priority (old) | velocity |
+|---|---|---|
+| S1_Combined | 48, 48 | 48, 48 |
+| stress_310k | 117, 119 | 120, 117 |
+
+No difference beyond noise: the warmed pages are consumed long before the
+ranking matters, and the 8-tile window is already dominated by the top of the
+priority order. The velocity ranking was reverted (the hit counter and its
+`prefetchHits=` telemetry stay for future measurements). This matches the
+earlier assessment that predictive prefetch is the lowest-value item on the
+list - mmap page faults are cheap and the touched pages stay resident.
