@@ -353,6 +353,17 @@ public:
     // targets; default off).
     void setOitEnabled(bool enabled) { _oitEnabled = enabled; }
     bool oitEnabled() const { return _oitEnabled; }
+    // Offscreen render scale (0.1..1). The scene targets and the Hi-Z depth
+    // capture shrink; the final blit upscales to the window. Picking and the
+    // HUD stay at native resolution.
+    void setRenderScale(float scale)
+    {
+        _renderScale = std::clamp(scale, 0.1f, 1.0f);
+    }
+    float renderScale() const { return _renderScale; }
+    // Scaled scene size for a window size (the Hi-Z capture must match).
+    int scaledWidth(int width) const { return std::max(1, static_cast<int>(width * _renderScale + 0.5f)); }
+    int scaledHeight(int height) const { return std::max(1, static_cast<int>(height * _renderScale + 0.5f)); }
     bool offscreenTargets() const { return _offscreenTargets; }
     void setDepthPrepass(bool enabled) { _depthPrepass = enabled; }
     bool depthPrepass() const { return _depthPrepass; }
@@ -604,6 +615,7 @@ private:
     int _uOitAccum = -1;
     int _uOitReveal = -1;
     bool _oitEnabled = false;
+    float _renderScale = 1.0f;
     unsigned int _oitCompositeProgram = 0;
     int _uTransparentSortCamera = -1;
     int _uTransparentCopyUseGather = -1;

@@ -934,7 +934,8 @@ void viewer::ViewerApp::run()
                 const bool hizOverBudget =
                     budgetController.controllerMs() > budgetController.shrinkAboveMs();
                 if (!hizOverBudget || (hizSliceCounter++ & 1) == 0)
-                    pipeline->updateHiZ(g, width, height, eyeArr);
+                    pipeline->updateHiZ(g, pipeline->scaledWidth(width),
+                                        pipeline->scaledHeight(height), eyeArr);
             }
             {
                 FVM_SCOPED_TIMER("cull_poll");

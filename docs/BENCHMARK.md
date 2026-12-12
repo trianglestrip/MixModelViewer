@@ -4316,3 +4316,25 @@ opt-in path (`--oit`, default off) because it removes the order dependency
 (no sorting needed for correctness), not as an optimization. Real overdraw
 reduction would need resolution scaling, culling or alpha-to-coverage - not
 attempted. Gates 13/13.
+
+## 115. 2026-12-12: --render-scale for the offscreen path
+
+The transparent fixtures are fragment/overdraw bound (section 113), so the
+direct lever is fewer fragments. `--render-scale <f>` (0.1..1, default 1)
+shrinks the offscreen scene targets and the viewport; the final blit upscales
+to the window (GL_LINEAR when scaled). Picking and the HUD stay at native
+resolution; the Hi-Z depth capture, SSAO, TAA and the OIT targets follow the
+scaled size.
+
+Evidence (`transp20000.fvm`, offscreen, `--motion-test`, 2 s):
+
+| render scale | average frame | fps |
+|---:|---:|---:|
+| 1.0 | 659.8 ms | 1.5 |
+| 0.5 | 51.8 ms | 19.3 |
+| 0.25 | 20.9 ms | 47.8 |
+
+That is up to ~32x on the overdraw-bound case, paid for with resolution - the
+flag is opt-in and the default path is bit-identical (gates 13/13, frame hash
+`0x38b05ac9dc80f813`). `S1_Combined --render-scale 0.5 --validate --all-tiles`
+double PASS (48.2 fps vs ~49 at native in the same regime).

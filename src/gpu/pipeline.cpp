@@ -701,8 +701,13 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
         if (_geomBudgetEvicted) { /* budget-driven eviction: avoid thrash */ return; }
         if (!ensureGeometryResident(g)) return;
     }
+    // Scene render size: the offscreen path can render below the window size
+    // (--render-scale) and upscale at present. Picking and the HUD keep the
+    // native size, so only scene passes use rw/rh.
+    const int rw = _offscreenTargets ? scaledWidth(width) : width;
+    const int rh = _offscreenTargets ? scaledHeight(height) : height;
     if (_offscreenTargets)
-        ensureRenderTargets(g, width, height);
+        ensureRenderTargets(g, rw, rh);
     ensureFrameResidency(g, tileActivation, cameraPos);
 
 
@@ -859,7 +864,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
             const GLenum bufs[] = {GL_COLOR_ATTACHMENT0};
             g->glDrawBuffers(1, bufs);
         }
-        ::glViewport(0, 0, width, height);
+        ::glViewport(0, 0, rw, rh);
         ::glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     }
     g->glUseProgram(_drawProgram);
@@ -998,7 +1003,7 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     const bool edgesDrawn = drawEdgesPass(g, twoPassTransparent, gatherDraw);
     if (proxyDrawn) drawProxyPass(g, wireframe, gatherDraw);
     const bool rescueDrawn = drawRescuePass(g, slot, viewProj, frustum, tileActivation,
-                                            cameraPos, width, height, twoPassTransparent, wireframe);
+                                            cameraPos, rw, rh, twoPassTransparent, wireframe);
     if (twoPassTransparent)
         drawTransparentPass(g, slot, cameraPos, gatherDraw, wireframe, rescueDrawn, mrtIndexedBlend);
     if (_timerActive)
@@ -1016,21 +1021,21 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     // (depth-only, no scene color target). Included in the draw timing below
     // because it is part of the frame's rendering cost. Wireframe lines are
     // not shaded surfaces, so the effect is skipped there.
-    if (_ssaoEnabled && !wireframe && width > 0 && height > 0)
-        renderSsao(g, width, height, viewProj, cameraPos);
+    if (_ssaoEnabled && !wireframe && rw > 0 && rh > 0)
+        renderSsao(g, rw, rh, viewProj, cameraPos);
 
     if (useOffscreen)
     {
         const bool useTaa = _taaEnabled && _mrtEnabled && _rt.historyFbo[0] && _rt.velocityTex;
         if (useTaa) {
-            resolveTaa(g, width, height);
+            resolveTaa(g, rw, rh);
             g->glBindFramebuffer(GL_READ_FRAMEBUFFER, _rt.historyFbo[_rt.historyIndex]);
             g->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-            g->glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+            g->glBlitFramebuffer(0, 0, rw, rh, 0, 0, width, height,
                                  GL_COLOR_BUFFER_BIT, GL_LINEAR);
             g->glBindFramebuffer(GL_READ_FRAMEBUFFER, _rt.sceneFbo);
             g->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-            g->glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+            g->glBlitFramebuffer(0, 0, rw, rh, 0, 0, width, height,
                                  GL_DEPTH_BUFFER_BIT, GL_NEAREST);
             g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
         } else {
@@ -1038,9 +1043,10 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
             // presentation/frame-hash/picking readback see the same result.
             g->glBindFramebuffer(GL_READ_FRAMEBUFFER, _rt.sceneFbo);
             g->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-            g->glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
-                                 GL_COLOR_BUFFER_BIT, GL_NEAREST);
-            g->glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+            // Source rect is the scaled scene; the destination is the window.
+            g->glBlitFramebuffer(0, 0, rw, rh, 0, 0, width, height,
+                                 GL_COLOR_BUFFER_BIT, _renderScale < 0.999f ? GL_LINEAR : GL_NEAREST);
+            g->glBlitFramebuffer(0, 0, rw, rh, 0, 0, width, height,
                                  GL_DEPTH_BUFFER_BIT, GL_NEAREST);
             g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
         }

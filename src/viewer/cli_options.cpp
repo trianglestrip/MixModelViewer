@@ -62,6 +62,8 @@ void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& feat
         else if (arg == "--async-inst-sort") opt.asyncInstSort = true;
         else if (arg == "--oit") opt.oit = true;
         else if (arg == "--no-oit") opt.oit = false;
+        else if (arg == "--render-scale" && i + 1 < argc)
+            opt.renderScale = std::clamp((float)std::atof(argv[++i]), 0.1f, 1.0f);
         else if (arg == "--center-coverage" && i + 1 < argc) opt.centerCoverage = (float)std::atof(argv[++i]);
         else if (arg == "--foveated-defer") opt.foveatedDefer = true;
         else if (arg == "--no-foveated-defer") opt.foveatedDefer = false;

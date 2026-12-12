@@ -887,6 +887,13 @@ use the Visual Studio generator.
   因此仅作为可选正确性路径保留，不作为优化；真正的 overdraw 降低需要
   分辨率缩放/剔除/alpha-to-coverage，未做。门禁 13/13。
 
+- 第 104 轮：`--render-scale`（2026-12-12，`BENCHMARK §115`）。离屏路径按比例
+  缩小场景目标与 viewport，最终 blit 放大到窗口（缩放时 GL_LINEAR）；拾取与
+  HUD 保持原生分辨率，Hi-Z 深度捕获、SSAO、TAA、OIT 目标跟随缩放尺寸。
+  证据（transp20000 运动 2s）：scale 1.0/0.5/0.25 => 659.8/51.8/20.9 ms
+  （1.5→19.3→47.8 fps，约 32x）；S1 `--render-scale 0.5 --validate --all-tiles`
+  双 PASS。默认路径逐位不变，门禁 13/13。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
