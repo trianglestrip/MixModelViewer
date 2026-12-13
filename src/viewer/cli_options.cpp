@@ -59,6 +59,8 @@ void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& feat
         else if (arg == "--no-coverage-priority") opt.coveragePriority = false;
         else if (arg == "--cost-order") opt.costOrder = true;
         else if (arg == "--no-cost-order") opt.costOrder = false;
+        else if (arg == "--instance-cap-auto") opt.instanceCapAuto = true;
+        else if (arg == "--no-instance-cap-auto") opt.instanceCapAuto = false;
         else if (arg == "--coverage-source" && i + 1 < argc)
             opt.coverageFromDrawn = std::string(argv[++i]) == "drawn";
         else if (arg == "--select-priority") opt.selectPriority = true;

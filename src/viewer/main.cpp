@@ -961,6 +961,59 @@ void viewer::ViewerApp::run()
 
         const double frameMs = std::chrono::duration<double, std::milli>(
             std::chrono::high_resolution_clock::now() - frameStart).count();
+        // Instance-unit working-set controller (--instance-cap-auto,
+        // experiment): the cost cap's static model settles far below the real
+        // 60 fps ceiling. Drive the hard instance cap from the p90 frame time
+        // instead. 16-frame p90, -15% when above 1.08x target, +3% when below
+        // 0.90x, at most one step per 30 frames.
+        if (instanceCapAuto && scheduler)
+        {
+            static double hist[16] = {};
+            static int histPos = 0, histCount = 0;
+            static size_t instCap = 0;
+            static uint64_t lastStep = 0;
+            hist[histPos] = frameMs;
+            histPos = (histPos + 1) % 16;
+            histCount = std::min(histCount + 1, 16);
+            // Start optimistic (everything) and shrink on evidence, like the
+            // cost cap's 25% seed: models that fit stay at 100%, heavy ones
+            // converge downward in ~15% steps.
+            if (instCap == 0)
+                instCap = std::max<size_t>(model.instanceCount(), 4096);
+            double sortedH[16];
+            for (int i = 0; i < histCount; ++i) sortedH[i] = hist[i];
+            std::sort(sortedH, sortedH + histCount);
+            // Frame time with vsync-aware thresholds: at 60 Hz a healthy frame
+            // is ~16.7 ms, so growing below 17.5 and shrinking only above 20.0
+            // separates "locked at 60" from "missing frames" (the earlier
+            // 1.08x shrink threshold made ordinary jitter push the cap down).
+            const double p90 = histCount >= 4 ? sortedH[(histCount * 9) / 10] : 0.0;
+            const double targetMs = budgetController.targetFpsEnabled()
+                ? 1000.0 / budgetController.targetFps() : (1000.0 / 60.0);
+            if (histCount >= 16 && frameIndex - lastStep >= 30 && p90 > 0.0)
+            {
+                if (p90 > targetMs * 1.10)
+                {
+                    // Proportional cut: overshoot ratio, clamped to 5-30%.
+                    const double ratio = std::clamp(targetMs / p90, 0.70, 0.95);
+                    instCap = std::max<size_t>(4096, static_cast<size_t>(instCap * ratio));
+                    lastStep = frameIndex;
+                }
+                else if (p90 < targetMs * 1.02)
+                {
+                    instCap = std::min<size_t>(model.instanceCount(), instCap * 103 / 100);
+                    lastStep = frameIndex;
+                }
+            }
+            scheduler->setMaxActive(instCap);
+            scheduler->setHardMaxActive(true);
+            scheduler->setActiveCostCap(0);
+            if ((frameIndex % 120) == 0)
+                std::fprintf(stderr, "[inst-cap] cap=%zu active=%llu p90=%.2f fps\n",
+                             instCap,
+                             static_cast<unsigned long long>(scheduler->activeInstanceCount()),
+                             p90);
+        }
         // Adaptive render scale (--render-scale auto): driven by the ACTUAL
         // frame time (mean of the last 8 frames), not the GPU draw estimate -
         // under vsync the frame is 16.7 ms at 60 fps even when the draw
@@ -1105,7 +1158,7 @@ void viewer::ViewerApp::run()
         // at 60fps instead of activating everything and dropping to ~54fps.
         // --all-tiles is the explicit "activate everything" reference and
         // disables the cap; --no-cost-cap restores the old behaviour.
-        if (scheduler)
+        if (scheduler && !instanceCapAuto)
         {
             if (capRotateTest)
             {

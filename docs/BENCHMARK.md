@@ -5008,3 +5008,30 @@ Evidence (offscreen, `--motion-test`, 6-8 s):
 `--validate --all-tiles --cost-order`: S1 double PASS (140,105/140,104). The
 order only changes which tiles fill the cost cap, not correctness; models below
 the cap are unaffected. Gates 15/15.
+
+## 140. 2026-12-13: instance-unit working-set controller (--instance-cap-auto, opt-in)
+
+The adaptive controller works in static cost units, so its equilibrium sat at
+38,729 instances on S1 while the measured 60 fps ceiling is 80-90k (section
+138). `--instance-cap-auto` replaces it with a controller on the scheduler's
+hard instance cap:
+
+- 16-frame p90 frame time;
+- grow +3% while p90 < 1.02 x target (solidly vsync-locked), one step per
+  30 frames;
+- shrink proportionally (`target/p90`, clamped 0.70-0.95) above 1.10 x target;
+- starts optimistic (all instances) and converges downward;
+- the cost-cap block is skipped while it is active.
+
+Evidence (windowed, 30-40 s):
+
+| model | cost-cap controller | instance-cap controller |
+|---|---|---|
+| S1_Combined | 38,729 (61 fps) | **74,569-120,649 (avg 60.6-61.1 fps)** in good runs; one run settled at 35,657 with a 33.7 fps minimum |
+| pipe_network_1m | 1,067,360 | 870,400-1,077,600 |
+| stress_310k | 310,000 | 310,000 |
+
+It can show 2-3x more of S1 at 60 fps, but it is not yet reliable: the
+convergence depends on the startup transient and one run had a frame drop to
+33.7 fps. It stays opt-in (`--instance-cap-auto`) until the shrink response is
+made deterministic; the cost-cap controller remains the default.

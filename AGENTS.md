@@ -1124,6 +1124,14 @@ use the Visual Studio generator.
   0.9965 不变；1M 管网与 Hospital_mech（cap 未触顶）完全不变。
   `--validate --all-tiles --cost-order` S1 双 PASS。门禁 15/15。
 
+- 第 133 轮：实例单位的工作集控制器（opt-in，2026-12-13，`BENCHMARK §140`）。
+  成本模型控制器的均衡只有 S1 的 38,729（实测 60fps 上限 80-90k）。新增
+  `--instance-cap-auto`：以硬实例上限为控制量，16 帧 p90，p90<1.02×目标时
+  每 30 帧 +3%，>1.10×目标按 target/p90（0.70-0.95）比例收缩，乐观起步，
+  同时跳过 cost-cap 逻辑。实测（窗口 30-40s）：S1 最好跑到 74.5k-120.6k
+  （avg 60.6-61.1 fps），但有一次只稳定在 35.7k 且最低 33.7 fps；1M
+  870k-1.08M；310k 全量。可变性来自启动瞬态，故保持 opt-in。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
