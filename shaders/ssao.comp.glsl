@@ -32,8 +32,9 @@ const float kRadiusMultiplier = 1.457;
 const float kSampleDistributionPower = 2.0;
 const float kFalloffRange = 0.615;
 const float kFinalValuePower = 2.2;
-const int kSliceCount = 2;
-const int kStepsPerSlice = 6; // 3 per side
+// Quality knobs (uniforms so the presets can be A/B'd without a rebuild).
+uniform int uSliceCount;
+uniform int uStepsPerSlice;
 
 vec3 worldFromDepth(vec2 uv, float d)
 {
@@ -116,8 +117,8 @@ void main()
 
     const float minS = 1.3 / screenspaceRadius;
 
-    for (int slice = 0; slice < kSliceCount; ++slice) {
-        float sliceK = (float(slice) + noiseSlice) / float(kSliceCount);
+    for (int slice = 0; slice < uSliceCount; ++slice) {
+        float sliceK = (float(slice) + noiseSlice) / float(uSliceCount);
         float phi = sliceK * PI;
         float cosPhi = cos(phi);
         float sinPhi = sin(phi);
@@ -141,10 +142,10 @@ void main()
         float horizonCos0 = lowHorizonCos0;
         float horizonCos1 = lowHorizonCos1;
 
-        for (int step = 0; step < kStepsPerSlice; ++step) {
-            float stepBaseNoise = float(slice + step * kStepsPerSlice) * 0.6180339887498948482;
+        for (int step = 0; step < uStepsPerSlice; ++step) {
+            float stepBaseNoise = float(slice + step * uStepsPerSlice) * 0.6180339887498948482;
             float stepNoise = fract(noiseSample + stepBaseNoise);
-            float s = (float(step) + stepNoise) / float(kStepsPerSlice);
+            float s = (float(step) + stepNoise) / float(uStepsPerSlice);
             s = pow(s, kSampleDistributionPower) + minS;
 
             vec2 sampleOffset = s * omega;
@@ -188,7 +189,7 @@ void main()
         visibility += projectedNormalVecLength * (iarc0 + iarc1);
     }
 
-    visibility /= float(kSliceCount);
+    visibility /= float(uSliceCount);
     visibility = pow(max(visibility, 0.0), kFinalValuePower);
     visibility = max(0.03, visibility);
     // uIntensity in [0,2]: 1 = the GTAO term as-is.

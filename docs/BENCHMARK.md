@@ -5161,3 +5161,24 @@ The denoise lifts the extremes (fewer isolated dark pixels) but the 1M scene's
 AO is genuinely sparse - hence the gate change. The BC7 texture gate now runs
 with `--no-ssao` so its recorded color hash no longer moves with every AO
 change (it is back to `0x6cf19c189c37887d`, depth unchanged). Gates 15/15.
+
+## 146. 2026-12-13: GTAO quality presets - no measurable difference on S1
+
+Slices and steps became uniforms (`--ssao-slices`, `--ssao-steps`) so presets
+can be A/B'd without a rebuild. S1_Combined, offscreen, all tiles, 2 s:
+
+| slices x steps | AO min | AO mean | ms (SSAO on) | ms (off) |
+|---|---:|---:|---:|---:|
+| 2x6 (default) | 0.247 | 0.987 | 21.067 | 20.700 |
+| 3x6 | 0.227 | 0.987 | 20.904 | 20.704 |
+| 2x10 | 0.235 | 0.987 | 20.864 | 20.793 |
+| 4x8 | 0.227 | 0.986 | 21.001 | 20.813 |
+| 1x4 | 0.153 | 0.987 | 20.981 | 20.809 |
+
+The AO cost is ~0.2 ms at every preset and the differences are inside the
+run-to-run noise, so there is no evidence to change the 2x6 default; the knobs
+stay for experimentation. The denoise pass flattens the mean, which is why it
+barely moves with sample count.
+
+Potential A/B for another session: a lower preset could pay off on integrated
+GPUs where 0.2 ms is a bigger share, but this machine cannot show it.

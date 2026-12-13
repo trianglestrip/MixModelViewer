@@ -1178,6 +1178,11 @@ use the Visual Studio generator.
   BC7 纹理门禁改为 `--no-ssao` 渲染，颜色常数回到与 AO 无关的
   `0x6cf19c189c37887d`（深度不变）。门禁 15/15。
 
+- 第 140 轮：GTAO 质量档位参数化（2026-12-13，`BENCHMARK §146`）。
+  slices/steps 改为 uniform（`--ssao-slices/--ssao-steps`）。S1 实测
+  2x6/3x6/2x10/4x8/1x4：AO 成本均约 0.2 ms、min 0.15–0.25、mean 0.987，
+  差异在噪声内 ⇒ 保持 2x6 默认，仅保留参数供实验。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

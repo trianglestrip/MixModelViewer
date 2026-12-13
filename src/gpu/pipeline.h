@@ -278,6 +278,12 @@ public:
     // is required. Requires a single-sample depth buffer (disabled with MSAA
     // by the viewer). Radius is in world units.
     void setSsaoEnabled(bool enabled) { _ssaoEnabled = enabled; }
+    // GTAO quality: slices x steps (defaults 2 x 6). Higher = less noise.
+    void setSsaoQuality(int slices, int steps)
+    {
+        _ssaoSlices = std::clamp(slices, 1, 8);
+        _ssaoSteps = std::clamp(steps, 2, 16);
+    }
     void setSsaoRadius(float radius) { _ssaoRadius = std::max(0.0f, radius); }
     // Image-based ambient: SH irradiance of the procedural sky, projected
     // once on the CPU. 0 disables it (analytic hemisphere fallback).
@@ -418,6 +424,7 @@ private:
         int uSsaoCameraPos = -1, uSsaoRadius = -1, uSsaoIntensity = -1;
         int uSsaoPixelScale = -1, uSsaoUseNormalTex = -1, uSsaoAo = -1;
         int uSsaoDenoiseAo = -1, uSsaoDenoiseDepth = -1, uSsaoDenoiseSize = -1;
+        int uSsaoSlices = -1, uSsaoSteps = -1;
         int uTaaCurrent = -1, uTaaHistory = -1, uTaaVelocity = -1, uTaaHasHistory = -1, uTaaTexel = -1;
         int uTaaJitterUv = -1, uTaaPrevJitterUv = -1;
         int uOitAccum = -1, uOitReveal = -1, uOit = -1;
@@ -618,6 +625,8 @@ private:
     unsigned int _pickProgram = 0;
     int _uTransparentCopyCount = -1;
     int _uOit = -1;
+    int _ssaoSlices = 2;
+    int _ssaoSteps = 6;
     int _uOitAccum = -1;
     int _uOitReveal = -1;
     bool _oitEnabled = false;

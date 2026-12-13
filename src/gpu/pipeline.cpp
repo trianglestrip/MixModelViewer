@@ -190,6 +190,8 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uSsaoPixelScale = uniformLocation(g, s.ssao, "uPixelScale");
     s.uSsaoUseNormalTex = uniformLocation(g, s.ssao, "uUseNormalTex");
     s.uSsaoAo = uniformLocation(g, s.ssaoQuad, "uAo");
+    s.uSsaoSlices = uniformLocation(g, s.ssao, "uSliceCount");
+    s.uSsaoSteps = uniformLocation(g, s.ssao, "uStepsPerSlice");
     s.uSsaoDenoiseAo = uniformLocation(g, s.ssaoDenoise, "uAo");
     s.uSsaoDenoiseDepth = uniformLocation(g, s.ssaoDenoise, "uDepth");
     s.uSsaoDenoiseSize = uniformLocation(g, s.ssaoDenoise, "uSize");

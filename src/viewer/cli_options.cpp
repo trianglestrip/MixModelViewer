@@ -61,6 +61,8 @@ void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& feat
         else if (arg == "--no-cost-order") opt.costOrder = false;
         else if (arg == "--instance-cap-auto") opt.instanceCapAuto = true;
         else if (arg == "--no-instance-cap-auto") opt.instanceCapAuto = false;
+        else if (arg == "--ssao-slices" && i + 1 < argc) opt.ssaoSlices = std::atoi(argv[++i]);
+        else if (arg == "--ssao-steps" && i + 1 < argc) opt.ssaoSteps = std::atoi(argv[++i]);
         else if (arg == "--coverage-source" && i + 1 < argc)
             opt.coverageFromDrawn = std::string(argv[++i]) == "drawn";
         else if (arg == "--select-priority") opt.selectPriority = true;

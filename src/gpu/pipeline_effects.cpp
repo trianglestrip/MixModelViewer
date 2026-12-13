@@ -409,6 +409,8 @@ void Pipeline::renderSsao(osg::GLExtensions* g, int width, int height,
     // m[5] = 1/tan(fov/2), so focal = 0.5 * height * m[5].
     if (s.uSsaoPixelScale >= 0)
         g->glUniform1f(s.uSsaoPixelScale, 0.5f * static_cast<float>(height) * viewProj[5]);
+    if (s.uSsaoSlices >= 0) g->glUniform1i(s.uSsaoSlices, _ssaoSlices);
+    if (s.uSsaoSteps >= 0) g->glUniform1i(s.uSsaoSteps, _ssaoSteps);
     g->glBindImageTexture(0, _ssaoTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R8);
     g->glDispatchCompute((static_cast<GLuint>(width) + 7) / 8,
                          (static_cast<GLuint>(height) + 7) / 8, 1);

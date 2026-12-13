@@ -94,6 +94,9 @@ struct CliOptions
     // Coverage signal for the priority weight: post-cull drawn counts
     // (default) or the proxy-box approximation (--coverage-source proxy).
     bool coverageFromDrawn = true;
+    // GTAO quality preset (slices x steps per slice).
+    int ssaoSlices = 2;
+    int ssaoSteps = 6;
     // Rank activation by area per cost instead of raw area. Under the cost
     // cap this is a greedy knapsack: S1 activates +71% more instances at the
     // same frame time, center coverage unchanged; cap-unbound models are
