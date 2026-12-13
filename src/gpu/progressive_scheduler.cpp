@@ -316,7 +316,13 @@ void ProgressiveScheduler::setTileOcclusionMask(const std::vector<uint8_t>* mask
             _tileOcclusionMask[t] = 0;
         }
     }
-    _hasOcclusionMask = true;
+    // Sanity guard: a mask that hides almost everything is usually a pyramid
+    // built from a sparse frame, and deferring the whole scene on it is a
+    // self-reinforcing loop (less drawn -> deeper mask -> less drawn). Treat
+    // such a mask as unavailable for this frame instead.
+    size_t visibleCount = 0;
+    for (size_t t = 0; t < n; ++t) visibleCount += _tileOcclusionMask[t] ? 1u : 0u;
+    _hasOcclusionMask = visibleCount >= std::max<size_t>(1, n / 100);
 }
 
 const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])

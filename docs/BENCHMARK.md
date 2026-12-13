@@ -4962,3 +4962,24 @@ constant (min = max over 29 samples) at 61 fps, and an 8 s run holds
 `active = 20,297`. The level differs between runs (the cap's starting point
 and the streaming ramp), but there is no flicker and no drain to zero.
 Gates 15/15.
+
+### Follow-up 2 (2026-12-13): content level after the fixes
+
+The fps-vs-content curve at the fit view was measured directly by pinning the
+instance cap with the cost cap disabled (`--hard-max-active --max-active N
+--no-cost-cap`, windowed, 5 s):
+
+| maxActive | fps |
+|---:|---:|
+| 20k / 40k / 60k / 80k | 60.3 / 60.3 / 59.9 / 60.3 |
+| 100k | 57.0 |
+| 120k | 47.9 |
+| 140k | 41.7 |
+
+So ~80-90k instances is the real 60 fps limit at that view. The adaptive
+controller (cost units, lagged feedback) settles at 36,681 in all runs after
+the fixes - stable at 61 fps but below that limit. Raising it further needs a
+controller whose unit matches the measurement (e.g. instances or drawn
+triangles instead of the static cost model); that is a design change, not a
+tuning constant. Current state: no flicker, 61 fps, ~26% of the model shown at
+the fit view (interior views show everything at 60+).

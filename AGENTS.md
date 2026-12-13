@@ -1109,6 +1109,13 @@ use the Visual Studio generator.
   tie-break。修复后 S1 窗口 30s：active 恒为 77,641（min=max），61 fps；
   8s 运行为 20,297。不同运行均衡点不同，但无闪动、无清零。门禁 15/15。
 
+- 第 131 轮：内容量与控制器收尾（2026-12-13，`BENCHMARK §138` 后续）。
+  实测 S1 fit 视角 fps-内容曲线（关 cost cap、钉实例上限）：20k/40k/60k/80k
+  ≈60 fps，100k 57、120k 47.9、140k 41.7 ⇒ 真实 60fps 上限约 80–90k 实例。
+  修复后的自适应控制器在所有运行中稳定在 36,681（61 fps、无闪动），低于该上限；
+  继续提高需要把控制单位从静态 cost 模型换成与测量一致的量（实例/绘制三角），
+  属设计改动而非调参。当前：无闪动、61 fps、fit 视角约 26% 内容，室内视角全量 60+。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

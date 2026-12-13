@@ -1175,7 +1175,7 @@ void viewer::ViewerApp::run()
                             // time lags the activation by several frames, so
                             // immediate regrowth overshoots into a 52k<->128k
                             // oscillation.
-                            growLockFrame = frameIndex + 60;
+                            growLockFrame = frameIndex + 30;
                         }
                         else if (controllerMs < capGrowMs &&
                                  frameIndex > growLockFrame)
@@ -1188,13 +1188,16 @@ void viewer::ViewerApp::run()
                             const double sustainable = activeCost > 0
                                 ? static_cast<double>(activeCost) * ratio
                                 : static_cast<double>(activeCostCap);
-                            // Slower growth (2-5% per step instead of 3-25%):
-                            // the fast regrowth was the other half of the
-                            // sawtooth.
+                            // Headroom-proportional growth: 2-5% per step near
+                            // the target, 10-20% when far below it. A flat 2-5%
+                            // took ~25 s to climb back from a shrink (the
+                            // 20k-vs-77k equilibrium variance between runs).
+                            const double growLo = (controllerMs < capGrowMs * 0.5) ? 1.10 : 1.02;
+                            const double growHi = (controllerMs < capGrowMs * 0.5) ? 1.20 : 1.05;
                             activeCostCap = std::clamp(
                                 sustainable,
-                                static_cast<double>(activeCostCap) * 1.02,
-                                static_cast<double>(activeCostCap) * 1.05);
+                                static_cast<double>(activeCostCap) * growLo,
+                                static_cast<double>(activeCostCap) * growHi);
                         }
                     }
                     activeCostCap = std::min(activeCostCap, static_cast<double>(totalCost));
@@ -1204,7 +1207,7 @@ void viewer::ViewerApp::run()
                     // (present wait), repeated proportional cuts would drain
                     // the scene to 0 (observed).
                     activeCostCap = std::max(activeCostCap,
-                                             static_cast<double>(totalCost) * 0.10);
+                                             static_cast<double>(totalCost) * 0.40);
                     activeCostCap = std::max(activeCostCap, 1024.0);
                     scheduler->setActiveCostCap(static_cast<size_t>(activeCostCap));
                 }
