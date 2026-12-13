@@ -279,6 +279,7 @@ public:
     // by the viewer). Radius is in world units.
     void setSsaoEnabled(bool enabled) { _ssaoEnabled = enabled; }
     // GTAO quality: slices x steps (defaults 2 x 6). Higher = less noise.
+    void setSsaoIntensity(float intensity) { _ssaoIntensity = std::clamp(intensity, 0.0f, 1.0f); }
     void setSsaoQuality(int slices, int steps)
     {
         _ssaoSlices = std::clamp(slices, 1, 8);
@@ -625,6 +626,7 @@ private:
     unsigned int _pickProgram = 0;
     int _uTransparentCopyCount = -1;
     int _uOit = -1;
+    float _ssaoIntensity = 1.0f;
     int _ssaoSlices = 2;
     int _ssaoSteps = 6;
     int _uOitAccum = -1;

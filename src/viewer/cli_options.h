@@ -95,6 +95,7 @@ struct CliOptions
     // (default) or the proxy-box approximation (--coverage-source proxy).
     bool coverageFromDrawn = true;
     // GTAO quality preset (slices x steps per slice).
+    float ssaoIntensity = 1.0f; // AO blend strength (1 = full GTAO term)
     int ssaoSlices = 2;
     int ssaoSteps = 6;
     // Rank activation by area per cost instead of raw area. Under the cost

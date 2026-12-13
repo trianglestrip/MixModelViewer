@@ -1183,6 +1183,12 @@ use the Visual Studio generator.
   2x6/3x6/2x10/4x8/1x4：AO 成本均约 0.2 ms、min 0.15–0.25、mean 0.987，
   差异在噪声内 ⇒ 保持 2x6 默认，仅保留参数供实验。
 
+- 第 141 轮：AO 合成正确性 + 强度旋钮（2026-12-13，`BENCHMARK §147`）。
+  合成 pass 现在把绘制缓冲限制为 attachment 0（此前在 MRT FBO 上全屏乘法，
+  normal/velocity 附件会收到未定义值，破坏 TAA）；深度梯度法线在 GTAO 积分前
+  朝向观察者。新增 `--ssao-intensity`（0–1，默认 1）：310k min 0.141→0.396→0.569，
+  mean 0.809→0.866→0.904（1/0.7/0.5）。门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

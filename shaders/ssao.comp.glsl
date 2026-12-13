@@ -90,6 +90,9 @@ void main()
     }
 
     const vec3 viewVec = normalize(uCameraPos - P);
+    // The depth-gradient normal has an arbitrary sign and the MRT normal can
+    // face away on back faces; GTAO's arc math assumes N points at the viewer.
+    if (dot(N, viewVec) < 0.0) N = -N;
 
     // World-space size of one pixel at this depth (approximate: project the
     // neighbouring pixel and take the distance).

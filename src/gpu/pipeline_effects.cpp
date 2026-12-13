@@ -404,7 +404,7 @@ void Pipeline::renderSsao(osg::GLExtensions* g, int width, int height,
         g->glUniform2f(s.uSsaoSize, static_cast<float>(width), static_cast<float>(height));
     if (s.uSsaoCameraPos >= 0) g->glUniform3fv(s.uSsaoCameraPos, 1, cameraPos);
     if (s.uSsaoRadius >= 0) g->glUniform1f(s.uSsaoRadius, _ssaoRadius);
-    if (s.uSsaoIntensity >= 0) g->glUniform1f(s.uSsaoIntensity, 1.0f);
+    if (s.uSsaoIntensity >= 0) g->glUniform1f(s.uSsaoIntensity, _ssaoIntensity);
     // focal = viewportHeight / (2 tan(fov/2)); for a ZO perspective matrix
     // m[5] = 1/tan(fov/2), so focal = 0.5 * height * m[5].
     if (s.uSsaoPixelScale >= 0)
@@ -465,10 +465,24 @@ void Pipeline::renderSsao(osg::GLExtensions* g, int width, int height,
     ::glDepthMask(GL_FALSE);
     ::glEnable(GL_BLEND);
     ::glBlendFunc(GL_DST_COLOR, GL_ZERO);
+    // The composite is a single-output multiply: it must not touch the MRT
+    // attachments (normal / velocity), whose values would otherwise be
+    // undefined and break TAA. Restrict the draw buffers to attachment 0.
+    const bool mrtActive = _mrtEnabled && _offscreenTargets;
+    if (mrtActive)
+    {
+        const GLenum only0 = GL_COLOR_ATTACHMENT0;
+        g->glDrawBuffers(1, &only0);
+    }
     if (_emptyVao == 0) g->glGenVertexArrays(1, &_emptyVao);
     g->glBindVertexArray(_emptyVao);
     ::glDrawArrays(GL_TRIANGLES, 0, 3);
     g->glBindVertexArray(0);
+    if (mrtActive)
+    {
+        const GLenum all3[] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2};
+        g->glDrawBuffers(3, all3);
+    }
     ::glDisable(GL_BLEND);
     ::glDepthMask(GL_TRUE);
     ::glEnable(GL_DEPTH_TEST);

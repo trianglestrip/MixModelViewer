@@ -299,6 +299,7 @@ void ViewerApp::applyFeatureConfig(const FeatureConfig& cfg) {
         pipeline->setSsaoEnabled(cfg.is(viewer::Feature::Ssao));
         pipeline->setSsaoRadius(cfg.ssaoRadius);
     pipeline->setSsaoQuality(ssaoSlices, ssaoSteps);
+    pipeline->setSsaoIntensity(ssaoIntensity);
         // Image-based ambient: SH irradiance of the procedural sky.
         pipeline->setSkyAmbient(cfg.is(viewer::Feature::Ibl) ? 1.0f : 0.0f);
     }

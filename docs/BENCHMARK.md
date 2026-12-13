@@ -5182,3 +5182,26 @@ barely moves with sample count.
 
 Potential A/B for another session: a lower preset could pay off on integrated
 GPUs where 0.2 ms is a bigger share, but this machine cannot show it.
+
+## 147. 2026-12-13: AO composite correctness and a strength knob
+
+Two changes while investigating a "the AO looks bad" report:
+
+1. **The AO composite now restricts its draw buffers to `COLOR_ATTACHMENT0`.**
+   It drew a fullscreen multiply into the bound MRT scene FBO without restricting
+   `glDrawBuffers`, so attachments 1/2 (normal, velocity) received undefined
+   fragment values under `DST_COLOR/ZERO` blending - a TAA-corrupting path.
+2. The depth-gradient normal is oriented toward the viewer before the GTAO
+   integral (the MRT normal can face away on back faces). AO statistics are
+   unchanged on the test models, so the normals were already consistent.
+
+New knob: `--ssao-intensity <0..1>` (uniform already existed, was hardcoded to
+1). stress_310k AO statistics:
+
+| intensity | min | mean |
+|---:|---:|---:|
+| 1.0 | 0.141 | 0.809 |
+| 0.7 | 0.396 | 0.866 |
+| 0.5 | 0.569 | 0.904 |
+
+Gates 15/15.
