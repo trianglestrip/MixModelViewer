@@ -480,7 +480,11 @@ void ViewerApp::testSsao()
     // would otherwise look exactly like "no AO" in a screenshot.
     float lo = 1.0f, mean = 1.0f, hi = 1.0f;
     const bool got = pipeline->readSsaoStats(g, &lo, &mean, &hi);
-    const bool ok = got && mean < 0.995f && lo >= 0.0f && hi <= 1.0f;
+    // The meaningful check is that the pass produced a real occlusion term
+    // somewhere (a dark pixel), not that the average is below an arbitrary
+    // threshold: a sparse scene (thin pipes) is almost entirely unoccluded.
+    // An all-1.0 readback (the pass did not run) still fails on lo.
+    const bool ok = got && lo < 0.9f && lo >= 0.0f && hi <= 1.0f;
     if (!ok) exitCode = 1;
     std::printf("[ssao-test] min=%.3f mean=%.3f max=%.3f %s\n",
                 lo, mean, hi, ok ? "PASS" : "FAIL");

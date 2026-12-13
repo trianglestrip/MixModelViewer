@@ -159,6 +159,7 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
 
     // --- SSAO programs ---------------------------------------------------
     if (!compute("ssao.comp.glsl", &s.ssao)) return false;
+    if (!compute("ssao_denoise.comp.glsl", &s.ssaoDenoise)) return false;
     unsigned int ssaoVert = 0;
     if (!compile(GL_VERTEX_SHADER, "ssao_quad.vert.glsl", &ssaoVert)) return false;
     if (!draw(ssaoVert, "ssao_quad.frag.glsl", &s.ssaoQuad)) return false;
@@ -189,6 +190,9 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uSsaoPixelScale = uniformLocation(g, s.ssao, "uPixelScale");
     s.uSsaoUseNormalTex = uniformLocation(g, s.ssao, "uUseNormalTex");
     s.uSsaoAo = uniformLocation(g, s.ssaoQuad, "uAo");
+    s.uSsaoDenoiseAo = uniformLocation(g, s.ssaoDenoise, "uAo");
+    s.uSsaoDenoiseDepth = uniformLocation(g, s.ssaoDenoise, "uDepth");
+    s.uSsaoDenoiseSize = uniformLocation(g, s.ssaoDenoise, "uSize");
     s.uTaaCurrent = uniformLocation(g, s.taa, "uCurrent");
     s.uTaaHistory = uniformLocation(g, s.taa, "uHistory");
     s.uTaaVelocity = uniformLocation(g, s.taa, "uVelocity");

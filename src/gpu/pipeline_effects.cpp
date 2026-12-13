@@ -56,6 +56,12 @@ void Pipeline::destroyHiZ(osg::GLExtensions* g)
         ::glDeleteTextures(1, &_ssaoTex);
     }
     _ssaoTex = 0;
+    if (_ssaoFinalTex)
+    {
+        makeTextureNonResidentIfSupported(_ssaoFinalTex);
+        ::glDeleteTextures(1, &_ssaoFinalTex);
+    }
+    _ssaoFinalTex = 0;
     _ssaoW = _ssaoH = 0;
     if (_emptyVao) g->glDeleteVertexArrays(1, &_emptyVao);
     _emptyVao = 0;
@@ -346,10 +352,18 @@ void Pipeline::renderSsao(osg::GLExtensions* g, int width, int height,
     if (_ssaoTex == 0 || _ssaoW != width || _ssaoH != height)
     {
         if (_ssaoTex) ::glDeleteTextures(1, &_ssaoTex);
+        if (_ssaoFinalTex) ::glDeleteTextures(1, &_ssaoFinalTex);
         ::glGenTextures(1, &_ssaoTex);
         ::glBindTexture(GL_TEXTURE_2D, _ssaoTex);
         g->glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, width, height);
         // Linear filtering hides the 8x8 compute tiles and the 8-tap pattern.
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        ::glGenTextures(1, &_ssaoFinalTex);
+        ::glBindTexture(GL_TEXTURE_2D, _ssaoFinalTex);
+        g->glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, width, height);
         ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -400,6 +414,32 @@ void Pipeline::renderSsao(osg::GLExtensions* g, int width, int height,
                          (static_cast<GLuint>(height) + 7) / 8, 1);
     g->glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
 
+    // Denoise: 5x5 depth-aware filter of the GTAO term (XeGTAO's spatial
+    // step). Writes the final texture the composite consumes.
+    if (s.ssaoDenoise && _ssaoFinalTex)
+    {
+        g->glUseProgram(s.ssaoDenoise);
+        GLuint64 hAo = 0, hDepth = 0;
+        using GetTexHandleProc = GLuint64 (APIENTRY *)(GLuint);
+        using MakeResidentProc = void (APIENTRY *)(GLuint64);
+        using UniformHandleProc = void (APIENTRY *)(GLint, GLuint64);
+        static auto getTexHandle = reinterpret_cast<GetTexHandleProc>(wglGetProcAddress("glGetTextureHandleARB"));
+        static auto makeResident = reinterpret_cast<MakeResidentProc>(wglGetProcAddress("glMakeTextureHandleResidentARB"));
+        static auto uniformHandle = reinterpret_cast<UniformHandleProc>(wglGetProcAddress("glUniformHandleui64ARB"));
+        if (getTexHandle && makeResident && uniformHandle) {
+            hAo = getTexHandle(_ssaoTex); makeResident(hAo);
+            hDepth = getTexHandle(_depthTex); makeResident(hDepth);
+            if (s.uSsaoDenoiseAo >= 0) uniformHandle(s.uSsaoDenoiseAo, hAo);
+            if (s.uSsaoDenoiseDepth >= 0) uniformHandle(s.uSsaoDenoiseDepth, hDepth);
+        }
+        if (s.uSsaoDenoiseSize >= 0)
+            g->glUniform2f(s.uSsaoDenoiseSize, static_cast<float>(width), static_cast<float>(height));
+        g->glBindImageTexture(0, _ssaoFinalTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R8);
+        g->glDispatchCompute((static_cast<GLuint>(width) + 7) / 8,
+                             (static_cast<GLuint>(height) + 7) / 8, 1);
+        g->glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+    }
+
     // Composite: multiply the finished frame by the AO factor. DST_COLOR /
     // ZERO gives dst = src * dst without an offscreen color target.
     g->glUseProgram(s.ssaoQuad);
@@ -411,10 +451,11 @@ void Pipeline::renderSsao(osg::GLExtensions* g, int width, int height,
         static auto makeResident = reinterpret_cast<MakeResidentProc>(wglGetProcAddress("glMakeTextureHandleResidentARB"));
         static auto uniformHandle = reinterpret_cast<UniformHandleProc>(wglGetProcAddress("glUniformHandleui64ARB"));
         if (getTexHandle && makeResident && uniformHandle && s.uSsaoAo >= 0) {
-            GLuint64 h = getTexHandle(_ssaoTex); makeResident(h); uniformHandle(s.uSsaoAo, h);
+            GLuint64 h = getTexHandle(_ssaoFinalTex ? _ssaoFinalTex : _ssaoTex);
+            makeResident(h); uniformHandle(s.uSsaoAo, h);
         } else {
             g->glActiveTexture(GL_TEXTURE0);
-            ::glBindTexture(GL_TEXTURE_2D, _ssaoTex);
+            ::glBindTexture(GL_TEXTURE_2D, _ssaoFinalTex ? _ssaoFinalTex : _ssaoTex);
             if (s.uSsaoAo >= 0) g->glUniform1i(s.uSsaoAo, 0);
         }
     }
@@ -436,9 +477,9 @@ bool Pipeline::readSsaoStats(osg::GLExtensions* g, float* outMin, float* outMean
                              float* outMax)
 {
     (void)g;
-    if (!_ssaoTex || _ssaoW <= 0 || _ssaoH <= 0) return false;
+    if (!_ssaoFinalTex || _ssaoW <= 0 || _ssaoH <= 0) return false;
     std::vector<uint8_t> pixels(static_cast<size_t>(_ssaoW) * _ssaoH, 0);
-    ::glBindTexture(GL_TEXTURE_2D, _ssaoTex);
+    ::glBindTexture(GL_TEXTURE_2D, _ssaoFinalTex);
     ::glGetTexImage(GL_TEXTURE_2D, 0, GL_RED, GL_UNSIGNED_BYTE, pixels.data());
     ::glBindTexture(GL_TEXTURE_2D, 0);
     uint32_t lo = 255, hi = 0;

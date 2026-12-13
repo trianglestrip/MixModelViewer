@@ -411,12 +411,13 @@ private:
         // Hi-Z programs: depth->R32F, max reduction, tile test.
         unsigned int hizInit = 0, hizReduce = 0, hizTest = 0;
         // SSAO: depth -> R8 AO compute, fullscreen multiply composite.
-        unsigned int ssao = 0, ssaoQuad = 0;
+        unsigned int ssao = 0, ssaoDenoise = 0, ssaoQuad = 0;
         unsigned int taa = 0;
         unsigned int oitComposite = 0;
         int uSsaoDepth = -1, uSsaoNormal = -1, uSsaoInvViewProj = -1, uSsaoSize = -1;
         int uSsaoCameraPos = -1, uSsaoRadius = -1, uSsaoIntensity = -1;
         int uSsaoPixelScale = -1, uSsaoUseNormalTex = -1, uSsaoAo = -1;
+        int uSsaoDenoiseAo = -1, uSsaoDenoiseDepth = -1, uSsaoDenoiseSize = -1;
         int uTaaCurrent = -1, uTaaHistory = -1, uTaaVelocity = -1, uTaaHasHistory = -1, uTaaTexel = -1;
         int uTaaJitterUv = -1, uTaaPrevJitterUv = -1;
         int uOitAccum = -1, uOitReveal = -1, uOit = -1;
@@ -593,7 +594,8 @@ private:
     // fullscreen composite triangle.
     bool _ssaoEnabled = false;
     float _ssaoRadius = 0.6f;
-    unsigned int _ssaoTex = 0;
+    unsigned int _ssaoTex = 0;      // raw GTAO term
+    unsigned int _ssaoFinalTex = 0; // after the 5x5 denoise (composited)
     int _ssaoW = 0;
     int _ssaoH = 0;
     unsigned int _emptyVao = 0;

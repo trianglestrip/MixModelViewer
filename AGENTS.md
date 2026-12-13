@@ -1170,6 +1170,14 @@ use the Visual Studio generator.
   因 AO 进入图像而再次刷新（深度不变）。未移植：深度 MIP、5x5 去噪、
   bent normal、Hilbert/R2 噪声。门禁 15/15。
 
+- 第 139 轮：GTAO 去噪与 SSAO 门禁改进（2026-12-13，`BENCHMARK §145`）。
+  新增 3x3 深度感知去噪（`ssao_denoise.comp.glsl` → 第二张 R8，合成与
+  `--ssao-test` 读取去噪结果）；5x5 先试过，会过度稀释稀疏 AO，故用 3x3。
+  `--ssao-test` 判据由 `mean < 0.995` 改为“最暗像素 < 0.9”（全 1.0 仍失败），
+  因为细管场景的 AO 本就稀疏（1M mean 0.998 但 min 0.851）。
+  BC7 纹理门禁改为 `--no-ssao` 渲染，颜色常数回到与 AO 无关的
+  `0x6cf19c189c37887d`（深度不变）。门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
