@@ -80,10 +80,10 @@ struct FeatureConfig
     // Interaction proxy threshold. Only active while the camera moves, so a
     // large value is a "navigation shell" (one box per instance) that keeps
     // huge scenes responsive; the resting image is always full detail.
-    // Measured on S1 motion: 2 px 8.25 ms, 50 px 2.48 ms, 200 px 2.41 ms;
-    // pipe_network_1m motion: 9.17 -> 6.49 ms. 32 px keeps small parts fully
-    // detailed while collapsing the bulk.
-    float lodProxyPx = 32.0f;
+    // Measured: S1 motion 2 px 8.25 ms, 32 px 2.72, 50 px 2.48, 200 px 2.41;
+    // six-model matrix (S1/1M/310k/GNI/Hospital/Revit) -- 50 px is equal or
+    // better than 32 px everywhere. 50 is the default.
+    float lodProxyPx = 50.0f;
     std::size_t maxActive = 4000000;
     double targetFps = 60.0;
     std::size_t fixedBudget = 0; // non-zero pins the scheduler budget

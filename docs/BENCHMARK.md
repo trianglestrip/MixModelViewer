@@ -4886,3 +4886,29 @@ Not yet done from the same policy: frame-sliced rendering (render every other
 frame during interaction and reuse the last image), skipping SSAO/edges while
 interacting, and a dedicated flat-shaded proxy shader. Gates 15/15 (the static
 path is unchanged).
+
+## 137. 2026-12-13: interaction-degradation test matrix and the adopted configuration
+
+Under the user-sanctioned policy (show less while interacting, multi-frame
+rendering allowed), three configurations were tested on six models
+(offscreen, `--motion-test`, 4 s):
+
+| model | default (32 px) | 50 px | 50 px + `--render-scale auto` |
+|---|---:|---:|---:|
+| S1_Combined | 304.6 | 333.6 | **396.9** |
+| pipe_network_1m | 144.5 | 150.8 | **173.4** |
+| stress_310k | 158.7 | 156.7 | 156.8 |
+| GNI_Model6_Complex | 331.3 | 369.8 | **373.6** |
+| Hospital_mech | 596.6 | **619.2** | 603.2 |
+| Revit_Prefab_Concrete | 697.5 | 832.4 | **836.5** |
+
+Active instance counts are unchanged (the proxy keeps every visible
+instance, it only coarsens the representation during motion). 50 px is equal
+or better than 32 px on every model, so the interaction proxy default is now
+**50 px**; `--render-scale auto` adds a further 10-19% on S1 and 1M and is
+neutral elsewhere (it is opt-in).
+
+Adopted configuration for large scenes:
+`--lod-proxy-px 50` (default) plus `--render-scale auto` when the display
+allows a softer image during motion. The resting image is unaffected by both.
+Gates 15/15.

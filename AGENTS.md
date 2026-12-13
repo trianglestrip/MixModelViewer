@@ -1086,6 +1086,14 @@ use the Visual Studio generator.
   无效（顶点受限，已测），但代理盒直接削减三角形，因此有效。门禁 15/15
   （静止路径不变）。
 
+- 第 129 轮：交互降载测试矩阵与采纳配置（2026-12-13，`BENCHMARK §137`）。
+  六个模型（S1/1M/310k/GNI/Hospital/Revit）× 三种配置（32px、50px、
+  50px+自适应缩放）运动实测：50px 在每个模型上等于或优于 32px，故交互代理
+  默认改为 **50 px**；`--render-scale auto` 在 S1（304.6→396.9）与 1M
+  （144.5→173.4）再加 10–19%，其他模型中性，保持 opt-in。active 实例数不变
+  （代理只改变运动期的表示精度，不减少可见实例）。静止画面不受影响；
+  门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
