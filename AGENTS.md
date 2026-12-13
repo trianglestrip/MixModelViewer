@@ -1116,6 +1116,14 @@ use the Visual Studio generator.
   继续提高需要把控制单位从静态 cost 模型换成与测量一致的量（实例/绘制三角），
   属设计改动而非调参。当前：无闪动、61 fps、fit 视角约 26% 内容，室内视角全量 60+。
 
+- 第 132 轮：按“面积/成本”排序激活（默认开；2026-12-13，`BENCHMARK §139`）。
+  此前只按投影面积排序，而 cap 以成本为单位；改成 area/cost 等价于
+  “在成本预算下最大化覆盖像素”的贪心背包解。`--cost-order` 默认开，
+  `--no-cost-order` 回退。实测（离屏运动）：S1 active 59,209 →
+  **101,193 / 82,761（两次，+40~71%）**，帧时 2.855 → 2.809 ms，中心覆盖率
+  0.9965 不变；1M 管网与 Hospital_mech（cap 未触顶）完全不变。
+  `--validate --all-tiles --cost-order` S1 双 PASS。门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

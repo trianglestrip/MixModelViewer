@@ -539,7 +539,13 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         const size_t keyTiles = _tileCenter.size() / 3;
         for (size_t t = 0; t < keyTiles; ++t)
         {
-            _sortKeyA[t] = _hasViewProj ? _tilePriority[t] : 0.0f;
+            // Cost-efficiency order (opt-in): pixels per cost unit instead of
+            // raw pixels. Under a cost cap this maximizes covered area.
+            _sortKeyA[t] = _hasViewProj
+                ? (_costEfficiencyOrder && t < _tileCost.size()
+                    ? _tilePriority[t] / float(std::max(_tileCost[t], 1u))
+                    : _tilePriority[t])
+                : 0.0f;
             float d2 = 0.0f;
             for (int c = 0; c < 3; ++c)
             {

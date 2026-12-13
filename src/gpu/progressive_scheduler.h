@@ -190,6 +190,11 @@ public:
     // Cost-weighted budget: consume budget by estimated render cost
     // (triangle-weighted) instead of raw instance count.
     void setCostWeightedBudget(bool enabled) { _costWeightedBudget = enabled; }
+    // Cost-efficiency order: rank tiles by covered pixels per unit of cost
+    // (area / tileCost) instead of raw area. Under a cost cap this is the
+    // greedy knapsack solution - more covered area for the same budget.
+    void setCostEfficiencyOrder(bool enabled) { _costEfficiencyOrder = enabled; }
+    bool costEfficiencyOrder() const { return _costEfficiencyOrder; }
     bool costWeightedBudget() const { return _costWeightedBudget; }
     // Minimum updates between two re-sorts during motion (default 2). The
     // viewer raises it while the GPU frame cost is above the target
@@ -267,6 +272,7 @@ private:
     bool _hasTileCoverage = false;
     bool _coveragePriority = true;
     bool _coverageFromDrawn = false;
+    bool _costEfficiencyOrder = false;
     std::vector<uint32_t> _tileDrawnCounts;
     float _coverageActive = 0.0f;
     std::vector<uint32_t> _selectedTiles;

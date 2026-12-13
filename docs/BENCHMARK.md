@@ -4983,3 +4983,28 @@ controller whose unit matches the measurement (e.g. instances or drawn
 triangles instead of the static cost model); that is a design change, not a
 tuning constant. Current state: no flicker, 61 fps, ~26% of the model shown at
 the fit view (interior views show everything at 60+).
+
+## 139. 2026-12-13: cost-efficiency activation order (now default)
+
+The activation order ranked tiles by projected area only, while the cap is
+spent in cost units. Ranking by **area / cost** instead is the greedy solution
+of the knapsack "maximize covered pixels under a cost budget": a tile that
+covers slightly less screen for a fraction of the cost wins.
+
+`--cost-order` (default on; `--no-cost-order` restores area-only ranking),
+implemented as the sort key (`_tilePriority / tileCost`) in
+`ProgressiveScheduler`.
+
+Evidence (offscreen, `--motion-test`, 6-8 s):
+
+| model | area-only | area/cost |
+|---|---|---|
+| S1_Combined active | 59,209 | **101,193 / 82,761 (two runs, +40-71%)** |
+| S1_Combined frame | 2.855 ms | 2.809 ms |
+| S1_Combined center coverage | 0.9965 | 0.9965 (unchanged) |
+| pipe_network_1m active | 1,067,360 | 1,067,360 (cap not binding) |
+| Hospital_mech active | 18,646 | 18,646 (cap not binding) |
+
+`--validate --all-tiles --cost-order`: S1 double PASS (140,105/140,104). The
+order only changes which tiles fill the cost cap, not correctness; models below
+the cap are unaffected. Gates 15/15.

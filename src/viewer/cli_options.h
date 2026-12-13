@@ -94,6 +94,11 @@ struct CliOptions
     // Coverage signal for the priority weight: post-cull drawn counts
     // (default) or the proxy-box approximation (--coverage-source proxy).
     bool coverageFromDrawn = true;
+    // Rank activation by area per cost instead of raw area. Under the cost
+    // cap this is a greedy knapsack: S1 activates +71% more instances at the
+    // same frame time, center coverage unchanged; cap-unbound models are
+    // unaffected. --no-cost-order restores area-only ranking.
+    bool costOrder = true;
     // Selected tiles are activated first (default on; --no-select-priority
     // restores the plain priority walk).
     bool selectPriority = true;

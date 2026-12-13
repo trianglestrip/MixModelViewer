@@ -80,6 +80,7 @@ bool ViewerApp::createModelObjects(std::string* err) {
     scheduler->setMaxActive(allTiles ? 0 : features.maxActive);
     scheduler->setHardMaxActive(hardMaxActive);
     scheduler->setCostWeightedBudget(features.is(Feature::CostBudget));
+    scheduler->setCostEfficiencyOrder(costOrder);
     scheduler->setOcclusionRescueFrames((uint32_t)occlusionRescueFrames);
     scheduler->setOcclusionHoldFrames(occlusionHoldFrames);
     scheduler->setEvictCooldownFrames((uint32_t)evictCooldownFrames);

@@ -992,7 +992,14 @@ void viewer::ViewerApp::run()
             const double meanMs = sorted[(histCount * 9) / 10];
             const double sinceMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - lastChange).count();
-            if (histCount >= 4 && sinceMs > cooldownMs && meanMs > 0.0)
+            // Metric switch for the A/B: the frame time is vsync-clamped to
+            // ~16.7 ms at 60 Hz, so under vsync the controller can only ever
+            // scale DOWN (the up threshold is unreachable) - the observed
+            // ratchet. FVM_SCALE_GPU=1 drives it from the GPU draw time
+            // instead, which still shows headroom under vsync.
+            static const bool scaleUseGpu = std::getenv("FVM_SCALE_GPU") != nullptr;
+            const double metricMs = scaleUseGpu ? budgetController.controllerMs() : meanMs;
+            if (histCount >= 4 && sinceMs > cooldownMs && metricMs > 0.0)
             {
                 const double targetMs = budgetController.targetFpsEnabled()
                     ? 1000.0 / budgetController.targetFps() : (1000.0 / 60.0);
@@ -1017,10 +1024,10 @@ void viewer::ViewerApp::run()
                     const double step = std::clamp(u, -0.5, 0.03);
                     next = std::clamp(static_cast<float>(cur * (1.0 + step)), 0.25f, 1.0f);
                 }
-                else if (meanMs > targetMs * 1.25)
+                else if (metricMs > targetMs * 1.10)
                     next = std::max(0.25f, cur * static_cast<float>(
-                        std::clamp(targetMs / meanMs, 0.5, 0.95)));
-                else if (meanMs < targetMs * 0.80)
+                        std::clamp(targetMs / metricMs, 0.5, 0.95)));
+                else if (metricMs < targetMs * 0.80)
                     next = std::min(1.0f, cur * 1.05f);
                 if (std::fabs(next - cur) > 0.02f)
                 {
@@ -1028,8 +1035,8 @@ void viewer::ViewerApp::run()
                     cooldownMs = (next < cur) ? 200.0 : 5000.0;
                     lastChange = std::chrono::steady_clock::now();
                     std::fprintf(stderr,
-                                 "[render-scale] %.2f -> %.2f (frame %.2f ms, target %.2f ms)\n",
-                                 cur, next, meanMs, targetMs);
+                                 "[render-scale] %.2f -> %.2f (metric %.2f ms, target %.2f ms)\n",
+                                 cur, next, metricMs, targetMs);
                 }
             }
         }
