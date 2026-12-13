@@ -5205,3 +5205,24 @@ New knob: `--ssao-intensity <0..1>` (uniform already existed, was hardcoded to
 | 0.5 | 0.569 | 0.904 |
 
 Gates 15/15.
+
+## 148. 2026-12-13: GTAO slice-direction sign fix (the AO was over-occluding)
+
+The world-space slice direction was built as `cos(phi)*Tx + sin(phi)*Ty` while
+the screen-space sample offset `omega` uses `(cos, -sin)` (screen y points
+down). The horizon angles were therefore gathered along a mirrored direction
+relative to the projection used to build them, which the arc integral turns
+into heavy over-occlusion.
+
+Physical sanity check - a **convex** closed cube must show almost no AO:
+
+| variant | cube AO min / mean | stress_310k mean | S1 mean |
+|---|---|---:|---:|
+| before (mirrored basis) | 0.196 / **0.765** | 0.809 | 0.987 |
+| after (`- sin(phi)`) | 0.914 / **0.994** | 0.982 | 0.999 |
+
+The cube now behaves like a convex body (only silhouette-edge darkening),
+which is the property the old numbers violated. All three gated models still
+PASS (`--ssao-test` on stress_310k min 0.592). The AO is now conservative and
+mostly subtle on real models; the strength knobs are `--ssao-radius`,
+`--ssao-intensity`, `--ssao-slices`, `--ssao-steps`. Gates 15/15.

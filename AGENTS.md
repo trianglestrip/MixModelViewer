@@ -1189,6 +1189,14 @@ use the Visual Studio generator.
   朝向观察者。新增 `--ssao-intensity`（0–1，默认 1）：310k min 0.141→0.396→0.569，
   mean 0.809→0.866→0.904（1/0.7/0.5）。门禁 15/15。
 
+- 第 142 轮：GTAO slice 方向符号修正（2026-12-13，`BENCHMARK §148`）。
+  `omega` 用屏幕坐标 `(cos,-sin)`（y 向下），而 3D slice 方向却用
+  `cos*Tx + sin*Ty`，两者镜像 → 弧积分过度遮挡。用凸立方体做物理检查：
+  修正前 min/mean 0.196/0.765（凸体不可能这么暗），修正后 0.914/**0.994**；
+  stress_310k mean 0.809→0.982、S1 0.987→0.999。三个门禁模型仍 PASS
+  （310k min 0.592）。AO 现在保守而细微，强度可用 `--ssao-radius /
+  --ssao-intensity / --ssao-slices / --ssao-steps` 调整。门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

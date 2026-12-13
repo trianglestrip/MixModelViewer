@@ -129,7 +129,7 @@ void main()
 
         // Slice direction in world space (screen-space direction mapped
         // through the per-pixel tangent basis).
-        vec3 directionVec = normalize(cosPhi * worldTx + sinPhi * worldTy);
+        vec3 directionVec = normalize(cosPhi * worldTx - sinPhi * worldTy);
         vec3 orthoDirectionVec = directionVec - dot(directionVec, viewVec) * viewVec;
         vec3 axisVec = normalize(cross(orthoDirectionVec, viewVec));
         vec3 projectedNormalVec = N - axisVec * dot(N, axisVec);
@@ -187,6 +187,12 @@ void main()
 
         float h0 = -fastACos(horizonCos1);
         float h1 = fastACos(horizonCos0);
+        // Keep the horizon within the hemisphere around the normal (the
+        // paper's clamp; XeGTAO leaves it out for speed, but without it a
+        // flat plane can produce h beyond n +/- PI/2 and the arc term goes
+        // negative - measured as heavy over-occlusion on a convex cube).
+        h0 = n + clamp(h0 - n, -PI_HALF, PI_HALF);
+        h1 = n + clamp(h1 - n, -PI_HALF, PI_HALF);
         float iarc0 = (cosNorm + 2.0 * h0 * sin(n) - cos(2.0 * h0 - n)) * 0.25;
         float iarc1 = (cosNorm + 2.0 * h1 * sin(n) - cos(2.0 * h1 - n)) * 0.25;
         visibility += projectedNormalVecLength * (iarc0 + iarc1);
