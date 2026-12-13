@@ -485,7 +485,14 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                         coverageW = 0.25f + 0.75f * (float(_tileCoverage[t]) * 0.125f);
                     }
                 }
-                _tilePriority[t] = area * coverageW;
+                // Center weight: the projected AABB over-estimates peripheral
+                // tiles (huge boxes clipped at the viewport edge), which used
+                // to fill the working set while the middle of the screen
+                // stayed empty. The center factor now scales the priority
+                // (0.5x at the edge, 1.0x at the center) instead of only
+                // breaking ties.
+                const float centerW = _centerPriority ? (0.5f + 0.5f * centerKey) : 1.0f;
+                _tilePriority[t] = area * coverageW * centerW;
                 _sortKeyC[t] = centerKey;
             };
 

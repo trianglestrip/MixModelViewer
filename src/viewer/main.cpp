@@ -1198,6 +1198,13 @@ void viewer::ViewerApp::run()
                         }
                     }
                     activeCostCap = std::min(activeCostCap, static_cast<double>(totalCost));
+                    // Floor: the cap must never ratchet the working set to
+                    // nothing. If the measured time stays above the shrink
+                    // threshold for reasons unrelated to active content
+                    // (present wait), repeated proportional cuts would drain
+                    // the scene to 0 (observed).
+                    activeCostCap = std::max(activeCostCap,
+                                             static_cast<double>(totalCost) * 0.10);
                     activeCostCap = std::max(activeCostCap, 1024.0);
                     scheduler->setActiveCostCap(static_cast<size_t>(activeCostCap));
                 }

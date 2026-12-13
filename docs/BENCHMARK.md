@@ -4944,8 +4944,21 @@ Fixes:
 | before | 52k 128k 65k 53k 120k 55k ... (swing 2.5x) |
 | after | 22,345 constant (swing 1.0x), 61 fps |
 
-Trade-off: the equilibrium now settles on fewer, more expensive tiles
-(~22k of 140k at 61 fps) instead of oscillating between 52k and 140k. The
-flicker is gone and the frame rate holds; raising the equilibrium is a
-separate tuning problem (the cost cap fills with high-area, high-cost tiles
-first). Gates 15/15.
+Trade-off: the equilibrium settles instead of oscillating. Follow-up
+problems found while verifying:
+
+1. **Cap ratchet to zero**: the measured GPU time can stay above the shrink
+   threshold for reasons unrelated to active content (present wait), so the
+   proportional cuts kept ratcheting the cap down until `active=0` (observed in
+   a long run). Fixed with a floor: the cap never drops below 10% of the
+   model's total cost.
+2. **Center of the view empty**: the projected-AABB area over-weights huge
+   peripheral boxes, so the working set filled with edge tiles. The center
+   factor now scales the priority (`0.5x` at the edge, `1.0x` at the center)
+   instead of only breaking ties.
+
+After both fixes (S1, windowed): a 30 s run holds `active = 77,641`
+constant (min = max over 29 samples) at 61 fps, and an 8 s run holds
+`active = 20,297`. The level differs between runs (the cap's starting point
+and the streaming ramp), but there is no flicker and no drain to zero.
+Gates 15/15.
