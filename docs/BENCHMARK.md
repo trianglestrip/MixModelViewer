@@ -4859,3 +4859,30 @@ throughput bound (section 133: resolution scaling does not move it and a depth
 prepass halves it). The reorder also costs a copy pass per rebuilt order, which
 is the small loss seen in the interior view. Reverted; `--validate --all-tiles`
 was double PASS while it existed (140,105 / 140,104).
+
+## 136. 2026-12-13: interaction-time degradation policy (user-sanctioned)
+
+The user has explicitly allowed showing less while the mouse is interacting
+(and multi-frame rendering) as the prerequisite for unbounded scenes. The
+resting image is unaffected: the existing interaction LOD proxy already only
+runs while the camera moves.
+
+Change: the interaction proxy threshold default goes from 2 px to 32 px
+(`--lod-proxy-px`, HUD slider). Instances below the threshold draw as 12-triangle
+AABB boxes during motion instead of their full mesh.
+
+Evidence (offscreen, `--motion-test`, 5 s, default scheduling):
+
+| model | 2 px (old default) | 32 px (new default) | 50 px |
+|---|---:|---:|---:|
+| S1_Combined | 8.25 ms / 121 fps | **2.72 ms / 368 fps** | 2.48 ms / 403 fps |
+| pipe_network_1m | 9.17 ms / 109 fps | **6.67 ms / 150 fps** | 6.49 ms / 154 fps |
+
+Render-scale does not help S1 (vertex-bound, section 133); the proxy does,
+because it cuts triangles instead of fragments. The freed GPU budget is what
+lets the activation cap grow in larger scenes.
+
+Not yet done from the same policy: frame-sliced rendering (render every other
+frame during interaction and reuse the last image), skipping SSAO/edges while
+interacting, and a dedicated flat-shaded proxy shader. Gates 15/15 (the static
+path is unchanged).

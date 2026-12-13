@@ -77,7 +77,13 @@ struct FeatureConfig
     float lodPx = 0.0f;
     // Interaction-only LOD proxy threshold in projected pixels (feature
     // LodProxyDegrade); 0 disables the degrade for the run.
-    float lodProxyPx = 2.0f;
+    // Interaction proxy threshold. Only active while the camera moves, so a
+    // large value is a "navigation shell" (one box per instance) that keeps
+    // huge scenes responsive; the resting image is always full detail.
+    // Measured on S1 motion: 2 px 8.25 ms, 50 px 2.48 ms, 200 px 2.41 ms;
+    // pipe_network_1m motion: 9.17 -> 6.49 ms. 32 px keeps small parts fully
+    // detailed while collapsing the bulk.
+    float lodProxyPx = 32.0f;
     std::size_t maxActive = 4000000;
     double targetFps = 60.0;
     std::size_t fixedBudget = 0; // non-zero pins the scheduler budget
