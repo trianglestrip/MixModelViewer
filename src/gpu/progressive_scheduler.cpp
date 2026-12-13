@@ -691,8 +691,13 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         // hard stop) - later tiles in priority order may be cheaper and fit.
         if (_activeCostCap > 0 && _activeCost + cost > _activeCostCap)
         {
-            if (countCapBlock && _hasViewProj && tile < _tilePriority.size() &&
-                _tilePriority[tile] > 0.0f)
+            // Only a *navigating* blocked tile should free room by evicting:
+            // during idle backfill the walk is deliberately trying to complete
+            // the model, and letting it evict on-screen tiles produced a
+            // 52k <-> 140k activation oscillation (evict to make room, then
+            // re-activate, forever).
+            if (countCapBlock && !_backfill && _hasViewProj &&
+                tile < _tilePriority.size() && _tilePriority[tile] > 0.0f)
                 _capBlockedOnScreen = true;
             return false;
         }
@@ -908,11 +913,20 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
     }
     if (_hasViewProj && overCap)
     {
+        // `_capBlockedOnScreen` only *arms* the reclaim pass: it must free one
+        // tile so the blocked one can activate, not stay true and drain the
+        // whole working set. Keeping it in the loop condition evicted down to
+        // ~37% of the cap every frame, and the next frame re-activated it -
+        // the visible flicker after the mouse stops (HUD active swung
+        // 52k <-> 130k every second while the cap stayed constant).
+        bool freedForBlocked = false;
+        const bool blockedOnEntry = _capBlockedOnScreen;
         for (size_t t = 0;
              t < _tileActivation.size() &&
              ((_maxActive > 0 && _activeInstances > _maxActive) ||
               (_activeCostCap > 0 &&
-               (_activeCost > _activeCostCap || _capBlockedOnScreen))) &&
+               (_activeCost > _activeCostCap ||
+                (blockedOnEntry && !freedForBlocked)))) &&
              _evictedLastUpdate < maxEvictionsPerUpdate;
              ++t)
         {
@@ -936,6 +950,7 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             if (t < _tileResidency.size()) _tileResidency[t] = 3; // Evictable
             ++_evictedLastUpdate;
             ++_evictedTotal;
+            freedForBlocked = true;
         }
         // Hard cap, or the frame-budget policy when the cost cap has been
         // lowered below the active set: if evicting every off-screen tile was
@@ -948,8 +963,13 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         if (((_hardMaxActive && _maxActive > 0) || capNeedsVisibleEviction) &&
             _evictCooldown.size() == _tileActivation.size())
         {
+            // Poping visible geometry is what the user sees: bound it to a few
+            // tiles per update (30-frame cooldown on each) instead of the
+            // 8192 emergency budget. The cap controller used to swing the
+            // active set 2.5x per second, which looked like flicker.
+            const size_t visibleBudget = 16;
             for (size_t k = _tileOrder.size();
-                 k-- > 0 && _evictedLastUpdate < maxEvictionsPerUpdate;)
+                 k-- > 0 && _evictedLastUpdate < visibleBudget;)
             {
                 if (_activeInstances <= _maxActive &&
                     !(_activeCostCap > 0 && _activeCost > _activeCostCap))

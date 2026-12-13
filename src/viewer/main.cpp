@@ -1138,7 +1138,16 @@ void viewer::ViewerApp::run()
                         const double capShrinkMs = targetMs * 0.98;
                         const double capGrowMs = targetMs * 0.90;
                         const size_t activeCost = scheduler->activeCost();
-                        if (controllerMs > capShrinkMs)
+                        // Debounce the shrink: the cap feeds back into the
+                        // measured draw time with a lag, and reacting to one
+                        // sample produced a 190k <-> 366k sawtooth (visible as
+                        // active swinging 52k <-> 128k). Require three
+                        // consecutive over-target samples.
+                        static int overTargetSamples = 0;
+                        static uint64_t growLockFrame = 0; // local frameIndex
+                        overTargetSamples = (controllerMs > capShrinkMs)
+                            ? overTargetSamples + 1 : 0;
+                        if (overTargetSamples >= 3)
                         {
                             // Over the target: freeze the cap at the current
                             // working set. The active geometry cannot be
@@ -1159,11 +1168,17 @@ void viewer::ViewerApp::run()
                             // --no-cap-evict-visible keep the old freeze (the
                             // cap never drops below the current working set).
                             const double floor = (capEvictVisible && activeCost > 0)
-                                ? std::max(sustainable, static_cast<double>(activeCost) * 0.94)
+                                ? std::max(sustainable, static_cast<double>(activeCost) * 0.75)
                                 : std::max(static_cast<double>(activeCost), sustainable);
                             activeCostCap = std::min(activeCostCap, floor);
+                            // Hold the new cap for a while: the measured GPU
+                            // time lags the activation by several frames, so
+                            // immediate regrowth overshoots into a 52k<->128k
+                            // oscillation.
+                            growLockFrame = frameIndex + 60;
                         }
-                        else if (controllerMs < capGrowMs)
+                        else if (controllerMs < capGrowMs &&
+                                 frameIndex > growLockFrame)
                         {
                             // Calibrated growth: scale the working set by the
                             // measured headroom ratio instead of a fixed 3%
@@ -1173,10 +1188,13 @@ void viewer::ViewerApp::run()
                             const double sustainable = activeCost > 0
                                 ? static_cast<double>(activeCost) * ratio
                                 : static_cast<double>(activeCostCap);
+                            // Slower growth (2-5% per step instead of 3-25%):
+                            // the fast regrowth was the other half of the
+                            // sawtooth.
                             activeCostCap = std::clamp(
                                 sustainable,
-                                static_cast<double>(activeCostCap) * 1.03,
-                                static_cast<double>(activeCostCap) * 1.25);
+                                static_cast<double>(activeCostCap) * 1.02,
+                                static_cast<double>(activeCostCap) * 1.05);
                         }
                     }
                     activeCostCap = std::min(activeCostCap, static_cast<double>(totalCost));

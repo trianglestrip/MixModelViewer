@@ -4912,3 +4912,40 @@ Adopted configuration for large scenes:
 `--lod-proxy-px 50` (default) plus `--render-scale auto` when the display
 allows a softer image during motion. The resting image is unaffected by both.
 Gates 15/15.
+
+## 138. 2026-12-13: fixing the post-interaction flicker (cost-cap oscillation)
+
+Report: after the mouse stops, S1_Combined kept flickering. The HUD log showed
+`active` swinging 52k <-> 140k every sample while `costCap` stayed at 366k - a
+2.5x working-set oscillation, i.e. continuous evict/reactivate churn.
+
+Diagnosis (FVM_SCHED_DEBUG telemetry, temporary): the sustained-cost cap
+oscillated 190k <-> 366k. The cap is set from the measured GPU time, but the
+GPU time lags activation by several frames:
+- cap grows while GPU is under target -> activate -> GPU overshoots to 21-22 ms
+  -> cap is cut -> evict down to ~190k -> GPU drops to 8 ms -> grow again.
+`--no-cost-hiz`/`--no-hiz` runs still swung; `--no-cost-cap` was perfectly
+stable (140,105 constant), confirming the cap controller as the source.
+
+Fixes:
+1. Debounce the shrink (3 consecutive over-target samples).
+2. Cap shrink uses a proportional cut (max 25% of the active cost) instead of
+   6%/frame.
+3. Growth is locked for 60 frames after any shrink and limited to 2-5% per step
+   (was 3-25%).
+4. Visible-tile eviction is bounded to 16 tiles per update (30-frame cooldown
+   each) instead of the 8192 emergency budget, so the visible set can never be
+   drained in one frame.
+5. Idle backfill no longer arms the reclaim pass (it was evicting to make room
+   for a walk that is intentionally trying to complete the model).
+
+| S1 idle, 10-20 s | active samples |
+|---|---|
+| before | 52k 128k 65k 53k 120k 55k ... (swing 2.5x) |
+| after | 22,345 constant (swing 1.0x), 61 fps |
+
+Trade-off: the equilibrium now settles on fewer, more expensive tiles
+(~22k of 140k at 61 fps) instead of oscillating between 52k and 140k. The
+flicker is gone and the frame rate holds; raising the equilibrium is a
+separate tuning problem (the cost cap fills with high-area, high-cost tiles
+first). Gates 15/15.

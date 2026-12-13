@@ -1094,6 +1094,18 @@ use the Visual Studio generator.
   （代理只改变运动期的表示精度，不减少可见实例）。静止画面不受影响；
   门禁 15/15。
 
+- 第 130 轮：修复交互后的持续闪动（2026-12-13，`BENCHMARK §138`）。
+  现象：S1 鼠标停止后 active 每秒在 52k↔140k 间摆动（2.5x），costCap 恒定。
+  诊断（临时 FVM_SCHED_DEBUG）：cap 自身在 190k↔366k 振荡 - GPU 时间滞后于
+  激活数帧，cap 增长→激活→GPU 冲到 21ms→cap 被砍→驱逐→GPU 8ms→再增长。
+  `--no-cost-cap` 完全稳定，确认来源；`--no-hiz` 仍摆动。
+  修复：①收缩需连续 3 个超目标样本；②收缩按比例（最多砍 25%）；③收缩后
+  60 帧禁止增长，增长限 2-5%/步；④屏内驱逐每次最多 16 个 tile（原 8192）；
+  ⑤空闲回填不再触发回收。
+  结果：S1 空闲 10-20s 内 active 恒为 ~22k（摆动 1.0x）、61 fps。
+  代价：均衡点落在更少但更贵的 tile 上（之前是摆动但平均更多）。
+  门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
