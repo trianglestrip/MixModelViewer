@@ -5035,3 +5035,24 @@ It can show 2-3x more of S1 at 60 fps, but it is not yet reliable: the
 convergence depends on the startup transient and one run had a frame drop to
 33.7 fps. It stays opt-in (`--instance-cap-auto`) until the shrink response is
 made deterministic; the cost-cap controller remains the default.
+
+### Stabilized controller (fixed 2 s window, deterministic steps)
+
+The controller now samples the p90 frame time over a fixed **2 s** window
+(a frame-count window changes meaning with fps) and makes one deterministic
+step per 500 ms: -15% above 1.10x target, +3% below 1.02x. Starts at
+`maxActive` (optimistic) and converges down.
+
+Windowed, 30 s, two runs each:
+
+| model | cost-cap default | instance-cap (stabilized) |
+|---|---|---|
+| S1_Combined | 38,729 (61 fps) | **113,481 / 105,289 (fps min 59.4 / 60.0)** |
+| pipe_network_1m | 1,067,360 | 1,077,600 / 778,240 (60.9-61) |
+| stress_310k | 310,000 | 310,000 / 287,472 (60.9-61) |
+
+S1 now holds ~60 fps while showing 75-81% of the model (was 28%). It stays
+opt-in (`--instance-cap-auto`): as a default it changes the progressive
+activation timing and therefore the recorded frame-hash baseline
+(`0x38b05ac9dc80f813` -> `0x2f88a210eb70b5ab` on the hash gate), which needs a
+documented baseline refresh first. Gates 15/15 with the default unchanged.

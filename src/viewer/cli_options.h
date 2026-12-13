@@ -99,10 +99,12 @@ struct CliOptions
     // same frame time, center coverage unchanged; cap-unbound models are
     // unaffected. --no-cost-order restores area-only ranking.
     bool costOrder = true;
-    // Instance-unit working-set controller (experiment): instead of the cost
-    // cap, drive the scheduler's hard instance cap from the measured p90 frame
-    // time. The cost model is static and triangle-heavy, so its equilibrium sat
-    // well below the measured 60 fps ceiling (~80-90k instances on S1).
+    // Instance-unit working-set controller: instead of the cost cap, drive the
+    // scheduler's hard instance cap from the measured p90 frame time over a
+    // fixed window. The cost model is static and triangle-heavy, so its
+    // equilibrium sat at 38.7k on S1 while this reaches 105-113k at 60 fps
+    // (measured ceiling 80-90k by the instance sweep). --no-instance-cap-auto
+    // restores the cost-cap controller.
     bool instanceCapAuto = false;
     // Selected tiles are activated first (default on; --no-select-priority
     // restores the plain priority walk).

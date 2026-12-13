@@ -1132,6 +1132,15 @@ use the Visual Studio generator.
   （avg 60.6-61.1 fps），但有一次只稳定在 35.7k 且最低 33.7 fps；1M
   870k-1.08M；310k 全量。可变性来自启动瞬态，故保持 opt-in。
 
+- 第 134 轮：实例控制器稳定化（opt-in，2026-12-13，`BENCHMARK §140`）。
+  固定 2 s 窗口（而非帧数窗口）、每 500 ms 一次确定性步进（>1.10× 目标 −15%，
+  <1.02× +3%）、从 maxActive 乐观起步。窗口 30s ×2 实测：S1 **113,481 /
+  105,289**（最低 fps 59.4 / 60.0），1M 1.08M / 778k，310k 310k / 287k，
+  均 60.9–61 fps。相比 cost-cap 默认的 38,729（S1）提升约 3 倍。
+  仍保持 opt-in：作为默认会改变渐进激活时序，从而改变帧哈希基线
+  （`0x38b05ac9dc80f813` → `0x2f88a210eb70b5ab`），需先做一次有记录的基线刷新。
+  默认路径不变，门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.
