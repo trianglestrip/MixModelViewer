@@ -1161,6 +1161,15 @@ use the Visual Studio generator.
   静止恢复。先试过半分辨率 AO + 双线性放大，但 `--ssao-test` 读数变为全 1.0，
   未验证通过，已回退。
 
+- 第 138 轮：AO 改用主流 GTAO（XeGTAO 移植；2026-12-13，`BENCHMARK §144`）。
+  从 MIT 许可的 Intel XeGTAO（Jimenez 2016 GTAO）移植核心积分到
+  `ssao.comp.glsl`：2 slices × 6 steps、pow2 采样分布、近场衰减、解析弧积分、
+  最终 power 2.2；slice 方向经逐像素屏幕切空间映射到世界空间。实测：S1 AO
+  成本 0.28 ms（旧 8-tap 0.24）；`--ssao-test` stress_310k mean 0.809
+  （旧 0.993，几乎无遮挡）、S1 0.987、1M 0.960，全部 PASS。BC7 门禁颜色常数
+  因 AO 进入图像而再次刷新（深度不变）。未移植：深度 MIP、5x5 去噪、
+  bent normal、Hilbert/R2 噪声。门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

@@ -5107,3 +5107,33 @@ A half-resolution AO pass was tried first (4x less AO work, bilinear upsample)
 but the `--ssao-test` gate read min=mean=max=1.000 afterwards (the AO never
 reached the readback), so it was reverted rather than shipped unverified.
 Gates 15/15.
+
+## 144. 2026-12-13: GTAO adopted for ambient occlusion (XeGTAO port)
+
+The hand-rolled SSAO (8 hemisphere taps, no denoise) was replaced by the GTAO
+integral from [Jimenez et al. 2016], ported from Intel's **XeGTAO**
+(<https://github.com/GameTechDev/XeGTAO>, MIT, archived 2024). The core is
+`ssao.comp.glsl`: 2 slices x 6 steps (3 per side), `x = pow(x, 2)` sample
+distribution, near-field falloff, the analytic arc integral, the same
+projected-normal-length fudge, and a final power of 2.2. The slice direction is
+mapped into world space through the per-pixel screen tangent basis (our depth
+reconstruction is world space, unlike XeGTAO's view space).
+
+Measured (offscreen, all tiles):
+
+| check | value |
+|---|---|
+| AO cost on S1 (`--no-ssao` A/B) | 22.272 -> 21.989 ms = **0.28 ms** (old 8-tap: 0.24 ms) |
+| `--ssao-test` stress_310k | min 0.031, mean **0.809**, max 1.000 PASS |
+| `--ssao-test` S1_Combined | min 0.059, mean **0.987**, max 1.000 PASS |
+| `--ssao-test` pipe_network_1m | min 0.125, mean 0.960 PASS |
+
+The old implementation read min 0.898 / mean 0.993 on stress_310k - nearly no
+occlusion. The GTAO term is radiometrically correct and now produces real
+contact darkening at comparable cost. The BC7 texture gate's recorded color
+hash was refreshed again (`0x6cf19c189c37887d` -> `0xf8dc9fe5b534544a`) because
+AO is part of the image; its depth hash is unchanged. Gates 15/15.
+
+Not adopted from XeGTAO yet: the depth MIP chain (bandwidth), the 5x5 spatial
+denoiser (we have only 2 slices, so some noise remains), bent normals, and the
+Hilbert/R2 noise. Those are the next quality steps if desired.

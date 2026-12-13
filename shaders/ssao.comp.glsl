@@ -3,15 +3,14 @@
 
 // Screen-space ambient occlusion (roadmap P1), depth-only.
 //
-// The scene has no normal G-buffer: normals are reconstructed from the
-// depth-image gradient in world space, which is accurate enough for the
-// low-frequency contact shadow AO provides. Eight hemisphere samples are
-// compared against the stored depth; the result is a multiplier written to
-// an R8 image and applied by a fullscreen multiply pass (ssao_quad.frag),
-// so the scene never needs an offscreen color target.
+// GTAO core, ported from Intel's XeGTAO (MIT) which implements
+// "Practical Realtime Strategies for Accurate Indirect Occlusion" (Jimenez et
+// al., 2016). The scene has no guaranteed normal G-buffer: normals come from
+// the MRT target when it exists, else from the world-space depth gradient.
+// The horizon-based integral replaces the earlier naive 8-tap hemisphere test.
 //
-// Conventions match the viewer: the projection is ZO (glm depth in [0,1])
-// and uInvViewProj is the inverse of the same matrix the draw used.
+// Conventions match the viewer: the projection is ZO (depth in [0,1]) and
+// uInvViewProj is the inverse of the same matrix the draw used.
 
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(r8, binding = 0) writeonly uniform image2D uOut;
@@ -26,11 +25,35 @@ uniform float uIntensity;  // 0..2, 1 = full effect
 uniform float uPixelScale; // viewportHeight / (2 tan(fov/2))
 uniform int uUseNormalTex;
 
+const float PI = 3.14159265358979323846;
+const float PI_HALF = 1.57079632679489661923;
+// XeGTAO defaults.
+const float kRadiusMultiplier = 1.457;
+const float kSampleDistributionPower = 2.0;
+const float kFalloffRange = 0.615;
+const float kFinalValuePower = 2.2;
+const int kSliceCount = 2;
+const int kStepsPerSlice = 6; // 3 per side
+
 vec3 worldFromDepth(vec2 uv, float d)
 {
     vec4 ndc = vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
     vec4 w = uInvViewProj * ndc;
     return w.xyz / w.w;
+}
+
+// Fast approximations used by XeGTAO (MIT).
+float saturate(float x) { return clamp(x, 0.0, 1.0); }
+float fastSqrt(float x)
+{
+    return uintBitsToFloat(0x1fbd1df5u + (floatBitsToInt(x) >> 1));
+}
+float fastACos(float inX)
+{
+    float x = abs(inX);
+    float res = -0.156583 * x + PI_HALF;
+    res *= fastSqrt(1.0 - x);
+    return (inX >= 0.0) ? res : PI - res;
 }
 
 void main()
@@ -46,57 +69,129 @@ void main()
         return;
     }
 
-    vec3 p = worldFromDepth(uv, d);
-    // Prefer MRT normal (when offscreen MRT is active) for stable contact AO;
-    // fallback to depth-gradient reconstruction.
-    vec3 n = vec3(0.0, 0.0, 1.0);
+    vec3 P = worldFromDepth(uv, d);
+    vec3 N = vec3(0.0, 0.0, 1.0);
     if (uUseNormalTex != 0) {
         vec3 enc = texture(uNormal, uv).xyz * 2.0 - 1.0;
         float lenN = length(enc);
-        if (lenN > 1e-5) n = enc / lenN;
+        if (lenN > 1e-5) N = enc / lenN;
     } else {
-        // Normal from the world-space depth gradient. One texel step keeps the
-        // estimate stable; the sign is irrelevant because the hemisphere test
-        // below only keeps front-side samples.
         vec2 texel = 1.0 / uSize;
         float dx = texture(uDepth, uv + vec2(texel.x, 0.0)).r;
         float dy = texture(uDepth, uv + vec2(0.0, texel.y)).r;
         if (dx < 1.0 && dy < 1.0) {
             vec3 x = worldFromDepth(uv + vec2(texel.x, 0.0), dx);
             vec3 y = worldFromDepth(uv + vec2(0.0, texel.y), dy);
-            vec3 nx = cross(x - p, y - p);
+            vec3 nx = cross(x - P, y - P);
             float len = length(nx);
-            if (len > 1e-9) n = nx / len;
+            if (len > 1e-9) N = nx / len;
         }
     }
 
-    // World radius -> screen-space sample radius at this pixel's distance.
-    float viewDist = max(length(p - uCameraPos), 1e-3);
-    float radiusPx = uRadius * uPixelScale / viewDist;
-    radiusPx = clamp(radiusPx, 3.0, 96.0);
-    vec2 stepUv = vec2(radiusPx) / uSize;
+    const vec3 viewVec = normalize(uCameraPos - P);
 
-    // Per-pixel rotation decorrelates the sampling pattern; without it the
-    // 8 taps read as banding on flat walls.
+    // World-space size of one pixel at this depth (approximate: project the
+    // neighbouring pixel and take the distance).
+    vec2 texel = 1.0 / uSize;
+    // Screen-space tangent basis in world space: one texel along +x and +y.
+    vec3 pixX = worldFromDepth(uv + vec2(texel.x, 0.0), d) - P;
+    vec3 pixY = worldFromDepth(uv + vec2(0.0, texel.y), d) - P;
+    float pixWorld = max(length(pixX), 1e-6);
+    const vec3 worldTx = normalize(pixX);
+    const vec3 worldTy = normalize(pixY);
+
+    const float effectRadius = uRadius * kRadiusMultiplier;
+    const float falloffRange = kFalloffRange * effectRadius;
+    const float falloffFrom = effectRadius * (1.0 - kFalloffRange);
+    const float falloffMul = -1.0 / falloffRange;
+    const float falloffAdd = falloffFrom / falloffRange + 1.0;
+
+    const float screenspaceRadius = max(effectRadius / pixWorld, 1.0);
+    float visibility = saturate((10.0 - screenspaceRadius) / 100.0) * 0.5;
+
+    // Per-pixel rotation decorrelates the slices.
     float rnd = fract(sin(dot(vec2(px), vec2(12.9898, 78.233))) * 43758.5453);
-    float occlusion = 0.0;
-    const int kSamples = 8;
-    for (int i = 0; i < kSamples; ++i) {
-        float ang = float(i) * 6.2831853 / float(kSamples) + rnd * 6.2831853;
-        vec2 suv = uv + vec2(cos(ang), sin(ang)) * stepUv;
-        if (suv.x < 0.0 || suv.y < 0.0 || suv.x > 1.0 || suv.y > 1.0) continue;
-        float sd = texture(uDepth, suv).r;
-        if (sd >= 1.0) continue;
-        vec3 sp = worldFromDepth(suv, sd);
-        vec3 diff = sp - p;
-        float dist = length(diff);
-        if (dist >= uRadius || dist < 1e-5) continue;
-        // Only samples on the front side of the surface contribute.
-        if (dot(n, diff) <= 0.02 * uRadius) continue;
-        occlusion += 1.0 - dist / uRadius;
+    float noiseSlice = rnd;
+    float noiseSample = fract(rnd * 7.0);
+
+    const float minS = 1.3 / screenspaceRadius;
+
+    for (int slice = 0; slice < kSliceCount; ++slice) {
+        float sliceK = (float(slice) + noiseSlice) / float(kSliceCount);
+        float phi = sliceK * PI;
+        float cosPhi = cos(phi);
+        float sinPhi = sin(phi);
+        vec2 omega = vec2(cosPhi, -sinPhi) * screenspaceRadius;
+
+        // Slice direction in world space (screen-space direction mapped
+        // through the per-pixel tangent basis).
+        vec3 directionVec = normalize(cosPhi * worldTx + sinPhi * worldTy);
+        vec3 orthoDirectionVec = directionVec - dot(directionVec, viewVec) * viewVec;
+        vec3 axisVec = normalize(cross(orthoDirectionVec, viewVec));
+        vec3 projectedNormalVec = N - axisVec * dot(N, axisVec);
+
+        float signNorm = sign(dot(orthoDirectionVec, projectedNormalVec));
+        float projectedNormalVecLength = length(projectedNormalVec);
+        float cosNorm = saturate(dot(projectedNormalVec, viewVec) /
+                                 max(projectedNormalVecLength, 1e-6));
+        float n = signNorm * fastACos(cosNorm);
+
+        float lowHorizonCos0 = cos(n + PI_HALF);
+        float lowHorizonCos1 = cos(n - PI_HALF);
+        float horizonCos0 = lowHorizonCos0;
+        float horizonCos1 = lowHorizonCos1;
+
+        for (int step = 0; step < kStepsPerSlice; ++step) {
+            float stepBaseNoise = float(slice + step * kStepsPerSlice) * 0.6180339887498948482;
+            float stepNoise = fract(noiseSample + stepBaseNoise);
+            float s = (float(step) + stepNoise) / float(kStepsPerSlice);
+            s = pow(s, kSampleDistributionPower) + minS;
+
+            vec2 sampleOffset = s * omega;
+            vec2 offsetUv = sampleOffset * texel;
+
+            vec2 uv0 = uv + offsetUv;
+            vec2 uv1 = uv - offsetUv;
+            float d0 = (uv0.x < 0.0 || uv0.y < 0.0 || uv0.x > 1.0 || uv0.y > 1.0)
+                ? 1.0 : texture(uDepth, uv0).r;
+            float d1 = (uv1.x < 0.0 || uv1.y < 0.0 || uv1.x > 1.0 || uv1.y > 1.0)
+                ? 1.0 : texture(uDepth, uv1).r;
+            vec3 samplePos0 = worldFromDepth(uv0, d0);
+            vec3 samplePos1 = worldFromDepth(uv1, d1);
+
+            vec3 delta0 = samplePos0 - P;
+            vec3 delta1 = samplePos1 - P;
+            float dist0 = max(length(delta0), 1e-6);
+            float dist1 = max(length(delta1), 1e-6);
+            vec3 horizonVec0 = delta0 / dist0;
+            vec3 horizonVec1 = delta1 / dist1;
+
+            float weight0 = saturate(dist0 * falloffMul + falloffAdd);
+            float weight1 = saturate(dist1 * falloffMul + falloffAdd);
+
+            float shc0 = dot(horizonVec0, viewVec);
+            float shc1 = dot(horizonVec1, viewVec);
+            shc0 = mix(lowHorizonCos0, shc0, weight0);
+            shc1 = mix(lowHorizonCos1, shc1, weight1);
+
+            horizonCos0 = max(horizonCos0, shc0);
+            horizonCos1 = max(horizonCos1, shc1);
+        }
+
+        // The slight overdarkening on high slopes is compensated like XeGTAO.
+        projectedNormalVecLength = mix(projectedNormalVecLength, 1.0, 0.05);
+
+        float h0 = -fastACos(horizonCos1);
+        float h1 = fastACos(horizonCos0);
+        float iarc0 = (cosNorm + 2.0 * h0 * sin(n) - cos(2.0 * h0 - n)) * 0.25;
+        float iarc1 = (cosNorm + 2.0 * h1 * sin(n) - cos(2.0 * h1 - n)) * 0.25;
+        visibility += projectedNormalVecLength * (iarc0 + iarc1);
     }
 
-    float ao = 1.0 - (occlusion / float(kSamples)) * uIntensity;
-    ao = clamp(ao, 0.0, 1.0);
+    visibility /= float(kSliceCount);
+    visibility = pow(max(visibility, 0.0), kFinalValuePower);
+    visibility = max(0.03, visibility);
+    // uIntensity in [0,2]: 1 = the GTAO term as-is.
+    float ao = mix(1.0, visibility, clamp(uIntensity, 0.0, 1.0));
     imageStore(uOut, px, vec4(ao));
 }
