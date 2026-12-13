@@ -5056,3 +5056,24 @@ opt-in (`--instance-cap-auto`): as a default it changes the progressive
 activation timing and therefore the recorded frame-hash baseline
 (`0x38b05ac9dc80f813` -> `0x2f88a210eb70b5ab` on the hash gate), which needs a
 documented baseline refresh first. Gates 15/15 with the default unchanged.
+
+## 141. 2026-12-13: instance-cap controller becomes the default; baseline refresh
+
+`--instance-cap-auto` is now the default (`--no-instance-cap-auto` restores the
+cost-cap controller). Rationale: the objective is to activate as much visible
+content as possible at 60 FPS, and the instance-unit controller does that with
+measured headroom (section 140):
+
+| model | windowed, 15 s | active | fps min / avg |
+|---|---|---:|---|
+| S1_Combined | default now | 72,521 | 61.0 / 61.0 |
+| pipe_network_1m | default now | 1,077,600 | 60.9 / 61.0 |
+| stress_310k | default now | 310,000 | 60.9 / 61.0 |
+
+(30 s runs reached 105-113k on S1, section 140.)
+
+Baseline refresh: the progressive-activation timing changed, so the recorded
+frame hash moved `0x38b05ac9dc80f813` -> `0x2f88a210eb70b5ab` (the TAA gate's
+fixed-frame hash is unchanged). Every current-baseline reference (README,
+AGENTS 6.1, BENCHMARK_STANDARD, TODO_REMAINING, task.md) was updated; the
+historical sections keep their original values. Gates 15/15.

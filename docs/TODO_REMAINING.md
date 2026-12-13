@@ -1,6 +1,6 @@
 # TODO / Remaining (recorded 2026-12-07, updated 2026-12-08)
 
-Baseline (2026-12-12): `python tools/run_gates.py` = **11/11 PASS** (fixture gates SKIP when the generated assets are absent); frame-hash `0x38b05ac9dc80f813` (stress_310k, offscreen default path; TAA/SSAO/IBL default on). Local GPU is an RTX 2060 SUPER, so the MX550 tables in BENCHMARK §86 are historical. Current model set / benchmark snapshot: BENCHMARK §95.
+Baseline (2026-12-13): `python tools/run_gates.py` = **15/15 PASS** (fixture gates SKIP when the generated assets are absent); frame-hash `0x2f88a210eb70b5ab` (stress_310k, offscreen default path; TAA/SSAO/IBL default on; instance-cap controller default). Local GPU is an RTX 2060 SUPER, so the MX550 tables in BENCHMARK §86 are historical. Current model set / benchmark snapshot: BENCHMARK §95.
 
 调度相关的现状与对照 Navisworks 见 `docs/SCHEDULING.md`（本文件仅保留条目式 TODO）。
 

@@ -1,8 +1,9 @@
 # task.md - 调度/功能任务记录（节选）
 
 > 以 60fps 稳定为前提；验证以 gates/hash 为准；C++ 改动后需真实编译 Release。
-> 基线（2026-12-11 拉取 origin/main 18 个提交后）：`python tools/run_gates.py` = 10/10 PASS，
-> frame-hash `0x38b05ac9dc80f813`（stress_310k，offscreen 默认路径；TAA/SSAO 已默认开启）。
+> 基线（2026-12-13）：`python tools/run_gates.py` = 15/15 PASS，
+> frame-hash `0x2f88a210eb70b5ab`（stress_310k，offscreen 默认路径；TAA/SSAO 已默认开启，
+> 实例上限控制器已默认）。
 > 调度说明见 `docs/SCHEDULING.md`（含对照 Navisworks 与代码级分析）。
 
 ## 0) 同步状态（2026-12-11）
@@ -37,8 +38,10 @@
 ## 验证记录（保留历史示例）
 - 2026-12-12：大资产 VRAM cap 验证 + auto-slab 计费/防 thrash 修正（`docs/BENCHMARK.md` §94）。
 - 2026-12-12：策略 B 帧预算可见驱逐（S1 窗口 60.1–60.4 fps）+ cap-rotate 门禁（§96）；门禁 11/11 PASS。
+- 2026-12-13：实例上限控制器转为默认（S1 窗口约 105k 内容 @60fps，`BENCHMARK §140`），
+  帧哈希基线刷新为 `0x2f88a210eb70b5ab`；门禁 15/15 PASS。
 - 2026-12-11（拉取后）：`cmake --build F:/MixModelViewer/build --config Release` 通过；
-  `python tools/run_gates.py` => 10/10 PASS，frame-hash `0x38b05ac9dc80f813`；
+  `python tools/run_gates.py` => 10/10 PASS（当时基线）；
   纹理门禁 ext/emb/raw 颜色哈希一致 `0xf739266a87724b7b`。
 - 2026-12-07：曾执行 `cmake --build ... --config Release`（本机路径）与 `python tools/run_gates.py` => 7/7 passed，frame-hash `0xbd2e4a53a1eed5a6`（历史基线，已被 TAA/SSAO 默认开启替换）。
 - 示例：`fvm_viewer.exe assets/output/stress_310k.fvm --benchmark 2 --all-tiles --no-hud --geom-residency-test` 历史记录出现 `geom-residency PASS`、约 60.5 fps（以 `docs/BENCHMARK.md` 当日条目为准）。

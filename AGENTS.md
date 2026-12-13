@@ -141,8 +141,8 @@ use the Visual Studio generator.
   纹理/材质管线（第 67/80 轮 + zlib 压缩 §92）、排序透明（第 42/65 轮）、
   雾与剖切（第 66 轮）、IBL/镜面 AA（第 90/91 轮）、场景图显式
   `node_chain` 层次 + 子树 S/H/Iso（TODO (4)）。
-- 当前基线（2026-12-12）：门禁 **11/11 PASS**，frame-hash
-  `0x38b05ac9dc80f813`（stress_310k，offscreen 默认路径）；本机 GPU 为
+- 当前基线（2026-12-13）：门禁 **15/15 PASS**，frame-hash
+  `0x2f88a210eb70b5ab`（stress_310k，offscreen 默认路径；实例上限控制器已默认）；本机 GPU 为
   RTX 2060 SUPER；模型集已按系列只保留最大模型（README）。
 - 开放差距（top）：纹理仅 base-color/UV0（无 ASTC，转换侧未做 BC 编码）；
   单几何内部 submesh 分片未做；场景图更丰富层级元数据；预测性 IO/out-of-core；
@@ -1140,6 +1140,14 @@ use the Visual Studio generator.
   仍保持 opt-in：作为默认会改变渐进激活时序，从而改变帧哈希基线
   （`0x38b05ac9dc80f813` → `0x2f88a210eb70b5ab`），需先做一次有记录的基线刷新。
   默认路径不变，门禁 15/15。
+
+- 第 135 轮：实例上限控制器转为默认 + 基线刷新（2026-12-13，
+  `BENCHMARK §141`）。`--instance-cap-auto` 默认开（`--no-instance-cap-auto`
+  回退 cost-cap）。窗口 15s 复测：S1 72,521（61 fps，30s 可达 105–113k）、
+  1M 1,077,600（61）、310k 310,000（61）。帧哈希基线
+  `0x38b05ac9dc80f813` → `0x2f88a210eb70b5ab`（TAA 固定帧门禁不变），
+  README/AGENTS 6.1/BENCHMARK_STANDARD/TODO_REMAINING/task.md 的当前基线引用
+  已同步，历史章节保留原值。门禁 15/15。
 
 ## 7. Git workflow
 

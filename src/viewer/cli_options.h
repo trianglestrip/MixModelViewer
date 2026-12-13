@@ -105,7 +105,7 @@ struct CliOptions
     // equilibrium sat at 38.7k on S1 while this reaches 105-113k at 60 fps
     // (measured ceiling 80-90k by the instance sweep). --no-instance-cap-auto
     // restores the cost-cap controller.
-    bool instanceCapAuto = false;
+    bool instanceCapAuto = true;
     // Selected tiles are activated first (default on; --no-select-priority
     // restores the plain priority walk).
     bool selectPriority = true;

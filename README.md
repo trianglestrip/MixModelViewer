@@ -2,8 +2,8 @@
 
 GPU-driven viewer for converted `.fvm` models (OpenSceneGraph + OpenGL 4.6). See `AGENTS.md` for build/run and `docs/` for architecture/benchmark/roadmap.
 
-> **当前状态（2026-12-12）**：`python tools/run_gates.py` = **11/11 PASS**，
-> frame-hash `0x38b05ac9dc80f813`（stress_310k，offscreen 默认路径）。
+> **当前状态（2026-12-13）**：`python tools/run_gates.py` = **15/15 PASS**，
+> frame-hash `0x2f88a210eb70b5ab`（stress_310k，offscreen 默认路径；实例上限控制器已默认）。
 > 默认开启：TAA / SSAO / IBL / cost-budget / alpha-blend；Edges/MSAA 默认关。
 > 本机 GL renderer = NVIDIA RTX 2060 SUPER。当前模型集与 benchmark 快照见
 > `docs/BENCHMARK.md §95`，测试资产已按系列只保留最大模型。
