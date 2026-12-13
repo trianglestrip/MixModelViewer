@@ -968,7 +968,8 @@ void viewer::ViewerApp::run()
         // window changes meaning with fps), one deterministic step per
         // 500 ms: -15% above 1.10x target, +3% below 1.02x. Starts at
         // maxActive (optimistic) and converges down.
-        if (instanceCapAuto && scheduler)
+        // --all-tiles is the full-activation reference: never override it.
+        if (instanceCapAuto && scheduler && !allTiles)
         {
             static std::vector<double> samples;
             static std::vector<double> stamps;

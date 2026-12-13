@@ -1149,6 +1149,13 @@ use the Visual Studio generator.
   README/AGENTS 6.1/BENCHMARK_STANDARD/TODO_REMAINING/task.md 的当前基线引用
   已同步，历史章节保留原值。门禁 15/15。
 
+- 第 136 轮：修复 `--all-tiles` 被实例控制器覆盖（2026-12-13，
+  `BENCHMARK §142`）。`--all-tiles` 是“全量参考”，但实例控制器仍每帧改写
+  maxActive，导致参考模式只激活约 74.5k/140k。现在 allTiles 时跳过控制器：
+  `--all-tiles` 恢复 140,105；默认仍 72,521。另用 id-buffer 5x3 网格核对：
+  默认视角没有任何“参考有内容而默认为空”的格子（总和 503 vs 502），
+  即缺失的是同一区域内的实例数量，而非大块区域。门禁 15/15。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

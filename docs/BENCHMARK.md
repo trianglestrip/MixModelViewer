@@ -5077,3 +5077,20 @@ frame hash moved `0x38b05ac9dc80f813` -> `0x2f88a210eb70b5ab` (the TAA gate's
 fixed-frame hash is unchanged). Every current-baseline reference (README,
 AGENTS 6.1, BENCHMARK_STANDARD, TODO_REMAINING, task.md) was updated; the
 historical sections keep their original values. Gates 15/15.
+
+## 142. 2026-12-13: --all-tiles must stay the full reference
+
+The instance-cap controller overrode the scheduler's cap even in `--all-tiles`
+mode, so the "full activation reference" silently ran at ~74.5k of 140,105
+instances on S1 (the controller shrank the cap because full content misses
+60 fps). Fixed: the controller block is skipped when `--allTiles` is set.
+
+| S1 command | before | after |
+|---|---|---|
+| `--all-tiles` active | 74,569 | **140,105** |
+| default active | 72,521 | 72,521 |
+
+Also verified with the id-buffer grid (5x3 cells, `--box-select-test`): no
+cell is empty in the default view that is non-empty in the reference
+(sum 503 vs 502 instances) - the default keeps the same visible regions, it
+just draws fewer instances inside them. Gates 15/15.
