@@ -837,6 +837,11 @@ void viewer::ViewerApp::run()
                     features.is(viewer::Feature::LodProxyDegrade) && interactingNow
                         ? features.lodProxyPx
                         : 0.0f);
+                // SSAO is a subtle effect on a moving image: skip it while the
+                // camera is interacting (the policy allows degrading during
+                // motion) and restore it as soon as the motion stops.
+                pipeline->setSsaoEnabled(features.is(viewer::Feature::Ssao) &&
+                                          !interactingNow);
             }
             // Hi-Z tile-visibility readback (PARITY_ROADMAP 8.2 P0, round
             // 26): feed the freshest completed GPU mask to the scheduler as

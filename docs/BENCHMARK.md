@@ -5094,3 +5094,16 @@ Also verified with the id-buffer grid (5x3 cells, `--box-select-test`): no
 cell is empty in the default view that is non-empty in the reference
 (sum 503 vs 502 instances) - the default keeps the same visible regions, it
 just draws fewer instances inside them. Gates 15/15.
+
+## 143. 2026-12-13: SSAO skipped while interacting
+
+Measured SSAO cost: S1 13.677 -> 13.436 ms (-0.24 ms), 1M 14.247 -> 13.770 ms
+(-0.48 ms) with `--no-ssao` (offscreen, all tiles). Since the user allows
+degrading during interaction, SSAO is now disabled while the camera is
+interacting (`setSsaoEnabled(features.Ssao && !interactingNow)`) and restored
+when motion stops - the resting image keeps AO.
+
+A half-resolution AO pass was tried first (4x less AO work, bilinear upsample)
+but the `--ssao-test` gate read min=mean=max=1.000 afterwards (the AO never
+reached the readback), so it was reverted rather than shipped unverified.
+Gates 15/15.
