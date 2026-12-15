@@ -2,11 +2,12 @@
 
 GPU-driven viewer for converted `.fvm` models (OpenSceneGraph + OpenGL 4.6). See `AGENTS.md` for build/run and `docs/` for architecture/benchmark/roadmap.
 
-> **当前状态（2026-12-14 实测）**：`python tools/run_gates.py` = **20/20 PASS**
+> **当前状态（2026-12-15 实测）**：`python tools/run_gates.py` = **24/24 PASS**
 > （另 2 项因资产缺失 SKIP），frame-hash `0x38b05ac9dc80f813`（stress_310k，offscreen
 > `--all-tiles` 路径）。BENCHMARK §141 记录的 `0x2f88a210eb70b5ab` 已失效：§142 修好
 > `--all-tiles` 不再被实例上限控制器覆盖后，门禁回到全量激活路径。
-> 默认开启：TAA / SSAO / IBL / cost-budget / alpha-blend；Edges/MSAA 默认关。
+> 默认开启：TAA / SSAO / IBL（环境图 studio + 天空背景）/ cost-budget /
+> alpha-blend；Edges/MSAA 默认关。
 > 本机 GL renderer = NVIDIA MX550 2 GB（`bench/baseline_rtx2060s.json` 等 fps 表为上游
 > RTX 2060 SUPER 机器所测，本机不可复现）。当前 benchmark 快照见
 > `docs/BENCHMARK.md §95`。
@@ -150,7 +151,8 @@ flowchart TD
 - `--no-hiz`：关闭 Hi-Z（也会关闭遮挡提示来源）。
 - `--lod-proxy-px <px>`：交互期小对象代理阈值（默认 50.0，`--no-lod-proxy` 关）。
 - `--env <studio|sunset|overcast|night|file.hdr>`：IBL 环境图（漫反射 SH +
-  split-sum 镜面 + 天空背景）；`--no-env-bg` 关闭天空只保留光照。默认 none。
+  split-sum 镜面 + 天空背景）；默认 `studio`，`--env none` 回退到旧的程序化
+  SH 环境光 + 纯色背景；`--no-env-bg` 关闭天空只保留光照。
 - `--no-taa` / `--no-ssao` / `--no-ibl`：关闭默认开启的 TAA、SSAO、IBL。
 - `--no-alpha-blend` / `--edges` / `--msaa`：透明、特征边、MSAA（后两者默认关）。
 - `--offscreen-targets` / `--depth-prepass` / `--mrt`：渲染目标与预处理链路（MRT 默认随 TAA 开）。

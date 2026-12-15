@@ -5333,9 +5333,12 @@ after header edits. The committed tree was verified with a clean rebuild.
 
 ## 151. 2026-12-15: environment IBL (several environment maps) and sky background
 
-Optional, off by default: `--env none` keeps the procedural-sky SH ambient and
-the solid clear color, and the default image is bit-identical (textured gates'
-constants and the BC7 color hash are unchanged). `--env <name>` enables:
+Optional environment IBL, on by default with the neutral **studio** preset:
+the default scene loads an IBL environment (diffuse SH + split-sum specular +
+sky background). `--env none` restores the previous procedural-sky SH ambient
+and the solid clear color, and that path is bit-identical (textured gates'
+constants and the BC7 color hash return to `0x6cf19c189c37887d`). `--env <name>`
+enables:
 
 | part | implementation |
 |---|---|
@@ -5352,8 +5355,8 @@ Evidence (MX550, offscreen, 3 s, `--all-tiles`):
 
 | preset | depth hash | color hash |
 |---|---|---|
-| none (default) | `0x38b05ac9dc80f813` | `0x4b31908c0e9dd5e7` |
-| studio | `0x38b05ac9dc80f813` | `0x76164ac5a0210b47` |
+| studio (default) | `0x38b05ac9dc80f813` | `0x76164ac5a0210b47` |
+| none (`--env none`) | `0x38b05ac9dc80f813` | `0x4b31908c0e9dd5e7` |
 | sunset | `0x38b05ac9dc80f813` | `0x641d1749e9c4257d` |
 | overcast | `0x38b05ac9dc80f813` | `0xd87ffee5a50ec762` |
 | night | `0x38b05ac9dc80f813` | `0x9cbd24358fe5e8c3` |
@@ -5367,12 +5370,13 @@ Evidence (MX550, offscreen, 3 s, `--all-tiles`):
   trades a little content for the extra fragment work); the all-tiles 310k
   runs drifted thermally (first run faster than all later runs), so they do
   not isolate the IBL cost.
-- Gates **23/23** (new: `env-ibl (studio/sunset)`,
+- Gates **24/24** (new: `env-ibl (studio/sunset)`, `env-default (studio)`,
   `env-background (sky vs solid)`, `validate env studio stress_310k.fvm`);
-  frame-hash `0x38b05ac9dc80f813` and the BC7 color constant
-  `0x6cf19c189c37887d` unchanged.
+  depth frame-hash `0x38b05ac9dc80f813` unchanged, the default (studio) BC7
+  color constant is `0x6d46fe4b460d7fa2` (`--env none` still
+  `0x6cf19c189c37887d`; textured baselines follow the default environment).
 
-Note: `env none` keeps the legacy ambient expression verbatim. Refactoring it
+Note: `--env none` keeps the legacy ambient expression verbatim. Refactoring it
 (temporarily) changed the textured color hashes through FP contraction even
-though the math was identical - the default path is hash-gated, so the
-env-off branch must not be algebraically reordered.
+though the math was identical - both paths are hash-gated, so the env-off
+branch must not be algebraically reordered.

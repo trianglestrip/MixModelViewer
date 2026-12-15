@@ -1,7 +1,7 @@
 # task.md - 调度/功能任务记录（节选）
 
 > 以 60fps 稳定为前提；验证以 gates/hash 为准；C++ 改动后需真实编译 Release。
-> 基线（2026-12-14 实测）：`python tools/run_gates.py` = 20/20 PASS（另 2 项资产缺失 SKIP），
+> 基线（2026-12-15 实测）：`python tools/run_gates.py` = 24/24 PASS（另 2 项资产缺失 SKIP），
 > frame-hash `0x38b05ac9dc80f813`（stress_310k，offscreen `--all-tiles` 路径；TAA/SSAO 已默认开启，
 > 实例上限控制器已默认）。BENCHMARK §141 的 `0x2f88a210eb70b5ab` 已被 §142 的 `--all-tiles` 修复取代。
 > 调度说明见 `docs/SCHEDULING.md`（含对照 Navisworks 与代码级分析）。

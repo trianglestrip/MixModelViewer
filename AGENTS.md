@@ -124,9 +124,10 @@ use the Visual Studio generator.
   LodProxyDegrade / Hud / Present / AlphaBlend / Ssao / Ibl / CostBudget = 开；
   LodClassification / Telemetry / FrameHash / LodProbe / BackfaceCulling /
   Edges / Msaa = 关（`--backface`、`--edges`、`--msaa` 显式开启）。
-  `CliOptions` 另默认 `taaEnabled=true`、`mrtEnabled=true`、`offscreenTargets=true`
-  （`--no-taa`/`--no-ssao`/`--no-ibl`/`--no-alpha-blend`/`--no-cost-budget` 回退；
-  TAA 开启时 MSAA 被禁用）。
+  `CliOptions` 另默认 `taaEnabled=true`、`mrtEnabled=true`、`offscreenTargets=true`、
+  `env="studio"`（IBL 环境图 + 天空背景；`--env none` 回退到旧的程序化 SH +
+  纯色背景；`--no-taa`/`--no-ssao`/`--no-ibl`/`--no-alpha-blend`/`--no-cost-budget`
+  回退；TAA 开启时 MSAA 被禁用）。
   参数默认：`lodProxyPx=50.0`、`maxActive=4,000,000`、`targetFps=60`、`lodPx=0`、
   `msaaSamples=8`、`ssaoRadius=0.6`。
 - 已落地 P0：PBR（GGX+ACES+gamma，aa8dd7a，轮次未标）、逐实例颜色（第 7 轮）、
@@ -141,7 +142,7 @@ use the Visual Studio generator.
   纹理/材质管线（第 67/80 轮 + zlib 压缩 §92）、排序透明（第 42/65 轮）、
   雾与剖切（第 66 轮）、IBL/镜面 AA（第 90/91 轮）、场景图显式
   `node_chain` 层次 + 子树 S/H/Iso（TODO (4)）。
-- 当前基线（2026-12-14 实测）：门禁 **20/20 PASS**（2 项资产缺失 SKIP），frame-hash
+- 当前基线（2026-12-15 实测）：门禁 **24/24 PASS**（2 项资产缺失 SKIP），frame-hash
   `0x38b05ac9dc80f813`（stress_310k，offscreen `--all-tiles` 路径）。BENCHMARK §141
   （AGENTS 第 135 轮）记录的 `0x2f88a210eb70b5ab` 已失效：§142（第 136 轮）修好
   `--all-tiles` 不再被实例上限控制器覆盖后，门禁回到全量激活路径，哈希复归
@@ -1257,7 +1258,8 @@ use the Visual Studio generator.
     1024×512 线性 HDR，z-up），另支持 Radiance `.hdr`（RGBE，扫描线 RLE 与
     flat 两种编码）任意等距柱状图；`--env <preset|file.hdr>`。
   - 漫反射：环境图在 CPU 投影为三阶 SH（π / 2π/3 / π/4 频带卷积，与原
-    程序化天空同约定），填入既有 `uSh`；`--env none`（默认）仍用原天空 SH。
+    程序化天空同约定），填入既有 `uSh`；默认场景加载 `--env studio`
+    （`--env none` 可回退到原天空 SH + 纯色背景）。
   - 镜面：`env_prefilter.comp.glsl` 生成 128² / 6 mip 的 GGX 预滤波 cubemap
     （48 样本，粗糙度 = level/(mips−1)），`env_brdf.comp.glsl` 生成 128²
     RG16F split-sum BRDF LUT（64 样本）；片元按材质粗糙度 `textureLod` +
@@ -1275,9 +1277,10 @@ use the Visual Studio generator.
     自建 64×32 `.hdr` 加载成功（color `0x60932e5604167a39`、深度不变）。
     成本：ferrari 3 s 配对 349→325 fps（p50 2.76→3.02 ms，+0.26 ms）；
     stress_310k 10 s 默认路径维持帧目标（控制器以内容换取片元成本）。
-    门禁新增 env-ibl / env-background / validate env 三项，共 **23/23 PASS**；
-    默认路径（env none）逐位不变（shader 保留原表达式，BC7 颜色常数
-    `0x6cf19c189c37887d` 与纹理基线未变）。
+    门禁新增 env-ibl / env-default / env-background / validate env 四项，共
+    **24/24 PASS**；默认（studio）深度哈希 `0x38b05ac9dc80f813` 不变，BC7
+    颜色常数更新为 `0x6d46fe4b460d7fa2`（`--env none` 时仍为
+    `0x6cf19c189c37887d`，纹理基线 `0xeb3b18b262477d61`）。
 
 ## 7. Git workflow
 

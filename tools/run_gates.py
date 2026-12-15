@@ -271,7 +271,7 @@ def main():
             bc7_color = cm.group(1) if cm else None
             bc7_depth = dm.group(1) if dm else None
             bc7_ok = proc.returncode == 0 and pool is not None and \
-                bc7_depth == depths[0] and bc7_color == "0x6cf19c189c37887d"
+                bc7_depth == depths[0] and bc7_color == "0x6d46fe4b460d7fa2"
         report("textured-convert (BC7 mode 6)", bc7_ok,
                f" (depth {bc7_depth} color {bc7_color})")
 
@@ -346,8 +346,16 @@ def main():
         env_fvm = tmp / "textured_raw.fvm"
         env_ok = False
         env_colors = []
-        if ok and env_fvm.exists() and depths and hashes and \
-                depths[0] is not None and hashes[0] is not None:
+        none_color = None
+        if ok and env_fvm.exists() and depths and depths[0] is not None:
+            # Explicit no-environment baseline (studio is the default now).
+            proc = run([str(env_fvm), "--benchmark", "1", "--no-hud",
+                        "--frame-hash", "--env", "none"])
+            nm = re.search(r"color-hash=(0x[0-9a-f]+)", proc.stdout)
+            nd = re.search(r"depth-hash=(0x[0-9a-f]+)", proc.stdout)
+            none_color = nm.group(1) if nm else None
+            none_ok = proc.returncode == 0 and none_color is not None and \
+                nd is not None and nd.group(1) == depths[0]
             for preset in ("studio", "sunset"):
                 proc = run([str(env_fvm), "--benchmark", "1", "--no-hud",
                             "--frame-hash", "--env", preset])
@@ -358,13 +366,26 @@ def main():
                     env_colors.append(None)
                 else:
                     env_colors.append(cm.group(1))
-            env_ok = None not in env_colors and \
-                env_colors[0] != hashes[0] and env_colors[1] != hashes[0] and \
+            env_ok = none_ok and None not in env_colors and \
+                env_colors[0] != none_color and env_colors[1] != none_color and \
                 env_colors[0] != env_colors[1]
         report("env-ibl (studio/sunset)", env_ok,
                f" (colors {env_colors[0] if env_colors else None} / "
-               f"{env_colors[1] if len(env_colors) > 1 else None}, "
+               f"{env_colors[1] if len(env_colors) > 1 else None} vs none {none_color}, "
                f"depth {depths[0] if depths else None})")
+
+        # Default (no --env) must load the studio environment.
+        default_ok = False
+        default_color = None
+        if env_ok:
+            proc = run([str(env_fvm), "--benchmark", "1", "--no-hud", "--frame-hash"])
+            dm = re.search(r"color-hash=(0x[0-9a-f]+)", proc.stdout)
+            dd = re.search(r"depth-hash=(0x[0-9a-f]+)", proc.stdout)
+            default_color = dm.group(1) if dm else None
+            default_ok = proc.returncode == 0 and default_color == env_colors[0] and \
+                dd is not None and dd.group(1) == depths[0]
+        report("env-default (studio)", default_ok,
+               f" (color {default_color}, studio {env_colors[0] if env_colors else None})")
 
         # The sky background must contribute to the image: toggling it off
         # changes the color hash while the depth hash stays the same.
