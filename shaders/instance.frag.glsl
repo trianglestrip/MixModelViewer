@@ -50,6 +50,34 @@ uniform bool uClipInvert;
 // hardcoded values exactly.
 uniform vec3 uLightDir;
 uniform float uLightIntensity;
+// Directional shadow map (depth-only, 2048^2) and its light-space matrix,
+// filled by the depth pass in Pipeline::render.
+uniform sampler2D uShadowMap;
+uniform mat4 uLightViewProj;
+uniform int uShadowEnabled;
+uniform int uShadowPass;
+const float kShadowTexel = 1.0 / 2048.0;
+
+// 3x3 PCF against the light-space depth. Outside the map (or behind the
+// light's near plane) the fragment is lit: the map only covers the scene box.
+float shadowFactor(vec3 worldPos, vec3 N, vec3 L)
+{
+    if (uShadowEnabled == 0 || uShadowPass != 0) return 1.0;
+    vec4 lp = uLightViewProj * vec4(worldPos, 1.0);
+    if (lp.w <= 0.0) return 1.0;
+    vec3 sc = lp.xyz / lp.w * 0.5 + 0.5;
+    if (sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z > 1.0) return 1.0;
+    // Slope-scaled bias: grazing surfaces need more.
+    const float bias = max(0.0015 * (1.0 - dot(N, L)), 0.0004);
+    float sum = 0.0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+        {
+            const float d = texture(uShadowMap, sc.xy + vec2(x, y) * kShadowTexel).r;
+            sum += (sc.z - bias > d) ? 0.0 : 1.0;
+        }
+    return sum / 9.0;
+}
 // Per-instance selection mask (binding 11), uploaded on selection changes.
 // Multi-select highlight reads it by the flat instance id the vertex stage
 // forwards, so no per-frame uniform is needed.
@@ -150,6 +178,9 @@ vec3 linearToSrgb(vec3 c)
 
 void main()
 {
+    // Shadow depth pass: the target has no color attachment and the color
+    // mask is off, so skip the whole shading path.
+    if (uShadowPass != 0) { fragColor = vec4(1.0); return; }
     if (uClipEnabled) {
         const float c = dot(vWorldPos, uClipAxis) - uClipValue;
         if (uClipInvert ? (c < 0.0) : (c > 0.0)) discard;
@@ -266,6 +297,7 @@ void main()
 
     // Cook-Torrance direct light, single key directional light.
     vec3 lightColor = vec3(1.0, 0.97, 0.92) * uLightIntensity;
+    lightColor *= shadowFactor(vWorldPos, N, L);
     // Per-vertex surface parameters: the GPU-driven path forwards the global
     // overrides unchanged; the baseline path bakes per-face values.
     // Specular anti-aliasing (normal filtering): a surface whose normals vary

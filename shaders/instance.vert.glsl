@@ -104,6 +104,11 @@ uniform int*  uPageTablePtr;
 uniform uint  uUseBindlessBuffers;
 
 uniform mat4 uViewProj;
+// Shadow pass (see the depth pass in Pipeline::render): rasterize from the
+// light with the same gathered instances. uShadowPass = 1 switches
+// gl_Position to the light-space clip position.
+uniform mat4 uLightViewProj;
+uniform int uShadowPass;
 uniform vec2 uJitterNdc; // TAA subpixel jitter (NDC)
 uniform mat4 uPrevViewProj;
 uniform bool uHasColors;
@@ -308,7 +313,10 @@ void main()
     vec3 world = R * (position * inst.scale) + inst.t;
     vec4 clip = uViewProj * vec4(world, 1.0);
     clip.xy += uJitterNdc * clip.w;
-    gl_Position = clip;
+    // Shadow pass: the same gathered instances are rasterized from the light
+    // into a depth-only target (uShadowPass = 1), so one command buffer and
+    // VAO serve both passes.
+    gl_Position = (uShadowPass != 0) ? uLightViewProj * vec4(world, 1.0) : clip;
 
     vNormal = normalize(R * normal);
     vWorldPos = world;

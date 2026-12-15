@@ -348,6 +348,10 @@ public:
         unsigned int historyFbo[2] = {0, 0};
         int historyIndex = 0;
         bool historyValid = false;
+        // Directional-light shadow map: window-independent depth-only target.
+        static constexpr int kShadowSize = 2048;
+        unsigned int shadowFbo = 0;
+        unsigned int shadowTex = 0;
         int width = 0;
         int height = 0;
         bool valid() const { return width > 0 && height > 0; }
@@ -447,6 +451,8 @@ private:
         int uRoughness = -1, uMetalness = -1;
         // Image-based ambient (SH irradiance + intensity gate).
         int uSh = -1, uAmbientIntensity = -1;
+        // Directional shadow map and its light-space matrix.
+        int uShadowMap = -1, uLightViewProj = -1, uShadowEnabled = -1, uShadowPass = -1;
         int uLodPx = -1, uPixelScale = -1, uCameraPosCull = -1;
         int uClipEnabledCull = -1, uClipAxisCull = -1, uClipValueCull = -1, uClipInvertCull = -1;
         int uProxyCmdIndex = -1;   // cull: proxy command slot, 0xFFFFFFFFu = off
@@ -692,6 +698,15 @@ private:
     float _sh[27] = {};
     float _ambientIntensity = 0.0f;
     bool _shComputed = false;
+    // Directional shadow map: depth pass reusing the gathered draw, then a
+    // 3x3 PCF lookup in the fragment shader. Enabled by Feature::Shadows.
+    void setShadowsEnabled(bool enabled) { _shadowsEnabled = enabled; }
+    bool _shadowsEnabled = true;
+    float _shadowViewProj[16] = {};
+    int _uShadowMap = -1;
+    int _uLightViewProj = -1;
+    int _uShadowEnabled = -1;
+    int _uShadowPass = -1;
     int _uHasColorsPick = -1;
     int _uHasMaterials = -1;
     int _uHasMaterialsPick = -1;

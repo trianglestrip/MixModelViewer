@@ -70,6 +70,40 @@ void Pipeline::destroyHiZ(osg::GLExtensions* g)
 bool Pipeline::ensureRenderTargets(osg::GLExtensions* g, int width, int height)
 {
     if (!g || width <= 0 || height <= 0) return false;
+    // Shadow map first: it is window-size independent, so it must be created
+    // even when the color/depth targets already match and we return early.
+    if (_rt.shadowFbo == 0)
+    {
+        ::glGenTextures(1, &_rt.shadowTex);
+        ::glBindTexture(GL_TEXTURE_2D, _rt.shadowTex);
+        ::glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24,
+                       RenderTargets::kShadowSize, RenderTargets::kShadowSize, 0,
+                       GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        // Outside the light frustum the map reads as "far" (white border), so
+        // fragments beyond it stay lit instead of being shadowed.
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+        ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+        const float border[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        ::glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, border);
+        ::glBindTexture(GL_TEXTURE_2D, 0);
+        g->glGenFramebuffers(1, &_rt.shadowFbo);
+        g->glBindFramebuffer(GL_FRAMEBUFFER, _rt.shadowFbo);
+        g->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                                 GL_TEXTURE_2D, _rt.shadowTex, 0);
+        ::glDrawBuffer(GL_NONE);
+        ::glReadBuffer(GL_NONE);
+        if (g->glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        {
+            g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            g->glDeleteFramebuffers(1, &_rt.shadowFbo);
+            ::glDeleteTextures(1, &_rt.shadowTex);
+            _rt.shadowFbo = 0;
+            _rt.shadowTex = 0;
+        }
+        g->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
     if (_rt.width == width && _rt.height == height && _rt.sceneFbo && _rt.colorTex && _rt.depthTex) return true;
     destroyRenderTargets(g);
     _rt.width = width; _rt.height = height;
@@ -202,10 +236,15 @@ void Pipeline::destroyRenderTargets(osg::GLExtensions* g)
     if (_rt.sceneFbo && g && g->glDeleteFramebuffers) g->glDeleteFramebuffers(1, &_rt.sceneFbo);
     if (_rt.oitFbo && g && g->glDeleteFramebuffers) g->glDeleteFramebuffers(1, &_rt.oitFbo);
     _rt.oitFbo = 0;
+    // Shadow-map target (window-size independent): release it with the others
+    // or every model load leaks a 2048^2 depth texture + FBO.
+    if (_rt.shadowFbo && g && g->glDeleteFramebuffers) g->glDeleteFramebuffers(1, &_rt.shadowFbo);
+    _rt.shadowFbo = 0;
     if (_rt.depthFbo && g && g->glDeleteFramebuffers) g->glDeleteFramebuffers(1, &_rt.depthFbo);
     for (int i=0;i<2;++i) { if (_rt.historyFbo[i] && g && g->glDeleteFramebuffers) g->glDeleteFramebuffers(1, &_rt.historyFbo[i]); _rt.historyFbo[i]=0; }
     auto delTex = [&](unsigned int& t){ if (t) { makeTextureNonResidentIfSupported(t); ::glDeleteTextures(1, &t); t = 0; } };
     delTex(_rt.colorTex); delTex(_rt.depthTex); delTex(_rt.normalTex); delTex(_rt.velocityTex);
+    delTex(_rt.shadowTex);
     delTex(_rt.oitAccumTex); delTex(_rt.oitRevealTex);
     delTex(_rt.aoTex); delTex(_rt.aoBlurTex); delTex(_rt.postTex);
     delTex(_rt.historyTex[0]); delTex(_rt.historyTex[1]);
