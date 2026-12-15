@@ -389,7 +389,7 @@ flowchart LR
   `tileActivation[tile]==0` 都在触碰实例前退出。legacy 文件逐实例线程，
   门控来自实例自己的 `tileId`。
 - **LOD 分流**：`uLodPx` 在分类特性 `--lod-px` 或代理帧阈值
-  `--lod-proxy-px`（默认 2.0）时非零；`px = scale * pixelScale / d`，
+  `--lod-proxy-px`（默认 50.0）时非零；`px = scale * pixelScale / d`，
   `pixelScale = height / (2 tan(fov/2))`，fov=0.9。代理路由只在
   `allowProxy && lodProxyActive()` 时开启；`renderPick` 恒 false。
 - **代理几何**：24 顶点单位立方体使用**独立 VAO/VBO/EBO**，属性布局与
@@ -523,7 +523,7 @@ X-macro `FVM_VIEWER_FEATURES` 同时生成 enum、默认值、CLI 元数据与�
 | FrustumCulling | 开 | `--no-frustum` | 关闭 cull 内视锥测试。 |
 | HizOcclusion | 开 | `--no-hiz` | GPU Hi-Z 遮挡；默认路径。 |
 | LodClassification | 关 | `--lod-px <f>` | 仅统计低于阈值的实例数，不改绘制。 |
-| LodProxyDegrade | 开 | `--no-lod-proxy` / `--lod-proxy-px <f>` | 交互帧代理降载，阈值默认 2.0 px。 |
+| LodProxyDegrade | 开 | `--no-lod-proxy` / `--lod-proxy-px <f>` | 交互帧代理降载，阈值默认 50.0 px。 |
 | WorkingSetEviction | 开 | `--no-eviction` / `--max-active <n>` | 活跃集软上限，默认 4,000,000。 |
 | AdaptiveBudget | 开 | `--adaptive-budget` / `--fixed-budget` / `--budget <n>` | 中位数 AIMD。 |
 | JumpBurst | 开 | `--no-jump-burst` | 瞬移突发。 |

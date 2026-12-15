@@ -127,7 +127,7 @@ use the Visual Studio generator.
   `CliOptions` 另默认 `taaEnabled=true`、`mrtEnabled=true`、`offscreenTargets=true`
   （`--no-taa`/`--no-ssao`/`--no-ibl`/`--no-alpha-blend`/`--no-cost-budget` 回退；
   TAA 开启时 MSAA 被禁用）。
-  参数默认：`lodProxyPx=2.0`、`maxActive=4,000,000`、`targetFps=60`、`lodPx=0`、
+  参数默认：`lodProxyPx=50.0`、`maxActive=4,000,000`、`targetFps=60`、`lodPx=0`、
   `msaaSamples=8`、`ssaoRadius=0.6`。
 - 已落地 P0：PBR（GGX+ACES+gamma，aa8dd7a，轮次未标）、逐实例颜色（第 7 轮）、
   Hi-Z（第 10/15/20 轮）+ per-tile 代理盒（第 13 轮）、第 26 轮 V 项遮挡回流
@@ -141,16 +141,21 @@ use the Visual Studio generator.
   纹理/材质管线（第 67/80 轮 + zlib 压缩 §92）、排序透明（第 42/65 轮）、
   雾与剖切（第 66 轮）、IBL/镜面 AA（第 90/91 轮）、场景图显式
   `node_chain` 层次 + 子树 S/H/Iso（TODO (4)）。
-- 当前基线（2026-12-13）：门禁 **15/15 PASS**，frame-hash
-  `0x2f88a210eb70b5ab`（stress_310k，offscreen 默认路径；实例上限控制器已默认）；本机 GPU 为
-  RTX 2060 SUPER；模型集已按系列只保留最大模型（README）。
+- 当前基线（2026-12-14 实测）：门禁 **20/20 PASS**（2 项资产缺失 SKIP），frame-hash
+  `0x38b05ac9dc80f813`（stress_310k，offscreen `--all-tiles` 路径）。BENCHMARK §141
+  （AGENTS 第 135 轮）记录的 `0x2f88a210eb70b5ab` 已失效：§142（第 136 轮）修好
+  `--all-tiles` 不再被实例上限控制器覆盖后，门禁回到全量激活路径，哈希复归
+  `0x38b05ac9dc80f813`（TAA 门禁同值）。
+  本机 GPU 实测为 MX550 2 GB（与 §2 环境表一致；README/TODO 的 RTX 2060 SUPER 为上游作者机器）。
+  模型集已按系列只保留最大模型（README）。
 - 开放差距（top）：纹理仅 base-color/UV0（无 ASTC，转换侧未做 BC 编码）；
   单几何内部 submesh 分片未做；场景图更丰富层级元数据；预测性 IO/out-of-core；
   >512 透明排序与救援段排序。详见 `docs/TODO_REMAINING.md`。
   （S1 整模全览与 cap-rotate 已关闭，见第 82 轮。）
 - **决策（2026-12-13）：交互期允许降低显示量、允许分帧渲染**（用户明确要求）。
   这是“无限大场景”的前提：鼠标拖拽/旋转期间可以只画代理盒、降低分辨率或隔帧渲染，
-  静止后恢复全细节。落地方式：交互代理阈值默认 32 px（原 2 px），只在运动期间生效，
+  静止后恢复全细节。落地方式：交互代理阈值默认 50 px（第 128 轮 2 px → 32 px，
+  第 129 轮六模型矩阵后 32 → 50 px），只在运动期间生效，
   静止画面不受影响（`BENCHMARK §136`）。
 - **决策（2026-12-08，2026-12-10 复核确认，2026-12-13 再次确认）：不采用 LOD**
   （用户明确要求）。2026-12-13 在给出“S1 整体视角全量内容 49–50 fps、唯一路径是

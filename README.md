@@ -2,13 +2,20 @@
 
 GPU-driven viewer for converted `.fvm` models (OpenSceneGraph + OpenGL 4.6). See `AGENTS.md` for build/run and `docs/` for architecture/benchmark/roadmap.
 
-> **当前状态（2026-12-13）**：`python tools/run_gates.py` = **15/15 PASS**，
-> frame-hash `0x2f88a210eb70b5ab`（stress_310k，offscreen 默认路径；实例上限控制器已默认）。
+> **当前状态（2026-12-14 实测）**：`python tools/run_gates.py` = **20/20 PASS**
+> （另 2 项因资产缺失 SKIP），frame-hash `0x38b05ac9dc80f813`（stress_310k，offscreen
+> `--all-tiles` 路径）。BENCHMARK §141 记录的 `0x2f88a210eb70b5ab` 已失效：§142 修好
+> `--all-tiles` 不再被实例上限控制器覆盖后，门禁回到全量激活路径。
 > 默认开启：TAA / SSAO / IBL / cost-budget / alpha-blend；Edges/MSAA 默认关。
-> 本机 GL renderer = NVIDIA RTX 2060 SUPER。当前模型集与 benchmark 快照见
-> `docs/BENCHMARK.md §95`，测试资产已按系列只保留最大模型。
+> 本机 GL renderer = NVIDIA MX550 2 GB（`bench/baseline_rtx2060s.json` 等 fps 表为上游
+> RTX 2060 SUPER 机器所测，本机不可复现）。当前 benchmark 快照见
+> `docs/BENCHMARK.md §95`。
 
-## 当前测试模型集（`assets/output`）
+## 测试模型集（`assets/output`）
+
+`.fvm` 由 `fbx2fvm` 从 `assets/models/` 的 FBX 生成，并被 `.gitignore` 忽略，因此
+每个工作副本的模型集可以不同。下表是 `docs/BENCHMARK.md` 数字所依据的**标准集**
+（上游 RTX 2060 SUPER 机器），本机实际内容见其后一节。
 
 | 系列 | 保留 | 大小 |
 |---|---|---:|
@@ -21,6 +28,20 @@ GPU-driven viewer for converted `.fvm` models (OpenSceneGraph + OpenGL 4.6). See
 | 其他 | Holter_Tower、Viadotto_Acerno、occlusion_walls_proxy（门禁）、Dordrecht_Underground、City_BGT、DigitalHub_SAN | 35.9 / 34.9 / 22.1 / 20 / 18.2 / 13 MB |
 
 压力测试另用 `build/verify/stress_tinytiles.fvm`（77,500 tiles，310k 实例）。
+
+### 本机当前模型集（2026-12-14 实测，15 个 `.fvm`）
+
+| 类别 | 模型（MB） |
+|---|---|
+| 压力 / 合成 | stress_1m (247.4)、synth_terrain_scan (127.8)、stress_310k_tinytiles (104.9)、stress_310k (52.4)、stress_multigeom (10.7)、synth_mechanical_assembly (4.8)、synth_city_blocks (0.9) |
+| 真实资产 | ferrari (24.1)、s1_architectural (18.3)、hitos_hospital (16.5)、sponza_modular (6.6)、oulu_BLOCK5_building3 (2.8)、stanford-bunny_big (1.9) |
+| 门禁 / 冒烟 | occlusion_walls_proxy (1.4，门禁)、test10 (0.0025，10 实例冒烟件) |
+
+`assets/output/fixtures/` 另有纹理门禁夹具（`textured_*`、`ferrari_split_tiny`）。
+
+**门禁影响**：本机缺 `pipe_network_359k.fvm` 与 `build/verify/stress_tinytiles.fvm`，
+故 `run_gates.py` 的 `validate pipe_network_359k` 与 `cap-rotate-test` 两项 SKIP，
+实际执行 20 项全部 PASS。
 
 ## 当前实现：调度流程（Progressive / GPU-driven）
 
@@ -127,7 +148,7 @@ flowchart TD
 - `--cost-budget`（默认开）/ `--no-cost-budget`：按三角形等价成本消耗预算。
 - `--target-fps <fps>`（默认 60）：预算控制目标帧率。
 - `--no-hiz`：关闭 Hi-Z（也会关闭遮挡提示来源）。
-- `--lod-proxy-px <px>`：交互期小对象代理阈值（默认 2.0，`--no-lod-proxy` 关）。
+- `--lod-proxy-px <px>`：交互期小对象代理阈值（默认 50.0，`--no-lod-proxy` 关）。
 - `--no-taa` / `--no-ssao` / `--no-ibl`：关闭默认开启的 TAA、SSAO、IBL。
 - `--no-alpha-blend` / `--edges` / `--msaa`：透明、特征边、MSAA（后两者默认关）。
 - `--offscreen-targets` / `--depth-prepass` / `--mrt`：渲染目标与预处理链路（MRT 默认随 TAA 开）。

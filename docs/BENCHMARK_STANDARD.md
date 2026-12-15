@@ -118,7 +118,7 @@ quality/feature change, and accompanied by a `BENCHMARK.md` section.
 | window-static | pipe_network_1m | 60.5 fps, p50 16.65, 802,816 active |
 | window-static | S1_Combined | 60.1-60.4 fps, p95 17.5, 90-97k active (strategy B) |
 | throughput | see `BENCHMARK.md` section 95 | diagnostic |
-| correctness | gates | 15/15, hash `0x2f88a210eb70b5ab` |
+| correctness | gates | 20/20 (2 SKIP), hash `0x38b05ac9dc80f813` |
 
 ## 9. Commands
 
