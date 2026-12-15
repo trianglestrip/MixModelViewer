@@ -50,6 +50,8 @@ benchmark_logs/
 *.gltf
 *.fbx
 *.ifc
+# Local texture caches (e.g. Sponza diffuse maps; see assets/models/README.md)
+assets/models/textures/
 !assets/models/README.md
 
 # ---------------------------------------------------------------------------

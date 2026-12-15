@@ -1282,6 +1282,22 @@ use the Visual Studio generator.
     颜色常数更新为 `0x6d46fe4b460d7fa2`（`--env none` 时仍为
     `0x6cf19c189c37887d`，纹理基线 `0xeb3b18b262477d61`）。
 
+- 第 146 轮：重复模型清理 + 转换器纹理加载集成（2026-12-15）。
+  清理：`assets/models/stanford-bunny.fbx` 与 `stanford-bunny_big.fbx`
+  SHA-256 完全相同 → 删前者；删除过期 `build/Release/r7_baseline/`（旧 r6
+  ferrari FVM/CSV/旧 exe）。
+  纹理：转换器外部贴图查找加回退 `<fbx目录>/textures/<basename>`（FBX 常引用
+  另一台机器的项目树路径）；新增 `--texture-max-size <n>` 盒式降采样。
+  从 radishface/Sponza（CC0-1.0）取回 sponza 引用的 24 张 SponzaHDRP 漫反射
+  `.tif`（`assets/models/textures/`，gitignored，~250 MB；
+  `Column_A_Diffuse_B.tif` 用仓库的 `Column_A_Diffuse.tif`），
+  `fbx2fvm --texture-max-size 512` 重转 `assets/output/sponza_modular.fvm`：
+  `decoded=24 external=24 table=24`、16.2 MB、`[tex] materialEntries=3
+  textureEntries=25 active=1 layers=[24/24,0/0]`、`--validate --all-tiles`
+  双 PASS（217/216），605–618 fps。其余真实资产无可用贴图
+  （ferrari/hitos/synth 无纹理节点；oulu 内嵌负载 WIC 拒绝 `0x88982f60`）。
+  门禁 24/24。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

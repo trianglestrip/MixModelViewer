@@ -11,7 +11,7 @@ IFC/city-scale sets stay under `external/`.
 | `stress_310k.fbx` | 310,000-instance stress model (regenerate below) |
 | `stress_multigeom.fbx` | multi-geometry stress variant |
 | `ferrari.fbx` | the 51-part car used for material/transparency checks |
-| `stanford-bunny.fbx` | complete upstream ASCII FBX (8,067,084 B, threejs test-models), 30k triangles |
+| `stanford-bunny_big.fbx` | complete upstream ASCII FBX (8,067,084 B, threejs test-models), 30k triangles (duplicate `stanford-bunny.fbx` removed 2026-12-15) |
 | `occlusion_walls.fbx` | generated occlusion-test scene source |
 
 ## `stress_310k.fbx` — 310,000-instance stress model
@@ -55,6 +55,38 @@ above. Small animation/character samples (`f50`, `head-69`, `mixamo`,
 `samba-dancing`, `warrior`) and the `test10.fbx` stub were also removed
 as unused; historical benchmark numbers that used them stay in
 `docs/BENCHMARK.md`.
+
+## 2026-12-15 cleanup
+
+`stanford-bunny.fbx` was byte-identical (same SHA-256) to
+`stanford-bunny_big.fbx`; the former was deleted. The stale
+`build/Release/r7_baseline/` (old r6 `ferrari_r6.fvm`, frame CSV and old
+exes) was removed as well.
+
+## Textures (`textures/`)
+
+External texture files referenced by an FBX are resolved as before; when the
+original relative path is missing (typically another machine's project tree),
+the converter falls back to `<fbx dir>/textures/<basename>`. The folder is
+gitignored (binary cache, ~250 MB here).
+
+`sponza_modular.fbx` references 24 SponzaHDRP diffuse `.tif` maps. They were
+fetched from `radishface/Sponza` (CC0-1.0) under
+`Assets/SponzaHDRP/Art/Sponza/Textures/`; `Column_A_Diffuse_B.tif` is the
+repo's `Column_A_Diffuse.tif` under the name the FBX uses. Convert with
+`--texture-max-size 512` (box downsample; see `fbx2fvm --help`):
+
+```bash
+bin/fbx2fvm.exe assets/models/sponza_modular.fbx assets/output/sponza_modular.fvm --texture-max-size 512
+```
+
+Result: `textures: decoded=24 failed=0 external=24 table=24`, FVM 16.2 MB,
+viewer `[tex] materialEntries=3 textureEntries=25 active=1 layers=[24/24,0/0]`,
+`--validate --all-tiles` cull-outputs/hide-instance PASS.
+
+Other real assets carry no usable maps: `ferrari`, `hitos_hospital` and the
+synth models have no texture nodes; `oulu_BLOCK5_building3` has one embedded
+payload that WIC rejects (`0x88982f60`).
 
 ## Converted output
 

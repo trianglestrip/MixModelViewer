@@ -35,7 +35,7 @@ GPU-driven viewer for converted `.fvm` models (OpenSceneGraph + OpenGL 4.6). See
 | 类别 | 模型（MB） |
 |---|---|
 | 压力 / 合成 | stress_1m (247.4)、synth_terrain_scan (127.8)、stress_310k_tinytiles (104.9)、stress_310k (52.4)、stress_multigeom (10.7)、synth_mechanical_assembly (4.8)、synth_city_blocks (0.9) |
-| 真实资产 | ferrari (24.1)、s1_architectural (18.3)、hitos_hospital (16.5)、sponza_modular (6.6)、oulu_BLOCK5_building3 (2.8)、stanford-bunny_big (1.9) |
+| 真实资产 | ferrari (24.1)、s1_architectural (18.3)、hitos_hospital (16.5)、sponza_modular (16.2，带 24 张贴图)、oulu_BLOCK5_building3 (2.8)、stanford-bunny_big (1.9) |
 | 门禁 / 冒烟 | occlusion_walls_proxy (1.4，门禁)、test10 (0.0025，10 实例冒烟件) |
 
 `assets/output/fixtures/` 另有纹理门禁夹具（`textured_*`、`ferrari_split_tiny`）。

@@ -68,7 +68,8 @@ int main(int argc, char** argv)
                              "[--instances <count>] [--threads <n>] [--ufbx-threads <n>] "
                              "[--tile-size <n|auto>] [--legacy-morton] [--no-colors] [--no-dedup] [--no-index-dedup] [--split-tris <n>] "
                              "[--manifold-split] [--manifold-min-tris <n>] [--manifold-max-pieces <n>] "
-                             "[--no-texture-compress] [--texture-bc1] [--texture-bc7]\n");
+                             "[--no-texture-compress] [--texture-bc1] [--texture-bc7] "
+                             "[--texture-max-size <n>]\n");
         return 1;
     }
     const std::string input = argv[1];
@@ -89,6 +90,7 @@ int main(int argc, char** argv)
     bool textureCompress = true;  // zlib-compress texture payloads when smaller
     bool textureBc1 = false;       // encode textures as BC1/DXT1 (format 2)
     bool textureBc7 = false;       // encode textures as BC7 mode 6 (format 3)
+    uint32_t textureMaxSize = 0;   // --texture-max-size <n>: downsample larger images (0 = off)
     for (int i = 3; i < argc; ++i)
     {
         if (std::string(argv[i]) == "--instances" && i + 1 < argc)
@@ -129,6 +131,8 @@ int main(int argc, char** argv)
             textureBc1 = true;
         else if (std::string(argv[i]) == "--texture-bc7")
             textureBc7 = true;
+        else if (std::string(argv[i]) == "--texture-max-size" && i + 1 < argc)
+            textureMaxSize = static_cast<uint32_t>(std::max(0, std::atoi(argv[++i])));
     }
     if (threadCount == 0)
     {
@@ -660,6 +664,16 @@ int main(int argc, char** argv)
                     else if (std::filesystem::exists(relative, ec)) path = relative;
                 }
                 if (path.empty())
+                {
+                    // Fallback: look for the same file name in a "textures"
+                    // folder next to the FBX. Authoring files often reference
+                    // another machine's project tree (e.g. Unity SponzaHDRP);
+                    // the collected maps live beside the asset instead.
+                    const std::filesystem::path byName =
+                        inputDir / "textures" / std::filesystem::path(relative).filename();
+                    if (std::filesystem::exists(byName, ec)) path = byName;
+                }
+                if (path.empty())
                     error = "external file not found: " + relative;
                 else
                 {
@@ -672,6 +686,42 @@ int main(int argc, char** argv)
                 decodeFailure(tex, error);
                 textureIds[tex] = 0;
                 return 0;
+            }
+            // Optional downsample (--texture-max-size): box-average integer
+            // factors so large source maps do not blow up the FVM/VRAM.
+            if (textureMaxSize > 0)
+            {
+                const uint32_t maxDim = std::max(image.width, image.height);
+                if (maxDim > textureMaxSize)
+                {
+                    const uint32_t scale = (maxDim + textureMaxSize - 1) / textureMaxSize;
+                    const uint32_t nw = std::max(1u, image.width / scale);
+                    const uint32_t nh = std::max(1u, image.height / scale);
+                    std::vector<uint8_t> dst(static_cast<size_t>(nw) * nh * 4, 255);
+                    for (uint32_t y = 0; y < nh; ++y)
+                    {
+                        for (uint32_t x = 0; x < nw; ++x)
+                        {
+                            uint32_t sum[4] = {0, 0, 0, 0};
+                            uint32_t n = 0;
+                            for (uint32_t sy = y * scale; sy < (y + 1) * scale && sy < image.height; ++sy)
+                            {
+                                for (uint32_t sx = x * scale; sx < (x + 1) * scale && sx < image.width; ++sx)
+                                {
+                                    const uint8_t* p = &image.rgba[(static_cast<size_t>(sy) * image.width + sx) * 4];
+                                    sum[0] += p[0]; sum[1] += p[1]; sum[2] += p[2]; sum[3] += p[3];
+                                    ++n;
+                                }
+                            }
+                            uint8_t* d = &dst[(static_cast<size_t>(y) * nw + x) * 4];
+                            for (int c = 0; c < 4; ++c)
+                                d[c] = static_cast<uint8_t>((sum[c] + n / 2) / std::max(1u, n));
+                        }
+                    }
+                    image.width = nw;
+                    image.height = nh;
+                    image.rgba.swap(dst);
+                }
             }
 
             uint64_t hash = fvm::kFnv1aOffset;

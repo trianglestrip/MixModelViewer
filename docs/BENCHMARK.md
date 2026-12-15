@@ -5380,3 +5380,25 @@ Note: `--env none` keeps the legacy ambient expression verbatim. Refactoring it
 (temporarily) changed the textured color hashes through FP contraction even
 though the math was identical - both paths are hash-gated, so the env-off
 branch must not be algebraically reordered.
+
+## 152. 2026-12-15: duplicate cleanup and texture loading on the Sponza asset
+
+- Removed `assets/models/stanford-bunny.fbx` (byte-identical SHA-256 to
+  `stanford-bunny_big.fbx`) and the stale `build/Release/r7_baseline/`
+  (old r6 ferrari FVM, frame CSV, old exes).
+- Converter: external texture lookup falls back to
+  `<fbx dir>/textures/<basename>` when the referenced relative path is missing
+  (authoring files often point at another machine's tree), and a new
+  `--texture-max-size <n>` box-downsamples decoded images before encoding.
+- Sponza: all 24 SponzaHDRP diffuse maps fetched from `radishface/Sponza`
+  (CC0-1.0) into `assets/models/textures/` (gitignored, ~250 MB;
+  `Column_A_Diffuse_B.tif` is the repo's `Column_A_Diffuse.tif` under the name
+  the FBX uses). Conversion with `--texture-max-size 512`:
+  `textures: decoded=24 failed=0 external=24 table=24`, FVM 16.2 MB (was
+  6.6 MB untextured), viewer `[tex] materialEntries=3 textureEntries=25
+  active=1 layers=[24/24,0/0]`, `--validate --all-tiles` cull-outputs /
+  hide-instance PASS (217 / 216), 605-618 fps offscreen.
+- Other real assets carry no usable maps: ferrari / hitos / synth models have
+  no texture nodes, and oulu's single embedded payload is not a WIC-decodable
+  image (`0x88982f60`).
+- Gates 24/24 PASS.
