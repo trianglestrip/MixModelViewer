@@ -136,7 +136,7 @@ void printUsage()
         "PBR shading (GGX specular + ACES tone mapping + gamma-correct output) "
         "is always on; --pbr-rough/--pbr-metal tune the material response.\n"
         "LOD proxy: while the camera interacts, instances below --lod-proxy-px "
-        "projected pixels (default 2.0) draw as 12-triangle AABB boxes; idle "
+        "projected pixels (default 50.0) draw as 12-triangle AABB boxes; idle "
         "frames always draw full geometry, so the resting image is unchanged. "
         "--lod-proxy-px 0 or --no-lod-proxy disables the degrade.\n"
         "Edges: --edges draws converter-extracted boundary/crease lines "

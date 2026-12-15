@@ -102,6 +102,26 @@ struct ViewerApp : CliOptions
     std::unique_ptr<gpu::ProgressiveScheduler> scheduler;
     std::unique_ptr<gpu::PropertyQuery> properties;
     double activeCostCap = 0.0;
+    // Working-set controller state (instance-cap controller, the legacy
+    // cost-cap fallback, and --render-scale auto). Members instead of
+    // function-local statics in run(): a new model must not inherit the
+    // previous model's cap or its stale frame-time window (a model switch
+    // used to start the new model at the old cap, then shrink it 15% per
+    // controller step because the load stall sat in the p90 window).
+    std::vector<double> instCapSamples;
+    std::vector<double> instCapStamps;
+    size_t instCapValue = 0;
+    double instCapLastDecisionMs = -1e9;
+    int costCapOverTargetSamples = 0;
+    uint64_t costCapGrowLockFrame = 0;
+    double renderScaleHistory[16] = {};
+    int renderScaleHistPos = 0;
+    int renderScaleHistCount = 0;
+    std::chrono::steady_clock::time_point renderScaleLastChange =
+        std::chrono::steady_clock::now() - std::chrono::seconds(10);
+    double renderScaleCooldownMs = 0.0;
+    double renderScalePidIntegral = 0.0;
+    double renderScalePidPrevError = 0.0;
     // VRAM budget policy state: the over-budget branch disables Hi-Z/SSAO and
     // caps maxActive; these remember the pre-policy values so a later model
     // that fits the budget restores them instead of inheriting the cap.

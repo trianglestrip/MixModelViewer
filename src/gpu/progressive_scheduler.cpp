@@ -6,7 +6,6 @@
 #include "progressive_scheduler.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -35,7 +34,6 @@ ProgressiveScheduler::ProgressiveScheduler(const fvm::Model& model, size_t budge
     _tileActivation.assign(bucketCount, 0);
     _tileOrder.resize(bucketCount);
     _tileInstanceCount.assign(bucketCount, 0);
-    _lastVisibleTime.assign(bucketCount, 0.0);
     _tileCenter.assign(bucketCount * 3, 0.0f);
     _tileHalf.assign(bucketCount * 3, 0.0f);
     for (uint32_t t = 0; t <= maxTile; ++t) _tileOrder[t] = t;
@@ -263,9 +261,11 @@ void ProgressiveScheduler::setTileCoverage(const std::vector<uint8_t>* coverage)
         _hasTileCoverage = false;
         return;
     }
-    _tileCoverage.assign(_tileActivation.size(), 8);
+    _tileCoverage.resize(_tileActivation.size());
     const size_t n = std::min(_tileCoverage.size(), coverage->size());
-    for (size_t t = 0; t < n; ++t) _tileCoverage[t] = (*coverage)[t];
+    std::memcpy(_tileCoverage.data(), coverage->data(), n);
+    if (n < _tileCoverage.size())
+        std::fill(_tileCoverage.begin() + n, _tileCoverage.end(), static_cast<uint8_t>(8));
     _hasTileCoverage = true;
 }
 
@@ -276,9 +276,11 @@ void ProgressiveScheduler::setTileDrawn(const std::vector<uint32_t>* drawn)
         _tileDrawnCounts.clear();
         return;
     }
-    _tileDrawnCounts.assign(_tileActivation.size(), 0u);
+    _tileDrawnCounts.resize(_tileActivation.size());
     const size_t n = std::min(_tileDrawnCounts.size(), drawn->size());
-    for (size_t t = 0; t < n; ++t) _tileDrawnCounts[t] = (*drawn)[t];
+    std::memcpy(_tileDrawnCounts.data(), drawn->data(), n * sizeof(uint32_t));
+    if (n < _tileDrawnCounts.size())
+        std::fill(_tileDrawnCounts.begin() + n, _tileDrawnCounts.end(), 0u);
 }
 
 void ProgressiveScheduler::setTileOcclusionMask(const std::vector<uint8_t>* mask)
@@ -328,8 +330,6 @@ void ProgressiveScheduler::setTileOcclusionMask(const std::vector<uint8_t>* mask
 const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
 {
     ++_frameIndex;
-    _nowSeconds = std::chrono::duration<double>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
     // Reactivation cooldowns armed by hard-cap evictions (see the reclaim
     // pass): a tile stays out for the configured number of updates. Skipped
     // entirely while no cooldown is pending (the common case).
@@ -341,19 +341,11 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             if (--cd == 0) --_evictCooldownPending;
         }
     }
-    // Tiles inside the frustum are "recently seen": the eviction pass must
-    // never reclaim one that is on screen right now. The timestamps are only
-    // consumed by the FVM_EVICT_DEBUG diagnostics (when over the cap the
-    // eviction grace is 0 anyway), so the O(T) loop runs only with the debug
-    // flag instead of every frame.
+    // Tiles inside the frustum are "recently seen": the reclaim pass only
+    // runs when the working set is over its cap, where the grace period is 0
+    // by design (an over-cap working set must shed immediately), so there is
+    // no per-frame timestamp pass. FVM_EVICT_DEBUG prints the reclaim state.
     static const bool evictDebug = std::getenv("FVM_EVICT_DEBUG") != nullptr;
-    if (evictDebug && _hasViewProj)
-    {
-        const size_t tiles = _tilePriority.size();
-        for (size_t t = 0; t < tiles; ++t)
-            if (_tilePriority[t] > 0.0f)
-                _lastVisibleTime[t] = _nowSeconds;
-    }
     // Per-update eye movement (the resort's `_lastEye` is throttled): the
     // moving-cull compares it with each tile's world size.
     float eyeStep = 0.0f;
@@ -627,6 +619,7 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         }
         _orderValid = true;
         _lastResortFrame = _frameIndex;
+        ++_orderVersion;
 
         // Cost re-weighting (cost-weighted mode only): GPU cost of a tile is
         // vertex work (the view-independent base) plus fragment work roughly
@@ -909,26 +902,17 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
     const bool overCostCap = (_activeCostCap > 0 &&
                               (_activeCost > _activeCostCap || _capBlockedOnScreen));
     const bool overCap = (_maxActive > 0 && _activeInstances > _maxActive) || overCostCap;
-    // Hard-cap mode (or any over-cap situation): drop grace to 0 so the cap is
-    // actually enforced under motion (otherwise orbit keeps tiles "recent" and
-    // nothing is evictable). On-screen tiles remain protected to avoid popping.
-    const double graceSeconds = (_hardMaxActive || overCap) ? 0.0 : 3.0;
     const size_t maxEvictionsPerUpdate = (_hardMaxActive || overCap) ? 8192 : 1024;
     if (evictDebug && (_frameIndex % 60) == 0)
     {
-        size_t off = 0, cand = 0;
+        // Reclaim only runs while over the cap, where the grace period is 0:
+        // every active off-screen tile is an eviction candidate.
+        size_t off = 0;
         for (size_t t = 0; t < _tileActivation.size(); ++t)
-        {
-            if (!_tileActivation[t]) continue;
-            if (_tilePriority[t] <= 0.0f)
-            {
-                ++off;
-                if (_nowSeconds - _lastVisibleTime[t] > graceSeconds) ++cand;
-            }
-        }
+            if (_tileActivation[t] && _tilePriority[t] <= 0.0f) ++off;
         std::printf("[evict] frame=%llu active=%zu max=%zu viewproj=%d off=%zu cand=%zu hard=%d grace=%.1f\n",
                     (unsigned long long)_frameIndex, _activeInstances, _maxActive,
-                    _hasViewProj ? 1 : 0, off, cand, _hardMaxActive ? 1 : 0, graceSeconds);
+                    _hasViewProj ? 1 : 0, off, off, _hardMaxActive ? 1 : 0, 0.0);
     }
     if (_hasViewProj && overCap)
     {
@@ -952,7 +936,6 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
             if (!_tileActivation[t]) continue;
             if (t < _tileSelected.size() && _tileSelected[t]) continue; // user selection
             if (_tilePriority[t] > 0.0f) continue;                // on screen
-            if (_nowSeconds - _lastVisibleTime[t] <= graceSeconds) continue;
             _tileActivation[t] = 0;
             _activeInstances -= _tileInstanceCount[t];
             // Subtract the cost recorded at activation: a re-sort may have
@@ -982,13 +965,32 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
         if (((_hardMaxActive && _maxActive > 0) || capNeedsVisibleEviction) &&
             _evictCooldown.size() == _tileActivation.size())
         {
-            // Poping visible geometry is what the user sees: bound it to a few
-            // tiles per update (30-frame cooldown on each) instead of the
-            // 8192 emergency budget. The cap controller used to swing the
-            // active set 2.5x per second, which looked like flicker.
-            const size_t visibleBudget = 16;
+            // Popping visible geometry is what the user sees: bound it so the
+            // working set sheds an over-cap gap over ~30 frames (~0.5 s at
+            // 60 Hz, the controller step cadence) instead of dumping the whole
+            // set in one frame (the old 8192-tile budget caused 2.5x active
+            // swings per second and visible flicker).
+            //
+            // Budget in INSTANCES, not tiles: the old fixed 16 tiles/update
+            // assumes large tiles (~512 instances each). On a 77.5k-tile file
+            // (4 instances/tile) 16 tiles is only ~64 instances/frame, so the
+            // active set could not follow the cap after a controller step and
+            // stayed 10x over it at ~43 fps.
+            size_t gapInstances = 0;
+            if (_maxActive > 0 && _activeInstances > _maxActive)
+                gapInstances = _activeInstances - _maxActive;
+            else if (_activeCostCap > 0 && _activeCost > _activeCostCap && _activeInstances > 0)
+            {
+                const double excess = static_cast<double>(_activeCost - _activeCostCap);
+                gapInstances = static_cast<size_t>(
+                    excess * static_cast<double>(_activeInstances) /
+                    static_cast<double>(std::max<size_t>(_activeCost, 1)));
+            }
+            const size_t visibleInstanceBudget =
+                std::max<size_t>(256, gapInstances / 30);
+            size_t visibleEvictedInstances = 0;
             for (size_t k = _tileOrder.size();
-                 k-- > 0 && _evictedLastUpdate < visibleBudget;)
+                 k-- > 0 && visibleEvictedInstances < visibleInstanceBudget;)
             {
                 if (_activeInstances <= _maxActive &&
                     !(_activeCostCap > 0 && _activeCost > _activeCostCap))
@@ -999,6 +1001,7 @@ const std::vector<uint8_t>& ProgressiveScheduler::update(const float eye[3])
                 if (_evictCooldown[t] > 0) continue;
                 _tileActivation[t] = 0;
                 _activeInstances -= _tileInstanceCount[t];
+                visibleEvictedInstances += _tileInstanceCount[t];
                 const uint32_t evictCost =
                     (t < _tileActivatedCost.size() && _tileActivatedCost[t] > 0)
                         ? _tileActivatedCost[t]

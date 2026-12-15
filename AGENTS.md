@@ -1202,6 +1202,33 @@ use the Visual Studio generator.
   （310k min 0.592）。AO 现在保守而细微，强度可用 `--ssao-radius /
   --ssao-intensity / --ssao-slices / --ssao-steps` 调整。门禁 15/15。
 
+- 第 143 轮：审阅后修复（调度控制器/驱逐/遥测，2026-12-14）。
+  审阅 + 实测本机 MX550 全 15 模型后发现并修复：
+  ① 实例上限控制器状态是 `main.cpp::run()` 内 `static`，模型切换（HUD /
+  `--switch-to`）不重置：310k→1m 后新模型继承旧 cap=190,378，加载卡顿又进 p90
+  窗口 → 连砍到 78,400/1M（7.8%）@101 fps。已移入 `ViewerApp` 成员并在
+  `modelLoaded` 槽清零（同时清 legacy cost-cap 与 `--render-scale auto` 状态）；
+  `--switch-to` 复测：切换后 `[inst-cap] cap=1000000 samples=2`。
+  ② 屏内驱逐固定 16 tile/帧：77.5k tiles 资产（均 4 实例/tile）只清 ~2,750 实例/s，
+  cap 降到 16,627 时 active 仍 164,200，全程 43 fps。改为按实例预算
+  `max(256, gap/30)`/帧（约 0.5 s 消化超 cap 余量）：tinytiles 43→80 fps、
+  active 跟随 cap（32,328/32,328）。
+  ③ 控制器生长判定由 p90 改 p75（<1.02× 目标），收缩仍 p90（>1.10× 目标）；
+  收缩后清空 2 s 窗口（避免旧工作集慢帧导致 4–5 步级联过砍）；新增快速保护：
+  最近 12 帧 p90 > 1.5× 目标且距上次决策 ≥200 ms 即 −15%。离屏 10 s：
+  1M 均值 58.4→71.6/60.5 fps，tinytiles 43→80，310k 92/88 fps。
+  ④ `[sched]` 摘要改打印运行时 `scheduler->hardMaxActive()`/`maxActive()`
+  （此前打印 CLI 默认，默认路径恒为 `hardMaxActive=0 maxActive=4000000`）。
+  ⑤ `--help` 的 `--lod-proxy-px` 默认 2.0 → 50.0。
+  ⑥ 未提交 shadow WIP：`destroyRenderTargets` 补释放 2048² 深度纹理/FBO
+  （原每次模型加载泄漏 16 MB；仅存在于本地 WIP 工作区，未随本轮提交）。
+  ⑦ 其它：去掉 `[fvm_viewer] active instances=` 摘要里多余的
+  `scheduler->update()`（加 `tileBucketCount()`）；`setTileLoadPriority/Order`
+  按 `orderVersion()` 缓存、免每帧 T 大小拷贝；`setTileCoverage/Drawn` 改
+  resize+memcpy；删只在 `FVM_EVICT_DEBUG` 维护、回收时 grace 恒 0 的
+  `_lastVisibleTime` 死代码。门禁 **20/20 PASS**、frame-hash
+  `0x38b05ac9dc80f813` 不变（门禁走 `--all-tiles`，旁路控制器）。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

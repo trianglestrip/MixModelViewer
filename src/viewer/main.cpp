@@ -855,9 +855,10 @@ void viewer::ViewerApp::run()
                 while (pipeline->pollTileVisibleMask(g, &tileMask))
                     scheduler->setTileOcclusionMask(&tileMask);
                 {
-                    const auto& cov = pipeline->lastTileCoverage();
-                    std::vector<uint8_t> tileCoverage(cov.begin(), cov.end());
-                    scheduler->setTileCoverage(&tileCoverage);
+                    // Pass the pipeline-owned vectors straight through: the
+                    // scheduler copies internally, a temporary copy here was
+                    // a per-frame allocation + extra O(T) copy.
+                    scheduler->setTileCoverage(&pipeline->lastTileCoverage());
                     scheduler->setTileDrawn(&pipeline->lastTileDrawn());
                 }
             }
@@ -922,8 +923,8 @@ void viewer::ViewerApp::run()
                 pipeline->setClipPlane(clipEnabled, clipAxis, clipValue, clipInvert);
                 // Cross-module residency priority: instance chunk loading
                 // follows the scheduler's tile order (screen priority).
-                pipeline->setTileLoadPriority(&scheduler->tilePriorities());
-                pipeline->setTileLoadOrder(&scheduler->tileOrder());
+                pipeline->setTileLoadPriority(&scheduler->tilePriorities(), scheduler->orderVersion());
+                pipeline->setTileLoadOrder(&scheduler->tileOrder(), scheduler->orderVersion());
                 pipeline->render(g, viewProj, frustum, &eyePos.x, activation,
                                  width, height, pbr);
             }
@@ -966,53 +967,86 @@ void viewer::ViewerApp::run()
 
         const double frameMs = std::chrono::duration<double, std::milli>(
             std::chrono::high_resolution_clock::now() - frameStart).count();
-        // Instance-unit working-set controller (--instance-cap-auto,
-        // experiment): the cost cap's static model settles far below the real
-        // 60 fps ceiling. Drives the scheduler's hard instance cap instead,
-        // from the p90 frame time over a FIXED 2 s window (a frame-count
-        // window changes meaning with fps), one deterministic step per
-        // 500 ms: -15% above 1.10x target, +3% below 1.02x. Starts at
-        // maxActive (optimistic) and converges down.
+        // Instance-unit working-set controller (--instance-cap-auto, default):
+        // the cost cap's static model settles far below the real 60 fps
+        // ceiling, so this controller drives the scheduler's hard instance cap
+        // instead. Fixed 2 s frame-time window (a frame-count window changes
+        // meaning with fps), one deterministic step per 500 ms. State lives in
+        // ViewerApp members and is reset on model load.
+        //   -15% when the window's p90 frame time exceeds 1.10x the target
+        //   +3%  when the window's p75 is below 1.02x the target
+        // Growth uses p75 rather than p90: isolated tail spikes (present/OS
+        // stalls) pushed the p90 above the grow threshold on every window and
+        // stalled the working set far below the real ceiling (310k on MX550
+        // sat at 28% content / 115 fps). The shrink guard still uses p90, and
+        // a shrink clears the window so the next decision reads frames from
+        // the new (smaller) working set rather than the old slow ones.
         // --all-tiles is the full-activation reference: never override it.
         if (instanceCapAuto && scheduler && !allTiles)
         {
-            static std::vector<double> samples;
-            static std::vector<double> stamps;
-            static size_t instCap = 0;
-            static double lastDecisionMs = -1e9;
             const double nowMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now().time_since_epoch()).count();
-            samples.push_back(frameMs);
-            stamps.push_back(nowMs);
-            while (!stamps.empty() && nowMs - stamps.front() > 2000.0)
+            instCapSamples.push_back(frameMs);
+            instCapStamps.push_back(nowMs);
+            while (!instCapStamps.empty() && nowMs - instCapStamps.front() > 2000.0)
             {
-                stamps.erase(stamps.begin());
-                samples.erase(samples.begin());
+                instCapStamps.erase(instCapStamps.begin());
+                instCapSamples.erase(instCapSamples.begin());
             }
-            if (instCap == 0)
-                instCap = std::max<size_t>(1, std::min<size_t>(
+            if (instCapValue == 0)
+                instCapValue = std::max<size_t>(1, std::min<size_t>(
                     model.instanceCount(), std::max<size_t>(features.maxActive, 4096)));
             const double targetMs = budgetController.targetFpsEnabled()
                 ? 1000.0 / budgetController.targetFps() : (1000.0 / 60.0);
-            if (nowMs - lastDecisionMs >= 500.0 && samples.size() >= 20)
+            // Fast guard: when the last ~12 frames alone are badly over
+            // target (p90 > 1.5x), the 2 s window is still dominated by the
+            // pre-ramp fast frames. Shrink now instead of waiting for the
+            // window to catch up - a 1M model on MX550 ramped to 300k+ active
+            // and dipped to ~37 fps for seconds before the first decision.
+            if (instCapSamples.size() >= 20 && nowMs - instCapLastDecisionMs >= 200.0)
             {
-                std::vector<double> sorted(samples);
+                const size_t m = std::min<size_t>(12, instCapSamples.size());
+                std::vector<double> recent(instCapSamples.end() - m, instCapSamples.end());
+                std::sort(recent.begin(), recent.end());
+                const double recentP90 = recent[(m * 9) / 10];
+                if (recentP90 > targetMs * 1.5)
+                {
+                    instCapValue = std::max<size_t>(4096, instCapValue * 85 / 100);
+                    instCapSamples.clear();
+                    instCapStamps.clear();
+                    instCapLastDecisionMs = nowMs;
+                }
+            }
+            if (nowMs - instCapLastDecisionMs >= 500.0 && instCapSamples.size() >= 20)
+            {
+                std::vector<double> sorted(instCapSamples);
                 std::sort(sorted.begin(), sorted.end());
                 const double p90 = sorted[(sorted.size() * 9) / 10];
+                const double p75 = sorted[(sorted.size() * 3) / 4];
                 if (p90 > targetMs * 1.10)
-                    instCap = std::max<size_t>(4096, instCap * 85 / 100);
-                else if (p90 < targetMs * 1.02)
-                    instCap = std::min<size_t>(model.instanceCount(), instCap * 103 / 100);
-                lastDecisionMs = nowMs;
+                {
+                    instCapValue = std::max<size_t>(4096, instCapValue * 85 / 100);
+                    // Drop the pre-shrink frame samples: they measured a
+                    // working set that no longer exists (eviction follows the
+                    // new cap within ~30 frames), and carrying them into the
+                    // next decision made the controller read the old slow
+                    // frames and shrink again - a cascade that overshot the
+                    // equilibrium by several 15% steps.
+                    instCapSamples.clear();
+                    instCapStamps.clear();
+                }
+                else if (p75 < targetMs * 1.02)
+                    instCapValue = std::min<size_t>(model.instanceCount(), instCapValue * 103 / 100);
+                instCapLastDecisionMs = nowMs;
             }
-            scheduler->setMaxActive(instCap);
+            scheduler->setMaxActive(instCapValue);
             scheduler->setHardMaxActive(true);
             scheduler->setActiveCostCap(0);
             if ((frameIndex % 120) == 0)
                 std::fprintf(stderr, "[inst-cap] cap=%zu active=%llu samples=%zu\n",
-                             instCap,
+                             instCapValue,
                              static_cast<unsigned long long>(scheduler->activeInstanceCount()),
-                             samples.size());
+                             instCapSamples.size());
         }
         // Adaptive render scale (--render-scale auto): driven by the ACTUAL
         // frame time (mean of the last 8 frames), not the GPU draw estimate -
@@ -1023,28 +1057,23 @@ void viewer::ViewerApp::run()
         // the cooldown is time based.
         if (renderScaleAuto && pipeline)
         {
-            static double history[16] = {};
-            static int histPos = 0, histCount = 0;
-            static auto lastChange = std::chrono::steady_clock::now() -
-                                     std::chrono::seconds(10);
-            static double cooldownMs = 0.0;
-            history[histPos] = frameMs;
-            histPos = (histPos + 1) % 16;
-            histCount = std::min(histCount + 1, 16);
+            renderScaleHistory[renderScaleHistPos] = frameMs;
+            renderScaleHistPos = (renderScaleHistPos + 1) % 16;
+            renderScaleHistCount = std::min(renderScaleHistCount + 1, 16);
             // Worst frame of the window, not the mean or median: the frame
             // distribution is bimodal (a few very slow frames), so the mean
             // is dominated by spikes while the median ignores them. Scaling
             // down on the worst frame and back up only when even the worst
             // recent frame is fast keeps the decision stable.
             double sorted[16];
-            for (int i = 0; i < histCount; ++i) sorted[i] = history[i];
-            std::sort(sorted, sorted + histCount);
+            for (int i = 0; i < renderScaleHistCount; ++i) sorted[i] = renderScaleHistory[i];
+            std::sort(sorted, sorted + renderScaleHistCount);
             // p90 of the window: tolerates one outlier frame but reacts to a
             // systematic tail (the distribution is bimodal, so mean/median
             // both mislead - see BENCHMARK 115).
-            const double meanMs = sorted[(histCount * 9) / 10];
+            const double meanMs = sorted[(renderScaleHistCount * 9) / 10];
             const double sinceMs = std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - lastChange).count();
+                std::chrono::steady_clock::now() - renderScaleLastChange).count();
             // Metric switch for the A/B: the frame time is vsync-clamped to
             // ~16.7 ms at 60 Hz, so under vsync the controller can only ever
             // scale DOWN (the up threshold is unreachable) - the observed
@@ -1052,7 +1081,7 @@ void viewer::ViewerApp::run()
             // instead, which still shows headroom under vsync.
             static const bool scaleUseGpu = std::getenv("FVM_SCALE_GPU") != nullptr;
             const double metricMs = scaleUseGpu ? budgetController.controllerMs() : meanMs;
-            if (histCount >= 4 && sinceMs > cooldownMs && metricMs > 0.0)
+            if (renderScaleHistCount >= 4 && sinceMs > renderScaleCooldownMs && metricMs > 0.0)
             {
                 const double targetMs = budgetController.targetFpsEnabled()
                     ? 1000.0 / budgetController.targetFps() : (1000.0 / 60.0);
@@ -1064,15 +1093,14 @@ void viewer::ViewerApp::run()
                 static const bool scalePid = std::getenv("FVM_SCALE_PID") != nullptr;
                 if (scalePid)
                 {
-                    static double integral = 0.0;
-                    static double prevError = 0.0;
                     // Positive error = headroom (frame faster than target).
                     const double error = (targetMs - meanMs) / targetMs;
-                    integral = std::clamp(integral + error * 0.1, -2.0, 2.0);
-                    const double derivative = error - prevError;
-                    prevError = error;
+                    renderScalePidIntegral =
+                        std::clamp(renderScalePidIntegral + error * 0.1, -2.0, 2.0);
+                    const double derivative = error - renderScalePidPrevError;
+                    renderScalePidPrevError = error;
                     const double kp = 0.10, ki = 0.010, kd = 0.050;
-                    const double u = kp * error + ki * integral + kd * derivative;
+                    const double u = kp * error + ki * renderScalePidIntegral + kd * derivative;
                     // Asymmetric: react quickly downwards, creep upwards.
                     const double step = std::clamp(u, -0.5, 0.03);
                     next = std::clamp(static_cast<float>(cur * (1.0 + step)), 0.25f, 1.0f);
@@ -1085,8 +1113,8 @@ void viewer::ViewerApp::run()
                 if (std::fabs(next - cur) > 0.02f)
                 {
                     pipeline->setRenderScale(next);
-                    cooldownMs = (next < cur) ? 200.0 : 5000.0;
-                    lastChange = std::chrono::steady_clock::now();
+                    renderScaleCooldownMs = (next < cur) ? 200.0 : 5000.0;
+                    renderScaleLastChange = std::chrono::steady_clock::now();
                     std::fprintf(stderr,
                                  "[render-scale] %.2f -> %.2f (metric %.2f ms, target %.2f ms)\n",
                                  cur, next, metricMs, targetMs);
@@ -1203,11 +1231,9 @@ void viewer::ViewerApp::run()
                         // sample produced a 190k <-> 366k sawtooth (visible as
                         // active swinging 52k <-> 128k). Require three
                         // consecutive over-target samples.
-                        static int overTargetSamples = 0;
-                        static uint64_t growLockFrame = 0; // local frameIndex
-                        overTargetSamples = (controllerMs > capShrinkMs)
-                            ? overTargetSamples + 1 : 0;
-                        if (overTargetSamples >= 3)
+                        costCapOverTargetSamples = (controllerMs > capShrinkMs)
+                            ? costCapOverTargetSamples + 1 : 0;
+                        if (costCapOverTargetSamples >= 3)
                         {
                             // Over the target: freeze the cap at the current
                             // working set. The active geometry cannot be
@@ -1235,10 +1261,10 @@ void viewer::ViewerApp::run()
                             // time lags the activation by several frames, so
                             // immediate regrowth overshoots into a 52k<->128k
                             // oscillation.
-                            growLockFrame = frameIndex + 30;
+                            costCapGrowLockFrame = frameIndex + 30;
                         }
                         else if (controllerMs < capGrowMs &&
-                                 frameIndex > growLockFrame)
+                                 frameIndex > costCapGrowLockFrame)
                         {
                             // Calibrated growth: scale the working set by the
                             // measured headroom ratio instead of a fixed 3%

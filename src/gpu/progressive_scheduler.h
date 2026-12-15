@@ -236,6 +236,13 @@ public:
     // Current priority order (highest first): the residency manager walks it
     // instead of re-sorting the active set.
     const std::vector<uint32_t>& tileOrder() const { return _tileOrder; }
+    // Bumped every time the priority order / priorities are rebuilt, so the
+    // renderer can skip copying two T-sized vectors every frame.
+    uint64_t orderVersion() const { return _orderVersion; }
+    // Working-set cap currently enforced (runtime value, not the CLI default).
+    size_t maxActive() const { return _maxActive; }
+    // Number of tile buckets the activation mask covers (for summaries).
+    size_t tileBucketCount() const { return _tileActivation.size(); }
 
 private:
     const fvm::Model& _model;
@@ -289,11 +296,7 @@ private:
     size_t _activeCostCap = 0;
     size_t _totalCost = 0;
     uint64_t _frameIndex = 0;
-    // Wall-clock time (seconds) each tile was last inside the frustum. Time,
-    // not frame count: a 10M scene runs at ~14 fps, so a frame-based grace
-    // period silently stretched to 13 s.
-    std::vector<double> _lastVisibleTime;
-    double _nowSeconds = 0.0;
+    uint64_t _orderVersion = 0;
     // Monotonic progressive state; update() returns it in full.
     std::vector<uint8_t> _tileActivation;
     std::vector<uint32_t> _tileOrder;

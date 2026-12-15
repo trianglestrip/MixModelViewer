@@ -456,6 +456,21 @@ void ViewerApp::connectSlots()
     }));
     _slotConnections.push_back(modelLoaded.connect([this](const std::string&) {
         budgetController.reset();
+        // Reset every frame-time feedback controller: the previous model's
+        // working-set cap and its stale frame samples must not carry over.
+        instCapSamples.clear();
+        instCapStamps.clear();
+        instCapValue = 0;
+        instCapLastDecisionMs = -1e9;
+        costCapOverTargetSamples = 0;
+        costCapGrowLockFrame = 0;
+        for (double& v : renderScaleHistory) v = 0.0;
+        renderScaleHistPos = 0;
+        renderScaleHistCount = 0;
+        renderScaleLastChange = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+        renderScaleCooldownMs = 0.0;
+        renderScalePidIntegral = 0.0;
+        renderScalePidPrevError = 0.0;
     }));
     _slotConnections.push_back(modelLoaded.connect([this](const std::string&) {
         refitCameraToModel();

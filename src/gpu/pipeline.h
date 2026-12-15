@@ -823,12 +823,16 @@ public:
     // Cross-module residency priority: the scheduler's per-tile screen
     // priority. When set (non-empty), the active-tile load order in render()
     // follows it (higher first, 0 = off-frustum last) instead of the local
-    // HiZ-visible/eye-distance heuristic. Copied; the caller may reuse its
-    // buffer.
-    void setTileLoadPriority(const std::vector<float>* priorities);
+    // HiZ-visible/eye-distance heuristic. Copied only when `version` differs
+    // from the last applied version (the scheduler bumps it per re-sort; the
+    // vector is unchanged otherwise and T-sized copies every frame were pure
+    // overhead on 77.5k-tile models).
+    void setTileLoadPriority(const std::vector<float>* priorities,
+                             uint64_t version = UINT64_MAX);
     // Scheduler priority order (highest first). When set, the instance-chunk
     // load order walks it in O(T) instead of sorting the active set.
-    void setTileLoadOrder(const std::vector<uint32_t>* order);
+    void setTileLoadOrder(const std::vector<uint32_t>* order,
+                          uint64_t version = UINT64_MAX);
     void setInstancePoolSlots(uint32_t slots); // 0 = all
     void configureInstanceResidency(uint32_t chunkSize, uint32_t maxSlots);
     // Residency fact for the scheduler's IO cost term: true when every
@@ -874,6 +878,8 @@ private:
     // External tile load priority (see setTileLoadPriority).
     std::vector<float> _tileLoadPriority;
     std::vector<uint32_t> _tileLoadOrder; // scheduler order, highest priority first
+    uint64_t _tileLoadPriorityVersion = UINT64_MAX;
+    uint64_t _tileLoadOrderVersion = UINT64_MAX;
 
 public:
     struct GeometryResidencyManager {

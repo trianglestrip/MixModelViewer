@@ -587,16 +587,20 @@ bool Pipeline::ensureGeometryResident(osg::GLExtensions* g)
 }
 
 
-void Pipeline::setTileLoadPriority(const std::vector<float>* priorities)
+void Pipeline::setTileLoadPriority(const std::vector<float>* priorities, uint64_t version)
 {
+    if (version != UINT64_MAX && version == _tileLoadPriorityVersion) return;
+    _tileLoadPriorityVersion = version;
     if (priorities && !priorities->empty())
         _tileLoadPriority = *priorities;
     else
         _tileLoadPriority.clear();
 }
 
-void Pipeline::setTileLoadOrder(const std::vector<uint32_t>* order)
+void Pipeline::setTileLoadOrder(const std::vector<uint32_t>* order, uint64_t version)
 {
+    if (version != UINT64_MAX && version == _tileLoadOrderVersion) return;
+    _tileLoadOrderVersion = version;
     if (order && !order->empty())
         _tileLoadOrder = *order;
     else

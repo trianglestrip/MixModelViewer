@@ -5226,3 +5226,50 @@ which is the property the old numbers violated. All three gated models still
 PASS (`--ssao-test` on stress_310k min 0.592). The AO is now conservative and
 mostly subtle on real models; the strength knobs are `--ssao-radius`,
 `--ssao-intensity`, `--ssao-slices`, `--ssao-steps`. Gates 15/15.
+
+## 149. 2026-12-14: review fixes (controller reset, eviction budget, p75 growth)
+
+Found while reviewing/scheduling + benchmarking the 15 local models on the
+MX550 (offscreen, `--benchmark 10 --offscreen --no-hud`, defaults on):
+
+1. **Instance-cap controller state survived a model switch.** The controller
+   state (`instCap`, sample window, decision clock) was function-local
+   `static` inside `ViewerApp::run()`; `modelLoaded` reset only
+   `budgetController`. After `--switch-to` 310k -> 1m the new model inherited
+   cap 190,378 (instead of the optimistic 1,000,000) and the 90.7 ms load
+   stall sat in the p90 window, cascading four 15% cuts to active
+   78,400/1,000,000 (7.8%) at 101.6 fps, then regrowing at +3%/500 ms.
+   Fixed: state moved to `ViewerApp` members and cleared in the `modelLoaded`
+   slot (also legacy cost-cap and `--render-scale auto` state).
+2. **Visible eviction was a fixed 16 tiles/frame.** On the 77.5k-tile file
+   (4 instances/tile) that removed ~64 instances/frame (~2,750/s): the cap
+   fell to 16,627 while active stayed 164,200 (10x over cap), 43 fps for the
+   whole run. Fixed: budget in instances, `max(256, gap/30)` per update
+   (~0.5 s to shed the over-cap gap). Active now follows the cap.
+3. **p90-driven growth stalled below the ceiling.** Isolated tail spikes kept
+   p90 above the grow threshold, so 310k sat at 28% content / 115 fps.
+   Growth now uses p75 (<1.02x target); shrink still uses p90 (>1.10x
+   target); a shrink clears the sample window (no cascade from pre-shrink
+   slow frames); a fast guard shrinks when the last 12 frames' p90 > 1.5x
+   target (>= 200 ms since the last decision).
+
+Offscreen 10 s default path, before -> after (two runs each):
+
+| model | before fps / active | after fps / active |
+|---|---|---|
+| stress_310k | 94.8 / 86,768 | 92.0 / 66,560; 87.8 / 52,224 |
+| stress_1m | 58.4 / 63,040; 54.9 / 63,040 | 71.6 / 80,960; 60.5 / 53,312 |
+| stress_310k_tinytiles | 43.2 / 164,200 (cap 16,627) | 80.5 / 32,328; 79.8 / 32,328 (active == cap) |
+
+Also fixed in the same pass: the `[sched]` summary printed the CLI
+`hardMaxActive`/`features.maxActive` instead of the runtime
+`scheduler->hardMaxActive()`/`maxActive()`; `--help` still said the
+`--lod-proxy-px` default was 2.0 (it is 50.0); the 10s summary called
+`scheduler->update()` again just to read the bucket count (new
+`tileBucketCount()`); `setTileLoadPriority/Order` now cache by
+`orderVersion()` (no T-sized copies per frame); `setTileCoverage/Drawn` use
+resize+memcpy; the debug-only `_lastVisibleTime` dead code and the
+always-zero reclaim grace check are gone. Local uncommitted shadow WIP:
+`destroyRenderTargets()` now releases its 2048^2 depth texture + FBO (was a
+16 MB leak per model load). Gates **20/20 PASS**, frame-hash
+`0x38b05ac9dc80f813` unchanged.

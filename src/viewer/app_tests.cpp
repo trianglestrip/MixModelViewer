@@ -68,8 +68,7 @@ if (frameTimes.size() > 2)
     if (pipeline && scheduler)
         std::printf("[fvm_viewer] active instances=%zu/%zu tiles=%zu visible(last)=%u\n",
                     scheduler->activeInstanceCount(), model.instanceCount(),
-                    [&] { const float e[3] = {eyePos.x, eyePos.y, eyePos.z};
-                          return scheduler->update(e).size(); }(),
+                    scheduler->tileBucketCount(),
                     static_cast<uint32_t>(pipeline->readVisibleCount(g)));
     // Occlusion-deferred backlog at benchmark end (PARITY_ROADMAP 8.2
     // P0, round 26): inactive tiles the Hi-Z mask still reports hidden.
@@ -84,9 +83,9 @@ if (frameTimes.size() > 2)
                     scheduler->residentTileCount(),
                     scheduler->prefetchedTileCount(),
                     scheduler->evictedTilesTotal(),
-                    hardMaxActive ? 1 : 0,
+                    scheduler->hardMaxActive() ? 1 : 0,
                     features.is(viewer::Feature::CostBudget) ? 1 : 0,
-                    features.maxActive,
+                    scheduler->maxActive(),
                     scheduler->activeCostCap(),
                     scheduler->activeCost(),
                     scheduler->totalCost(),
