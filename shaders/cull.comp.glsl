@@ -108,6 +108,12 @@ uniform uint uAllVisible;      // 1 = the whole scene is inside the frustum,
 uniform uint uRetestOccluded; // 1 = second pass: process only Hi-Z-occluded tiles
                                //     tile gating is skipped in phase 2
 uniform uint uGroupsPerTile;   // ceil(tileSize / 128), workgroups per tile
+// Flat dispatch for small tiles: 1 = one thread per instance instead of
+// tileCount * ceil(tileSize/128) workgroups. A tile smaller than one
+// workgroup (tileSize < 128) wastes (128 - tileSize)/128 of every workgroup;
+// at 77.5k tiles x 4 instances that is 9.9M threads for 310k instances (32x
+// oversubscription). The tile gates then run per thread from inst.tileId.
+uniform uint uFlatDispatch;
 uniform uint uTileCount;       // number of tiles in the table
 uniform uint uTileSize;        // instances per tile (fixed-size chunks)
 uniform uint uInstanceCount;   // total instances, bounds the last partial tile
@@ -288,7 +294,7 @@ void main()
     // Branch on the uniform, never on tiles.length(): the tile buffers are
     // always bound, but reading an unbound SSBO would be undefined behaviour,
     // and for legacy files tileCount is zero.
-    if (uHasTiles != 0u) {
+    if (uHasTiles != 0u && uFlatDispatch == 0u) {
         // Tile path with sub-chunking: one workgroup covers 128 instances of
         // one tile. Keeping one instance per thread preserves the flat
         // dispatch shape of the legacy path, while the whole-tile early exit
@@ -350,8 +356,13 @@ void main()
             }
         }
     } else {
-        // Legacy path: one thread per instance over the whole array. The
-        // activation gates run per thread from the instance's own tileId.
+        // Flat path: one thread per instance. Used for legacy files (no tile
+        // table) and for tile files whose tiles are smaller than one
+        // workgroup (uFlatDispatch = 1): dispatching one workgroup per tile
+        // there spawns up to 32x more invocations than instances. The tile
+        // visibility/activation gates then run per thread from the instance's
+        // own tileId (instances are stored contiguously per tile, so a warp
+        // still reads one tile flag).
         const uint i = gl_GlobalInvocationID.x;
         if (i < uInstanceCount) {
             uint fetchIdx = i;
@@ -364,6 +375,11 @@ void main()
             }
             const InstanceRecord inst = loadInst(fetchIdx);
             if (inst.visible == 0u) return;
+            if (uHasTiles != 0u) {
+                if (inst.tileId >= uActiveTileCount) return;
+                if (uAllVisible == 0u && inst.tileId < uTileCount &&
+                    tileVisible[inst.tileId] == 0u) return;
+            }
             if (inst.tileId >= uActiveTileCount) return;
             if (tileActivation[inst.tileId] == 0u) return;
             if (uIsolate != 0u && selection[i] == 0u) return;

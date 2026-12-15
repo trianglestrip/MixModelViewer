@@ -96,9 +96,19 @@ uniform int uMono;
 uniform float uRoughness;
 uniform float uMetalness;
 // Image-based ambient lighting: 3rd-order SH irradiance of the environment
-// (z-up world) and an intensity gate (0 = analytic hemisphere fallback).
+// (z-up world) and an intensity gate (0 = analytic hemisphere fallback). The
+// SH is projected from the active environment map, or from the procedural
+// sky when none is loaded.
 uniform vec3 uSh[9];
 uniform float uAmbientIntensity;
+// Environment IBL specular: prefiltered radiance cubemap (mips = roughness)
+// plus the split-sum BRDF LUT. uEnvEnabled = 0 keeps the cheap SH reflection
+// path, so the default (no environment) stays byte-identical.
+uniform samplerCube uEnvSpec;
+uniform sampler2D uEnvBrdf;
+uniform int uEnvEnabled;
+uniform int uEnvMips;
+uniform float uEnvIntensity;
 
 // Irradiance from the SH coefficients (band-convolved on the CPU).
 vec3 shIrradiance(vec3 n)
@@ -329,14 +339,32 @@ void main()
     vec3 ambient = mix(ground, sky, 0.5 + 0.5 * N.z) * albedo * (1.0 - metalness * 0.5) * 1.35;
     if (uAmbientIntensity > 0.0)
     {
-        // Image-based ambient: 3rd-order SH irradiance of the environment for
-        // the diffuse term, plus a cheap specular term evaluated along the
-        // reflection vector. Replaces the analytic hemisphere above.
-        vec3 irr = shIrradiance(N);
-        vec3 R = reflect(-V, N);
-        vec3 envSpec = shIrradiance(R);
-        ambient = (albedo * (1.0 - metalness) * irr / 3.14159265 +
-                   envSpec * F0 * (1.0 - roughness * 0.7)) * uAmbientIntensity;
+        if (uEnvEnabled != 0)
+        {
+            // Environment IBL: SH diffuse irradiance projected from the
+            // environment, plus split-sum specular (prefiltered cubemap
+            // radiance for the roughness + BRDF LUT term, Karis 2013).
+            vec3 irr = shIrradiance(N);
+            vec3 diffuseIBL = albedo * (1.0 - metalness) * irr / 3.14159265;
+            vec3 R = reflect(-V, N);
+            const float lod = roughness * float(max(uEnvMips - 1, 0));
+            vec3 pre = textureLod(uEnvSpec, R, lod).rgb;
+            vec2 ab = texture(uEnvBrdf, vec2(max(dot(N, V), 0.0), roughness)).rg;
+            vec3 specularIBL = pre * (F0 * ab.x + ab.y);
+            ambient = (diffuseIBL + specularIBL) * uEnvIntensity * uAmbientIntensity;
+        }
+        else
+        {
+            // Legacy path, kept byte-identical to the pre-environment shader:
+            // SH irradiance for diffuse plus a cheap reflection term. Do not
+            // refactor this expression - the default frame/color hashes are
+            // compared bit for bit.
+            vec3 irr = shIrradiance(N);
+            vec3 R = reflect(-V, N);
+            vec3 envSpec = shIrradiance(R);
+            ambient = (albedo * (1.0 - metalness) * irr / 3.14159265 +
+                       envSpec * F0 * (1.0 - roughness * 0.7)) * uAmbientIntensity;
+        }
     }
 
     // Fresnel-driven rim keeps silhouette readability on dark parts.

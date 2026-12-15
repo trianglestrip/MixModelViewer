@@ -69,6 +69,17 @@ def main():
         report(f"validate {model}", ok,
                f" ({lines[0].strip() if lines else 'no validate output'})")
 
+    # 1a) Environment IBL must not change culling counts: the sky background
+    #     writes no depth, and the IBL only changes shading.
+    env_path = OUT / "stress_310k.fvm"
+    if env_path.exists():
+        proc = run([str(env_path), "--validate", "--benchmark", "3",
+                    "--all-tiles", "--env", "studio"])
+        ok = proc.returncode == 0 and "FAIL" not in proc.stdout
+        lines = [ln for ln in proc.stdout.splitlines() if "[validate]" in ln]
+        report("validate env studio stress_310k.fvm", ok,
+               f" ({lines[0].strip() if lines else 'no validate output'})")
+
     # 1b) Multi-select / isolate: select-all must reproduce the baseline
     #     visible count and a one-instance selection may leave at most one.
     iso_model = OUT / "stress_310k.fvm"
@@ -328,6 +339,49 @@ def main():
                 tex is not None and tex.group(1) == "3"
         report("textured-normal-map", nrm_ok,
                f" (color {nrm_color} vs base {hashes[0] if hashes else None}, depth {nrm_depth})")
+
+        # 2e-1d) Environment IBL: a preset changes the shaded color while the
+        #        sky background writes no depth (the depth hash must match the
+        #        no-environment baseline), and two presets must differ.
+        env_fvm = tmp / "textured_raw.fvm"
+        env_ok = False
+        env_colors = []
+        if ok and env_fvm.exists() and depths and hashes and \
+                depths[0] is not None and hashes[0] is not None:
+            for preset in ("studio", "sunset"):
+                proc = run([str(env_fvm), "--benchmark", "1", "--no-hud",
+                            "--frame-hash", "--env", preset])
+                cm = re.search(r"color-hash=(0x[0-9a-f]+)", proc.stdout)
+                dm = re.search(r"depth-hash=(0x[0-9a-f]+)", proc.stdout)
+                if proc.returncode != 0 or cm is None or dm is None or \
+                        dm.group(1) != depths[0]:
+                    env_colors.append(None)
+                else:
+                    env_colors.append(cm.group(1))
+            env_ok = None not in env_colors and \
+                env_colors[0] != hashes[0] and env_colors[1] != hashes[0] and \
+                env_colors[0] != env_colors[1]
+        report("env-ibl (studio/sunset)", env_ok,
+               f" (colors {env_colors[0] if env_colors else None} / "
+               f"{env_colors[1] if len(env_colors) > 1 else None}, "
+               f"depth {depths[0] if depths else None})")
+
+        # The sky background must contribute to the image: toggling it off
+        # changes the color hash while the depth hash stays the same.
+        bg_ok = False
+        bg_color = bg_depth = None
+        if env_ok:
+            proc = run([str(env_fvm), "--benchmark", "1", "--no-hud",
+                        "--frame-hash", "--env", "studio", "--no-env-bg"])
+            bm = re.search(r"color-hash=(0x[0-9a-f]+)", proc.stdout)
+            bd = re.search(r"depth-hash=(0x[0-9a-f]+)", proc.stdout)
+            bg_color = bm.group(1) if bm else None
+            bg_depth = bd.group(1) if bd else None
+            bg_ok = proc.returncode == 0 and bg_color is not None and \
+                bg_color != env_colors[0] and bg_depth == depths[0]
+        report("env-background (sky vs solid)", bg_ok,
+               f" (color {bg_color} vs sky {env_colors[0] if env_colors else None}, "
+               f"depth {bg_depth})")
 
         # 2e-2) Exact box selection: the rectangle pick must agree with the
         #       point pick on a single pixel. Uses the textured cube (convex,

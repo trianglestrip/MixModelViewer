@@ -7,6 +7,8 @@
 #include "backends/imgui_impl_opengl3.h"
 #include "backends/imgui_impl_win32.h"
 
+#include <cstdio>
+
 namespace viewer {
 
 namespace {
@@ -232,6 +234,38 @@ void ViewerApp::drawStatisticsPanel()
     {
         features.set(viewer::Feature::BackfaceCulling, backfaceOn);
         bus.configChanged.emit(features);
+    }
+    // Environment IBL selector: presets are built in; file paths come from
+    // --env <file.hdr>. The sky toggle only controls the background pass.
+    {
+        static const char* kEnvItems[] = {"none", "studio", "sunset", "overcast", "night"};
+        constexpr int kEnvCount = 5;
+        int current = 0;
+        for (int i = 0; i < kEnvCount; ++i)
+            if (env == kEnvItems[i]) current = i;
+        ImGui::SetNextItemWidth(150.0f);
+        if (ImGui::BeginCombo("Environment", kEnvItems[current]))
+        {
+            for (int i = 0; i < kEnvCount; ++i)
+            {
+                const bool selected = (i == current);
+                if (ImGui::Selectable(kEnvItems[i], selected))
+                {
+                    env = kEnvItems[i];
+                    if (pipeline && g)
+                    {
+                        std::string envError;
+                        if (!pipeline->setEnvironment(g, env, &envError))
+                            std::fprintf(stderr, "[env] %s\n", envError.c_str());
+                    }
+                }
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Sky bg", &envBackground) && pipeline)
+            pipeline->setEnvironmentBackground(envBackground);
     }
     ImGui::Text("MSAA %dx (restart to change)", grantedSamples);
     // Operator speed multipliers: pan/zoom are applied per input event,

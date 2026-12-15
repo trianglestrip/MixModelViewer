@@ -5273,3 +5273,106 @@ always-zero reclaim grace check are gone. Local uncommitted shadow WIP:
 `destroyRenderTargets()` now releases its 2048^2 depth texture + FBO (was a
 16 MB leak per model load). Gates **20/20 PASS**, frame-hash
 `0x38b05ac9dc80f813` unchanged.
+
+## 150. 2026-12-15: cull dispatch scaling and static tile-mask reuse
+
+Two scheduling/cull hot spots found while reviewing the 77.5k-tile asset
+(`stress_310k_tinytiles.fvm`, tileSize = 4):
+
+1. **Instance-cull dispatch was 32x oversubscribed.** The tile path dispatches
+   `tileCount * ceil(tileSize/128)` workgroups of 128 threads; a 4-instance
+   tile therefore spawns 128 invocations for 4 instances. Tinytiles measured
+   `gpu-cull-p2 = 1.15 ms` against 310k instances, versus 0.15 ms on the
+   303-tile asset (which dispatches exactly one thread per instance).
+   Fix: `uFlatDispatch` (cull.comp.glsl) selects the flat per-instance
+   dispatch when `tileSize < 128`; the tile-visible/activation gates then run
+   per thread from `inst.tileId`. `FVM_NO_FLAT_CULL=1` forces the old path.
+2. **The Hi-Z tile test re-ran every static frame.** The pyramid is already
+   reused while the camera rests (`[hiz] build=1 reused(static)=906/950`), and
+   the tile mask is a pure function of the pyramid, the view-projection and
+   the static tile/proxy AABBs, so the re-dispatch was pure waste. Fix: cache
+   the mask for the exact view-projection + `_hizBuildSeq`
+   (`FVM_NO_TILE_MASK_CACHE=1` to disable). `reset.comp.glsl` no longer zeroes
+   `tileVisible` (both tile passes write every entry anyway), and the
+   scheduler's tileVisible/tileDrawn snapshot only runs when a tile pass
+   actually ran.
+
+Same pass, small CPU/bandwidth items: coverage/drawn counts sync only when a
+new mask arrives; the `tileIoPending` probe is skipped for unchunked pools;
+the offscreen path no longer clears the default framebuffer (the full-window
+blit covers it; the clear color is still set for the scene clear).
+
+Offscreen 10 s, default path, MX550 (two runs each):
+
+| model | before fps / gpu-cull / p2 | after fps / gpu-cull / p2 |
+|---|---:|---:|
+| stress_310k_tinytiles | 80.3 / 1.618 / 0.947 ms | **83.8-84.6 / 0.575 / 0.343 ms** |
+| stress_310k | 90.4 / 0.309 / 0.076 ms | 90.2-90.5 / 0.311 / 0.077 ms |
+| stress_1m | - / - / - | 60.1-60.4 / 0.560 / 0.149 ms |
+
+A/B on the tinytiles asset (`FVM_NO_FLAT_CULL` / `FVM_NO_TILE_MASK_CACHE`):
+
+| config | fps | gpu-cull | gpu-cull-p2 | active |
+|---|---:|---:|---:|---:|
+| both off | 79.1 | 1.618 | 0.947 | 32,328 |
+| flat only | 81.6 | 1.045 | 0.341 | 44,748 |
+| mask cache only | 80.3 | 1.149 | 0.949 | 32,328 |
+| both on | 83.8-84.6 | 0.575 | 0.343 | 48,056-57,524 |
+
+The freed GPU time does not show up as raw fps alone: the instance-cap
+controller spends it on more content (active instances +50-78% on tinytiles
+at the same frame target), which is the intended behaviour.
+
+Correctness: gates **20/20 PASS**, frame-hash `0x38b05ac9dc80f813` unchanged
+(`--all-tiles` reference path); `--validate --all-tiles` PASS on stress_310k,
+stress_310k_tinytiles and occlusion_walls_proxy (cull-outputs + hide-instance).
+
+Note: a first incremental build produced a mixed-object binary (a header was
+edited mid-build) that crashed with 0xC0000005; a clean rebuild is required
+after header edits. The committed tree was verified with a clean rebuild.
+
+## 151. 2026-12-15: environment IBL (several environment maps) and sky background
+
+Optional, off by default: `--env none` keeps the procedural-sky SH ambient and
+the solid clear color, and the default image is bit-identical (textured gates'
+constants and the BC7 color hash are unchanged). `--env <name>` enables:
+
+| part | implementation |
+|---|---|
+| sources | deterministic procedural equirect HDR presets `studio`, `sunset`, `overcast`, `night` (1024x512, linear, z-up); Radiance `.hdr` files (RGBE, scanline RLE and flat) via a small built-in reader |
+| diffuse IBL | environment projected to 3rd-order SH on the CPU (pi / 2pi/3 / pi/4 band convolution, same convention as the procedural sky) and fed to the existing `uSh` |
+| specular IBL | 128^2 RGBA16F cubemap with 6 mips GGX-prefiltered by `env_prefilter.comp.glsl` (48 importance samples, roughness = level/(mips-1)) + 128^2 RG16F split-sum BRDF LUT (`env_brdf.comp.glsl`, 64 samples); the fragment samples `textureLod` at the material roughness and applies `F0*A+B` |
+| background | fullscreen triangle after the scene at `glDepthFunc(GL_EQUAL)` (depth 1.0), sampling the equirect map; writes color + rotation-only velocity for TAA, never depth (Hi-Z / SSAO / depth hashes unaffected) |
+
+Controls: `--env <preset|file.hdr>`, `--no-env-bg`, HUD "Environment" combo and
+"Sky bg" checkbox. The environment is Pipeline state and is re-applied after a
+model switch (`--env` survives HUD reloads).
+
+Evidence (MX550, offscreen, 3 s, `--all-tiles`):
+
+| preset | depth hash | color hash |
+|---|---|---|
+| none (default) | `0x38b05ac9dc80f813` | `0x4b31908c0e9dd5e7` |
+| studio | `0x38b05ac9dc80f813` | `0x76164ac5a0210b47` |
+| sunset | `0x38b05ac9dc80f813` | `0x641d1749e9c4257d` |
+| overcast | `0x38b05ac9dc80f813` | `0xd87ffee5a50ec762` |
+| night | `0x38b05ac9dc80f813` | `0x9cbd24358fe5e8c3` |
+
+- `--validate --all-tiles --env studio`: cull-outputs / hide-instance PASS.
+- Hand-written 64x32 RGBE latlong: loads (`[env] ...hdr`), depth unchanged,
+  color `0x60932e5604167a39`.
+- Cost (paired, same content): ferrari 3 s default 349 -> 325 fps
+  (p50 2.76 -> 3.02 ms, +0.26 ms for the extra specular fetch + sky pass).
+  stress_310k 10 s default keeps the 60 fps target (the instance-cap controller
+  trades a little content for the extra fragment work); the all-tiles 310k
+  runs drifted thermally (first run faster than all later runs), so they do
+  not isolate the IBL cost.
+- Gates **23/23** (new: `env-ibl (studio/sunset)`,
+  `env-background (sky vs solid)`, `validate env studio stress_310k.fvm`);
+  frame-hash `0x38b05ac9dc80f813` and the BC7 color constant
+  `0x6cf19c189c37887d` unchanged.
+
+Note: `env none` keeps the legacy ambient expression verbatim. Refactoring it
+(temporarily) changed the textured color hashes through FP contraction even
+though the math was identical - the default path is hash-gated, so the
+env-off branch must not be algebraically reordered.

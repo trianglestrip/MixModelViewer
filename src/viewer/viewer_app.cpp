@@ -72,6 +72,18 @@ bool ViewerApp::createModelObjects(std::string* err) {
         pipeline.reset();
         return false;
     }
+    // Environment IBL is per-Pipeline state (textures + SH projection), so it
+    // is re-applied after every model load / HUD model switch.
+    pipeline->setEnvironmentBackground(envBackground);
+    if (!env.empty() && env != "none")
+    {
+        std::string envError;
+        if (!pipeline->setEnvironment(g, env, &envError))
+            std::fprintf(stderr, "[env] %s\n", envError.c_str());
+        else
+            std::printf("[env] %s (background %s)\n", env.c_str(),
+                        envBackground ? "on" : "off");
+    }
     scheduler = std::make_unique<gpu::ProgressiveScheduler>(
         model, allTiles ? model.instanceCount() + 1 : 4096);
     activeCostCap = 0.0;

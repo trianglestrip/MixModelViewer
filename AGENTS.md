@@ -1229,6 +1229,56 @@ use the Visual Studio generator.
   `_lastVisibleTime` 死代码。门禁 **20/20 PASS**、frame-hash
   `0x38b05ac9dc80f813` 不变（门禁走 `--all-tiles`，旁路控制器）。
 
+- 第 144 轮：剔除 dispatch 规模自适应 + 静态 tile mask 复用（2026-12-15，
+  `BENCHMARK §150`）。审阅 77.5k-tile 资产（`stress_310k_tinytiles`，tileSize=4）
+  发现两处 GPU 剔除热点：
+  ① tile 路径按 `tileCount × ceil(tileSize/128)` 派发 128 线程工作组，
+  4 实例/tile 时变成 9.9M 线程处理 310k 实例（32× 过订阅），
+  `gpu-cull-p2` 1.15 ms（303-tile 资产 0.15 ms）。新增 `uFlatDispatch`：
+  `tileSize < 128` 时改每线程一实例的 flat dispatch，tile 门控由 `inst.tileId`
+  逐线程完成；`FVM_NO_FLAT_CULL=1` 可回退。
+  ② 静态相机时金字塔已复用但 tile 测试仍每帧重跑。新增 mask 缓存（键 =
+  精确 viewProj + `_hizBuildSeq`，`FVM_NO_TILE_MASK_CACHE=1` 可回退）；
+  `reset.comp.glsl` 不再清零 `tileVisible`（两个 tile pass 本就全量写），
+  scheduler 的 mask/coverage 快照只在 tile pass 真正执行时复制。
+  同轮附带：coverage/drawn 仅随新 mask 同步、unchunked 池跳过
+  `tileIoPending` 探针、离屏路径跳过多余的 default-FB clear。
+  实测（tinytiles，10 s，离屏默认）：`gpu-cull` 1.618 → **0.575 ms**、
+  `gpu-cull-p2` 0.947 → **0.343 ms**；fps 79.1 → 83.8–84.6，同时
+  active 32,328 → 48,056–57,524（空闲 GPU 时间被控制器换成了内容）。
+  310k：`gpu-cull-p2` 0.076 → 0.077（本已正确派发），无回归。
+  门禁 **20/20**、frame-hash `0x38b05ac9dc80f813` 不变；validate 三模型双 PASS。
+  教训：头文件在编译中途被修改会产生混合布局目标文件（0xC0000005），
+  改头文件后必须干净重建。
+
+- 第 145 轮：IBL 环境图 + 环境背景（2026-12-15，`BENCHMARK §151`）。
+  不引入第三方解码器/资源：
+  - 4 个确定性程序化全景预设（studio / sunset / overcast / night，
+    1024×512 线性 HDR，z-up），另支持 Radiance `.hdr`（RGBE，扫描线 RLE 与
+    flat 两种编码）任意等距柱状图；`--env <preset|file.hdr>`。
+  - 漫反射：环境图在 CPU 投影为三阶 SH（π / 2π/3 / π/4 频带卷积，与原
+    程序化天空同约定），填入既有 `uSh`；`--env none`（默认）仍用原天空 SH。
+  - 镜面：`env_prefilter.comp.glsl` 生成 128² / 6 mip 的 GGX 预滤波 cubemap
+    （48 样本，粗糙度 = level/(mips−1)），`env_brdf.comp.glsl` 生成 128²
+    RG16F split-sum BRDF LUT（64 样本）；片元按材质粗糙度 `textureLod` +
+    `F0*A+B`。
+  - 背景：场景后全屏三角形，`glDepthFunc(GL_EQUAL)` 只在深度 1.0 处采样
+    等距柱状图（不写深度），同时写仅含旋转项的 velocity 供 TAA；色调映射与
+    几何一致。
+  - HUD Statistics 增加 Environment 下拉与 Sky bg 复选框；`--no-env-bg`
+    只保留 IBL 光照、关闭天空背景。环境状态属于 Pipeline，模型切换后重放。
+  - 证据（MX550 离屏）：stress_310k `--all-tiles` 四个预设深度哈希均
+    `0x38b05ac9dc80f813`（天空不写深度），颜色各异（none
+    `0x4b31908c0e9dd5e7`、studio `0x76164ac5a0210b47`、sunset
+    `0x641d1749e9c4257d`、overcast `0xd87ffee5a50ec762`、night
+    `0x9cbd24358fe5e8c3`）；`--validate --all-tiles --env studio` 双 PASS；
+    自建 64×32 `.hdr` 加载成功（color `0x60932e5604167a39`、深度不变）。
+    成本：ferrari 3 s 配对 349→325 fps（p50 2.76→3.02 ms，+0.26 ms）；
+    stress_310k 10 s 默认路径维持帧目标（控制器以内容换取片元成本）。
+    门禁新增 env-ibl / env-background / validate env 三项，共 **23/23 PASS**；
+    默认路径（env none）逐位不变（shader 保留原表达式，BC7 颜色常数
+    `0x6cf19c189c37887d` 与纹理基线未变）。
+
 ## 7. Git workflow
 
 - Remote `origin` = `https://github.com/trianglestrip/MixModelViewer.git`.

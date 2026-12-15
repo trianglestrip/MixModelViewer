@@ -92,6 +92,15 @@ bool Pipeline::cullTilePhase(osg::GLExtensions* g, const float viewProj[16],
         // occlusion would silently turn off exactly when the camera is
         // inside the model.
         allVisible = false;
+        // Static-viewpoint reuse: the test is a pure function of the pyramid,
+        // the eye and the static AABBs, all unchanged since the last dispatch
+        // (a scene mutation triggers a pyramid rebuild and bumps the seq).
+        // Skip the resample; the buffer still holds the correct mask.
+        static const bool noTileMaskCache =
+            std::getenv("FVM_NO_TILE_MASK_CACHE") != nullptr;
+        if (!noTileMaskCache && _tileMaskCached && _tileMaskHizSeq == _hizBuildSeq &&
+            std::memcmp(_tileMaskViewProj, viewProj, sizeof(_tileMaskViewProj)) == 0)
+            return allVisible;
         const SharedPrograms& s = sharedPrograms();
         static const bool logHiZ = std::getenv("FVM_HIZ_DEBUG") != nullptr;
         static bool hizBranchLogged = false;
@@ -141,6 +150,10 @@ bool Pipeline::cullTilePhase(osg::GLExtensions* g, const float viewProj[16],
         g->glDispatchCompute(tileGroups, 1, 1);
         g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
         g->glActiveTexture(GL_TEXTURE0);
+        _tilePassRan = true;
+        _tileMaskCached = true;
+        _tileMaskHizSeq = _hizBuildSeq;
+        std::memcpy(_tileMaskViewProj, viewProj, sizeof(_tileMaskViewProj));
     }
     else if (_buffers.tileCount > 0 && !allVisible)
     {
@@ -156,6 +169,9 @@ bool Pipeline::cullTilePhase(osg::GLExtensions* g, const float viewProj[16],
         // Phase 2 reads tileVisible, so make the flags visible to the next
         // compute dispatch.
         g->glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        // The frustum-only mask must not be mistaken for a Hi-Z cache entry.
+        _tilePassRan = true;
+        _tileMaskCached = false;
     }
 
     return allVisible;
@@ -267,6 +283,15 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
             (_buffers.tileSize + 127) / 128);
         g->glUniform1ui(_uGroupsPerTile, std::max<uint32_t>(groupsPerTile, 1u));
     }
+    // Small tiles: one workgroup per tile always spawns 128 threads, so a
+    // 4-instance tile wastes 124/128 of every workgroup. Switch to the flat
+    // per-instance dispatch when a tile fits in a single workgroup; the tile
+    // gates then run per thread from the instance's own tileId. FVM_NO_FLAT_CULL=1
+    // forces the old dispatch for A/B.
+    static const bool noFlatCull = std::getenv("FVM_NO_FLAT_CULL") != nullptr;
+    const bool flatDispatch = !_cullRetestPass && !noFlatCull &&
+        _buffers.tileCount > 0 && _buffers.tileSize < 128;
+    if (_uFlatDispatch >= 0) g->glUniform1ui(_uFlatDispatch, flatDispatch ? 1u : 0u);
     if (_uChunkSizeCull >= 0) g->glUniform1ui(_uChunkSizeCull, _buffers.chunkSize);
     if (_uChunkCountCull >= 0) g->glUniform1ui(_uChunkCountCull, _buffers.chunkCount);
     {
@@ -306,7 +331,7 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
         g->glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 13, _retestListSsbo);
         const uint32_t groupsPerTile = static_cast<uint32_t>(std::max<size_t>((_buffers.tileSize + 127) / 128, 1));
         g->glDispatchCompute(static_cast<uint32_t>(_lastHizRetestCount) * groupsPerTile, 1, 1);
-    } else if (_buffers.tileCount > 0)
+    } else if (_buffers.tileCount > 0 && !flatDispatch)
     {
         // Sub-chunked tile pass: tileCount * groupsPerTile workgroups, each
         // covering 128 instances of one tile. Workgroups of invisible tiles
@@ -317,7 +342,8 @@ void Pipeline::cull(osg::GLExtensions* g, const float viewProj[16],
     }
     else
     {
-        // Legacy files without a tile table: thread-per-instance as before.
+        // Legacy files without a tile table, and tile files with tiles smaller
+        // than one workgroup (flatDispatch): one thread per instance.
         const uint32_t groups = (static_cast<uint32_t>(_buffers.instanceCount) + 127) / 128;
         g->glDispatchCompute(groups, 1, 1);
     }

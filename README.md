@@ -149,6 +149,8 @@ flowchart TD
 - `--target-fps <fps>`（默认 60）：预算控制目标帧率。
 - `--no-hiz`：关闭 Hi-Z（也会关闭遮挡提示来源）。
 - `--lod-proxy-px <px>`：交互期小对象代理阈值（默认 50.0，`--no-lod-proxy` 关）。
+- `--env <studio|sunset|overcast|night|file.hdr>`：IBL 环境图（漫反射 SH +
+  split-sum 镜面 + 天空背景）；`--no-env-bg` 关闭天空只保留光照。默认 none。
 - `--no-taa` / `--no-ssao` / `--no-ibl`：关闭默认开启的 TAA、SSAO、IBL。
 - `--no-alpha-blend` / `--edges` / `--msaa`：透明、特征边、MSAA（后两者默认关）。
 - `--offscreen-targets` / `--depth-prepass` / `--mrt`：渲染目标与预处理链路（MRT 默认随 TAA 开）。

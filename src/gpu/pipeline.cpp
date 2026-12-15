@@ -36,7 +36,11 @@ Pipeline::~Pipeline() = default;
 void Pipeline::setSkyAmbient(float intensity)
 {
     _ambientIntensity = std::max(0.0f, intensity);
-    if (_shComputed) return;
+    if (_shComputed)
+    {
+        std::memcpy(_sh, _envActive ? _envSh : _shSky, sizeof(_sh));
+        return;
+    }
     _shComputed = true;
     // Project the procedural sky the hemisphere ambient always used (slightly
     // brighter zenith) onto 3rd-order SH, then convolve per band for
@@ -77,6 +81,8 @@ void Pipeline::setSkyAmbient(float intensity)
     for (int k = 0; k < 9; ++k)
         for (int ch = 0; ch < 3; ++ch)
             _sh[k * 3 + ch] = static_cast<float>(acc[k][ch] * band[k]);
+    std::memcpy(_shSky, _sh, sizeof(_sh));
+    if (_envActive) std::memcpy(_sh, _envSh, sizeof(_sh));
 }
 
 Pipeline::MemoryReport Pipeline::memoryReport() const
@@ -166,6 +172,29 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     if (!draw(ssaoVert, "taa.frag.glsl", &s.taa)) return false;
     if (!draw(ssaoVert, "oit_composite.frag.glsl", &s.oitComposite)) return false;
 
+    if (!compute("env_prefilter.comp.glsl", &s.envPrefilter)) return false;
+    if (!compute("env_brdf.comp.glsl", &s.envBrdf)) return false;
+    s.uEnvPrefilterEnv = uniformLocation(g, s.envPrefilter, "uEnv");
+    s.uEnvPrefilterFace = uniformLocation(g, s.envPrefilter, "uFace");
+    s.uEnvPrefilterSize = uniformLocation(g, s.envPrefilter, "uSize");
+    s.uEnvPrefilterRoughness = uniformLocation(g, s.envPrefilter, "uRoughness");
+    s.uEnvBrdfSize = uniformLocation(g, s.envBrdf, "uSize");
+    unsigned int bgVert = 0;
+    if (!compile(GL_VERTEX_SHADER, "env_background.vert.glsl", &bgVert)) return false;
+    if (!draw(bgVert, "env_background.frag.glsl", &s.envBackground)) return false;
+    s.uEnvBgEnv = uniformLocation(g, s.envBackground, "uEnv");
+    s.uEnvBgInvViewProj = uniformLocation(g, s.envBackground, "uInvViewProj");
+    s.uEnvBgViewProj = uniformLocation(g, s.envBackground, "uViewProj");
+    s.uEnvBgPrevViewProj = uniformLocation(g, s.envBackground, "uPrevViewProj");
+    s.uEnvBgCameraPos = uniformLocation(g, s.envBackground, "uCameraPos");
+    s.uEnvBgHasVelocity = uniformLocation(g, s.envBackground, "uHasVelocity");
+    s.uEnvBgIntensity = uniformLocation(g, s.envBackground, "uIntensity");
+    s.uEnvEnabled = uniformLocation(g, s.draw, "uEnvEnabled");
+    s.uEnvSpec = uniformLocation(g, s.draw, "uEnvSpec");
+    s.uEnvBrdf = uniformLocation(g, s.draw, "uEnvBrdf");
+    s.uEnvMips = uniformLocation(g, s.draw, "uEnvMips");
+    s.uEnvIntensity = uniformLocation(g, s.draw, "uEnvIntensity");
+
     s.uHizDepth = uniformLocation(g, s.hizInit, "uDepth");    s.uHizOut = uniformLocation(g, s.hizInit, "uOut");
     s.uHizSize = uniformLocation(g, s.hizInit, "uSize");
     s.uHizSrc = uniformLocation(g, s.hizReduce, "uSrc");
@@ -220,6 +249,7 @@ bool Pipeline::compileSharedPrograms(osg::GLExtensions* g, std::string* error)
     s.uCountBase = uniformLocation(g, s.cull, "uCountBase");
     s.uRescuePass = uniformLocation(g, s.cull, "uRescuePass");
     s.uGroupsPerTile = uniformLocation(g, s.cull, "uGroupsPerTile");
+    s.uFlatDispatch = uniformLocation(g, s.cull, "uFlatDispatch");
     s.uTileCount = uniformLocation(g, s.cull, "uTileCount");
     s.uTileSize = uniformLocation(g, s.cull, "uTileSize");
     s.uInstanceCount = uniformLocation(g, s.cull, "uInstanceCount");
@@ -397,6 +427,7 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
             {&Pipeline::_uCountBase, &SharedPrograms::uCountBase},
             {&Pipeline::_uRescuePass, &SharedPrograms::uRescuePass},
             {&Pipeline::_uGroupsPerTile, &SharedPrograms::uGroupsPerTile},
+            {&Pipeline::_uFlatDispatch, &SharedPrograms::uFlatDispatch},
             {&Pipeline::_uTileCount, &SharedPrograms::uTileCount},
             {&Pipeline::_uTileSize, &SharedPrograms::uTileSize},
             {&Pipeline::_uInstanceCount, &SharedPrograms::uInstanceCount},
@@ -431,6 +462,11 @@ bool Pipeline::initialize(osg::GLExtensions* g, std::string* error)
             {&Pipeline::_uMetalness, &SharedPrograms::uMetalness},
             {&Pipeline::_uSh, &SharedPrograms::uSh},
             {&Pipeline::_uAmbientIntensity, &SharedPrograms::uAmbientIntensity},
+            {&Pipeline::_uEnvEnabled, &SharedPrograms::uEnvEnabled},
+            {&Pipeline::_uEnvSpec, &SharedPrograms::uEnvSpec},
+            {&Pipeline::_uEnvBrdf, &SharedPrograms::uEnvBrdf},
+            {&Pipeline::_uEnvMips, &SharedPrograms::uEnvMips},
+            {&Pipeline::_uEnvIntensity, &SharedPrograms::uEnvIntensity},
             {&Pipeline::_uHasColorsPick, &SharedPrograms::uHasColorsPick},
             {&Pipeline::_uHasMaterials, &SharedPrograms::uHasMaterials},
             {&Pipeline::_uHasMaterialsPick, &SharedPrograms::uHasMaterialsPick},
@@ -644,6 +680,7 @@ void Pipeline::release(osg::GLExtensions* g)
     }
     _timerActive = false;
     destroyHiZ(g);
+    destroyEnvironment(g);
     destroyRenderTargets(g);
     // Release bindless residency before UploadedBuffers::destroy() deletes
     // the backing GL objects; leaving them resident can keep stale GPU
@@ -737,6 +774,9 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     }
     resetSlot(g, _buffers.countSsbo[slot], _buffers.commandSsbo[slot]);
     const auto t1 = std::chrono::high_resolution_clock::now();
+    // Fresh-mask bookkeeping for the scheduler readback: a tile pass in any of
+    // the cull calls below (main + optional retest/rescue) marks it fresh.
+    _tilePassRan = false;
     cull(g, viewProj, frustum, tileActivation,
          _buffers.countSsbo[slot], _buffers.commandSsbo[slot], /*allowProxy=*/true);
     // Task 3: second-pass retest for Hi-Z-rejected tiles (default off).
@@ -829,12 +869,14 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     }
 
     // Snapshot tileVisible into the staging ring for the scheduler's
-    // ordering hint (PARITY_ROADMAP 8.2 P0). Copied every frame: phase 1
-    // may have been skipped through the all-visible shortcut, in which case
-    // the snapshot reads back as all-zero - that merely drops the ordering
-    // benefit for one poll, it never gates activation. The fence below
-    // covers the cull writes AND the copy, so a signalled slot is final.
-    if (_tileMaskValid && g->glFenceSync && g->glClientWaitSync && g->glDeleteSync)
+    // ordering hint (PARITY_ROADMAP 8.2 P0). Only fresh masks are copied: a
+    // static viewpoint reuses the cached mask (_tileMaskCached) and the
+    // all-visible shortcut runs no tile pass, so re-copying the unchanged
+    // buffer would only burn a T-sized GPU copy + fence every frame. The
+    // scheduler keeps its previous hint in that case (ordering only, never
+    // gating activation). The fence below covers the cull writes AND the
+    // copy, so a signalled slot is final.
+    if (_tileMaskValid && _tilePassRan && g->glFenceSync && g->glClientWaitSync && g->glDeleteSync)
     {
         const PFNGLCOPYBUFFERSUBDATAPROC copyFn = copyBufferSubData();
         if (copyFn)
@@ -915,6 +957,20 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
     // Image-based ambient (SH irradiance of the procedural sky).
     if (_uSh >= 0) g->glUniform3fv(_uSh, 9, _sh);
     if (_uAmbientIntensity >= 0) g->glUniform1f(_uAmbientIntensity, _ambientIntensity);
+    // Environment IBL: prefiltered specular cubemap + split-sum BRDF LUT.
+    if (_uEnvEnabled >= 0) g->glUniform1i(_uEnvEnabled, _envActive ? 1 : 0);
+    if (_uEnvMips >= 0) g->glUniform1i(_uEnvMips, _envCubeMips);
+    if (_uEnvIntensity >= 0) g->glUniform1f(_uEnvIntensity, _envIntensity);
+    if (_envActive)
+    {
+        g->glActiveTexture(GL_TEXTURE6);
+        ::glBindTexture(GL_TEXTURE_CUBE_MAP, _envSpecCube);
+        if (_uEnvSpec >= 0) g->glUniform1i(_uEnvSpec, 6);
+        g->glActiveTexture(GL_TEXTURE7);
+        ::glBindTexture(GL_TEXTURE_2D, _envBrdfLut);
+        if (_uEnvBrdf >= 0) g->glUniform1i(_uEnvBrdf, 7);
+        g->glActiveTexture(GL_TEXTURE0);
+    }
     // Monochrome review mode (roadmap P1): flat neutral albedo, lighting
     // kept, so shape reads without per-instance colors.
     if (_uMono >= 0) g->glUniform1i(_uMono, _displayMode == DisplayMode::Mono ? 1 : 0);
@@ -1017,6 +1073,11 @@ void Pipeline::render(osg::GLExtensions* g, const float viewProj[16],
                                             cameraPos, rw, rh, twoPassTransparent, wireframe);
     if (twoPassTransparent)
         drawTransparentPass(g, slot, cameraPos, gatherDraw, wireframe, rescueDrawn, mrtIndexedBlend);
+    // Environment background fills the pixels the scene left at depth 1.0.
+    // It runs inside the draw timer because it is part of the frame's cost.
+    if (_envActive && _envBackground && _envEquirectTex != 0)
+        renderEnvironmentBackground(g, viewProj, _hasPrevViewProj ? _prevViewProj : viewProj,
+                                    cameraPos);
     if (_timerActive)
     {
         // The query covers BOTH indirect draws: the proxy pass is part of

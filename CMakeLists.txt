@@ -160,11 +160,13 @@ add_library(gpu_core STATIC
     src/gpu/pipeline_cull.cpp
     src/gpu/pipeline_readback.cpp
     src/gpu/pipeline_effects.cpp
+    src/gpu/pipeline_env.cpp
     src/gpu/pipeline_residency.cpp
     src/gpu/pipeline_textures.cpp
     src/gpu/progressive_scheduler.cpp
     src/gpu/pick_target.cpp
     src/gpu/property_query.cpp
+    src/gpu/env_map.cpp
 )
 target_include_directories(gpu_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"

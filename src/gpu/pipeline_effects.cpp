@@ -565,6 +565,7 @@ bool Pipeline::updateHiZ(osg::GLExtensions* g, int width, int height, const floa
     {
         _hizFreshForFrame = false;
         _hizDirty = false;
+        ++_hizBuildSeq; // a rebuilt pyramid invalidates the cached tile mask
         return _hizReady;
     }
     // Build-side gate: the pyramid is a pure function of the depth buffer at
@@ -588,6 +589,7 @@ bool Pipeline::updateHiZ(osg::GLExtensions* g, int width, int height, const floa
         }
     }
     ++_stats.hizBuildFrames;
+    ++_hizBuildSeq;
     if (_hizTex[0] == 0 || _hizW != width || _hizH != height)
     {
         if (!createHiZ(g, width, height))

@@ -853,11 +853,14 @@ void viewer::ViewerApp::run()
                 model.tileCount() > 0)
             {
                 while (pipeline->pollTileVisibleMask(g, &tileMask))
-                    scheduler->setTileOcclusionMask(&tileMask);
                 {
-                    // Pass the pipeline-owned vectors straight through: the
-                    // scheduler copies internally, a temporary copy here was
-                    // a per-frame allocation + extra O(T) copy.
+                    scheduler->setTileOcclusionMask(&tileMask);
+                    // Coverage/drawn counts describe the same snapshot as the
+                    // mask, so they only change when a new mask arrives. A
+                    // static viewpoint now reuses the cached mask (no new
+                    // snapshot), which keeps this O(T) copy off the frame path.
+                    // The pipeline-owned vectors are passed straight through;
+                    // the scheduler copies internally.
                     scheduler->setTileCoverage(&pipeline->lastTileCoverage());
                     scheduler->setTileDrawn(&pipeline->lastTileDrawn());
                 }
@@ -866,7 +869,13 @@ void viewer::ViewerApp::run()
 
         ::glViewport(0, 0, width, height);
         ::glClearColor(backgroundColor.x, backgroundColor.y, backgroundColor.z, 1.0f);
-        ::glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        // The offscreen path clears the scene FBO itself and blits the full
+        // window, so clearing the default framebuffer here is redundant. The
+        // clear color still has to be set: render()'s scene clear uses it.
+        // Direct-to-default rendering (or a failed target allocation) keeps
+        // the clear.
+        if (!pipeline || !pipeline->offscreenTargets() || !pipeline->renderTargetsValid())
+            ::glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         if (pipeline && scheduler)
         {
@@ -1166,8 +1175,12 @@ void viewer::ViewerApp::run()
 
             // IO term of the cost model: tell the scheduler which tiles will
             // need an instance-chunk upload before they can draw. Only
-            // cost-weighted mode consumes it, so skip the O(T) probe otherwise.
-            if (scheduler && features.is(viewer::Feature::CostBudget))
+            // cost-weighted mode consumes it, and only a chunked pool can have
+            // a pending upload; with an unchunked pool the mask would be
+            // all-zero yet still switch on the scheduler's O(T) telemetry
+            // loop, so skip the whole probe in that case.
+            if (scheduler && features.is(viewer::Feature::CostBudget) &&
+                pipeline->instanceResidency().chunkCount > 0)
             {
                 const size_t tiles = model.tileCount();
                 if (tileIoPending.size() != tiles) tileIoPending.assign(tiles, 0);

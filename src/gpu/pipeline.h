@@ -291,6 +291,22 @@ public:
     void setSkyAmbient(float intensity);
     bool ssaoEnabled() const { return _ssaoEnabled; }
 
+    // Environment IBL (optional). "none" keeps the procedural-sky SH ambient
+    // and the solid clear color (bit-identical default path). A built-in
+    // preset (studio / sunset / overcast / night) or a Radiance .hdr path
+    // uploads an equirectangular environment, projects its diffuse
+    // irradiance into the SH coefficients, prefilters a specular cubemap
+    // (GGX split-sum + BRDF LUT) and can draw the environment as the
+    // background. Requires a current GL context (call after initialize()).
+    bool setEnvironment(osg::GLExtensions* g, const std::string& name, std::string* error);
+    void setEnvironmentBackground(bool enabled) { _envBackground = enabled; }
+    bool environmentActive() const { return _envActive; }
+    bool environmentBackground() const { return _envBackground; }
+    const std::string& environmentName() const { return _envName; }
+    // Radiance multiplier for the IBL and the background (default 1).
+    void setEnvironmentIntensity(float intensity) { _envIntensity = std::max(0.0f, intensity); }
+    float environmentIntensity() const { return _envIntensity; }
+
     // Key light for the PBR pass (roadmap P2 view controls). Direction is
     // world-space and normalized by the shader; intensity scales the
     // default warm-white light color. Defaults match the historical
@@ -380,6 +396,9 @@ public:
     int scaledWidth(int width) const { return std::max(1, static_cast<int>(width * _renderScale + 0.5f)); }
     int scaledHeight(int height) const { return std::max(1, static_cast<int>(height * _renderScale + 0.5f)); }
     bool offscreenTargets() const { return _offscreenTargets; }
+    // Scene targets actually exist for the current size; offscreenTargets()
+    // alone does not guarantee a successful allocation.
+    bool renderTargetsValid() const { return _rt.valid(); }
     void setDepthPrepass(bool enabled) { _depthPrepass = enabled; }
     bool depthPrepass() const { return _depthPrepass; }
     void setMrtEnabled(bool enabled) { _mrtEnabled = enabled; }
@@ -425,6 +444,14 @@ private:
         unsigned int ssao = 0, ssaoDenoise = 0, ssaoQuad = 0;
         unsigned int taa = 0;
         unsigned int oitComposite = 0;
+        // Environment IBL: GGX prefilter, BRDF LUT, background sky.
+        unsigned int envPrefilter = 0, envBrdf = 0, envBackground = 0;
+        int uEnvPrefilterEnv = -1, uEnvPrefilterFace = -1, uEnvPrefilterSize = -1, uEnvPrefilterRoughness = -1;
+        int uEnvBrdfSize = -1;
+        int uEnvBgEnv = -1, uEnvBgInvViewProj = -1, uEnvBgViewProj = -1;
+        int uEnvBgPrevViewProj = -1, uEnvBgCameraPos = -1, uEnvBgHasVelocity = -1;
+        int uEnvBgIntensity = -1;
+        int uEnvEnabled = -1, uEnvSpec = -1, uEnvBrdf = -1, uEnvMips = -1, uEnvIntensity = -1;
         int uSsaoDepth = -1, uSsaoNormal = -1, uSsaoInvViewProj = -1, uSsaoSize = -1;
         int uSsaoCameraPos = -1, uSsaoRadius = -1, uSsaoIntensity = -1;
         int uSsaoPixelScale = -1, uSsaoUseNormalTex = -1, uSsaoAo = -1;
@@ -436,6 +463,7 @@ private:
         int uViewProjCull = -1, uFrustum = -1, uDisableFrustum = -1;
         int uFrustumTile = -1, uDisableFrustumTile = -1;
         int uHasTiles = -1, uAllVisible = -1, uRetestOccluded = -1, uGroupsPerTile = -1;
+        int uFlatDispatch = -1;
         int uCommandBase = -1, uCountBase = -1, uRescuePass = -1;
         int uTileCount = -1, uTileSize = -1, uInstanceCount = -1;
         int uActiveTiles = -1;
@@ -538,6 +566,21 @@ private:
     // still. Distinct from _hizReady so cull() keeps its existing "usable"
     // semantics (a still camera may keep using the current pyramid this frame).
     bool _hizDirty = false;
+    // Static-viewpoint tile-mask cache. The Hi-Z tile test is a pure function
+    // of the pyramid, the eye and the (static) tile/proxy AABBs, so a still
+    // camera reuses the previous dispatch's result instead of resampling every
+    // tile each frame. Invalidated by any pyramid rebuild (_hizBuildSeq).
+    bool _tileMaskCached = false;
+    uint64_t _hizBuildSeq = 0;
+    uint64_t _tileMaskHizSeq = 0;
+    // View-projection the cached mask was produced with. Guards projection-only
+    // changes (resize, FOV, jitter) that leave the eye untouched.
+    float _tileMaskViewProj[16] = {};
+    // A tile pass actually ran this frame (mask content is fresh). Gates the
+    // tileVisible/tileDrawn snapshot into the scheduler readback ring: when no
+    // pass ran the buffer holds an older but still valid mask, and copying it
+    // again would only burn bandwidth.
+    bool _tilePassRan = false;
     float _lodPx = 0.0f;
     float _pixelScale = 0.0f;
     // Per-frame proxy decision from the viewer (see setLodProxy).
@@ -669,6 +712,7 @@ private:
     int _uCountBase = -1;
     int _uRescuePass = -1;
     int _uGroupsPerTile = -1;
+    int _uFlatDispatch = -1;
     int _uTileCount = -1;
     int _uTileSize = -1;
     int _uInstanceCount = -1;
@@ -698,6 +742,23 @@ private:
     float _sh[27] = {};
     float _ambientIntensity = 0.0f;
     bool _shComputed = false;
+    // Procedural-sky SH snapshot, restored when the environment is disabled.
+    float _shSky[27] = {};
+    // Environment IBL resources (see setEnvironment).
+    unsigned int _envEquirectTex = 0;
+    unsigned int _envSpecCube = 0;
+    unsigned int _envBrdfLut = 0;
+    int _envCubeSize = 128;
+    int _envCubeMips = 6;
+    bool _envActive = false;
+    bool _envBackground = true;
+    float _envIntensity = 1.0f;
+    std::string _envName = "none";
+    float _envSh[27] = {};
+    void destroyEnvironment(osg::GLExtensions* g);
+    void renderEnvironmentBackground(osg::GLExtensions* g, const float viewProj[16],
+                                    const float prevViewProj[16], const float cameraPos[3]);
+    int _uEnvEnabled = -1, _uEnvSpec = -1, _uEnvBrdf = -1, _uEnvMips = -1, _uEnvIntensity = -1;
     // Directional shadow map: depth pass reusing the gathered draw, then a
     // 3x3 PCF lookup in the fragment shader. Enabled by Feature::Shadows.
     void setShadowsEnabled(bool enabled) { _shadowsEnabled = enabled; }

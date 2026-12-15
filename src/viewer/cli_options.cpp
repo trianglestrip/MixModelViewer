@@ -27,6 +27,9 @@ void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& feat
         }
         else if (arg == "--select-name" && i + 1 < argc)
             opt.selectName = argv[++i];
+        else if (arg == "--env" && i + 1 < argc) opt.env = argv[++i];
+        else if (arg == "--no-env-bg") opt.envBackground = false;
+        else if (arg == "--env-bg") opt.envBackground = true;
         else if (arg == "--select-name-test") opt.selectNameTest = true;
         else if (arg == "--box-select-test" && i + 4 < argc)
         {
@@ -109,6 +112,7 @@ void parseCliOptions(int argc, char** argv, CliOptions& opt, FeatureConfig& feat
         else if (arg == "--evict-cooldown" && i + 1 < argc)
             opt.evictCooldownFrames = std::max(0, std::atoi(argv[++i]));
         else if (arg == "--taa") { opt.taaEnabled = true; opt.mrtEnabled = true; opt.offscreenTargets = true; }
+        else if (arg == "--no-taa") { opt.taaEnabled = false; }
         else if (arg == "--pbr-rough" && i + 1 < argc)
             opt.pbrRoughness = std::clamp(std::atof(argv[++i]), 0.0, 1.0);
         else if (arg == "--pbr-metal" && i + 1 < argc)

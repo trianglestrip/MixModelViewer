@@ -61,6 +61,11 @@ struct CliOptions
     std::string switchToPath;
     double switchAfterSec = -1.0;
     std::string selectName;
+    // Environment IBL: "none" (default: procedural SH ambient + solid
+    // background), a built-in preset (studio / sunset / overcast / night), or
+    // an equirectangular Radiance .hdr path.
+    std::string env;
+    bool envBackground = true;
     bool selectNameTest = false;
     // --box-select-test x0 y0 x1 y1: exact rectangle pick, compared with the
     // point pick when the rectangle is a single pixel.
